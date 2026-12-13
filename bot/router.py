@@ -2361,7 +2361,7 @@ class Router:
                     img_urls[0],
                     prompt=("Describe this image in detail, focusing on key visual elements, objects, text, and context."),
                 )
-                notes = sanitize_vl_reply_text(notes or "")
+                notes = self._sanitize_perception_notes(notes or "")
             except Exception:  # noqa: BLE001
                 notes = None
         self.logger.info(f"🎯 Route: text (with perception) | images={len(img_urls)} | msg_id={message.id}")
@@ -4586,7 +4586,7 @@ class Router:
                                         images[0],
                                         prompt=("Describe this image in detail, focusing on key visual elements, objects, text, and context."),
                                     )
-                                    vl_notes = sanitize_vl_reply_text(vl_notes or "")
+                                    vl_notes = self._sanitize_perception_notes(vl_notes or "")
                                 except Exception:  # noqa: BLE001
                                     vl_notes = None
                             tweet_caption = ""
@@ -8495,6 +8495,20 @@ class Router:
             )
             return BotAction(content="I had trouble processing that text.", error=True)
 
+    def _sanitize_perception_notes(self, raw_text: str) -> str:
+        """Clean VL notes that feed the text model (not shown to users). [REH]
+
+        Uses VL_NOTES_MAX_CHARS and keeps all lines. The reply-sized defaults
+        (VL_REPLY_MAX_CHARS=420, first few lines) hid most of a screenshot's
+        text from the text model.
+        """
+        try:
+            notes_max = int(self.config.get("VL_NOTES_MAX_CHARS", 1600))
+        except Exception:  # noqa: BLE001
+            notes_max = 1600
+        strip_reason = bool(self.config.get("VL_STRIP_REASONING", True))
+        return sanitize_vl_reply_text(raw_text or "", max_chars=notes_max, strip_reasoning=strip_reason, keep_all_lines=True)
+
     def _truncate_final_text(self, text: str, max_chars: int) -> str:
         """Cleanly truncate final visible text at sentence/space boundary with ellipsis."""
         try:
@@ -8687,17 +8701,7 @@ class Router:
                     return None, "provider_empty"
 
                 # Sanitize and cap notes
-                try:
-                    notes_max = int(self.config.get("VL_NOTES_MAX_CHARS", 600))
-                except Exception:  # noqa: BLE001
-                    notes_max = 1600
-                strip_reason = bool(self.config.get("VL_STRIP_REASONING", True))
-                notes = sanitize_vl_reply_text(
-                    raw_text,
-                    max_chars=notes_max,
-                    strip_reasoning=strip_reason,
-                    keep_all_lines=True,
-                )
+                notes = self._sanitize_perception_notes(raw_text)
                 return (notes or ""), None
             except TimeoutError:
                 # Provider too slow for perception notes; fall back gracefully

@@ -31,3 +31,12 @@ def test_zero_cap_keeps_full_reply():
 def test_explicit_cap_still_truncates_at_sentence():
     out = Router.__new__(Router)._truncate_final_text(LONG_REPLY, 420)
     assert out.endswith("ple.…")
+
+
+def test_tweet_image_notes_use_notes_budget_not_reply_cap():
+    router = Router.__new__(Router)
+    router.config = {"VL_NOTES_MAX_CHARS": 1600, "VL_STRIP_REASONING": True}
+    raw = "\n".join(f"line {i}: " + "word " * 15 for i in range(12))  # ~1000 chars, 12 lines
+    notes = router._sanitize_perception_notes(raw)
+    assert len(notes) > 420
+    assert "line 11:" in notes
