@@ -24,6 +24,7 @@ from typing import Any
 
 import httpx
 
+from bot import openrouter_quota
 from bot.utils.logging import get_logger
 
 from .registry import ALLOWED_TOOL_NAMES, execute_tool, get_registry
@@ -47,6 +48,12 @@ DEFAULT_TIMEOUT_S = 90.0
 MAX_TOOL_OUTPUT_CHARS = 16000
 
 
+def _provider_of(cfg: dict[str, Any]) -> str:
+    """Provider name of the tool client's endpoint (OPENAI_API_BASE)."""
+    base = str(cfg.get("OPENAI_API_BASE") or "").lower()
+    return "openrouter" if "openrouter" in base else ("nvidia" if "nvidia.com" in base else "openai")
+
+
 def _client_for(cfg: dict[str, Any], timeout_s: float) -> tuple[Any, str]:
     """Build (client, model) for the tool-capable completion. [PA]
 
@@ -55,8 +62,7 @@ def _client_for(cfg: dict[str, Any], timeout_s: float) -> tuple[Any, str]:
     """
     from bot.openai_backend import _make_openai_async_client, _resolve_openai_compatible_endpoint
 
-    base = str(cfg.get("OPENAI_API_BASE") or "")
-    provider = "openrouter" if "openrouter" in base.lower() else ("nvidia" if "nvidia.com" in base.lower() else "openai")
+    provider = _provider_of(cfg)
     api_key, base_url, _ = _resolve_openai_compatible_endpoint(provider, cfg)
 
     model = (cfg.get("TOOLS_MODEL") or "").strip() or cfg.get("OPENAI_TEXT_MODEL") or ""
@@ -74,6 +80,66 @@ def _client_for(cfg: dict[str, Any], timeout_s: float) -> tuple[Any, str]:
 
 # Cap on models tried when the tool-capable model errors (404, 429, ...). [CMV]
 MAX_MODEL_FALLBACKS = 3
+
+# Other-provider rungs (e.g. "nvidia|model" from TEXT_FALLBACK_MODELS) appended
+# after the same-provider candidates, so OpenRouter running dry falls to NIM
+# instead of dropping tools for the turn. [REH]
+MAX_CROSS_PROVIDER_FALLBACKS = 2
+_CROSS_PROVIDERS = frozenset({"openrouter", "nvidia"})
+
+
+def _split_entry(entry: str, provider: str) -> tuple[str, str]:
+    """(provider, model) of a candidate; plain names belong to the primary provider."""
+    prov, sep, name = entry.partition("|")
+    return (prov.strip().lower(), name.strip()) if sep else (provider, entry)
+
+
+def _is_benched_entry(entry: str, provider: str) -> bool:
+    return openrouter_quota.is_benched(*_split_entry(entry, provider))
+
+
+def _is_free_entry(entry: str, provider: str) -> bool:
+    return openrouter_quota.is_free_model(*_split_entry(entry, provider))
+
+
+def _provider_client(provider: str, cfg: dict[str, Any], timeout_s: float) -> tuple[Any, str]:
+    """(client, resolved provider name) for a cross-provider rung."""
+    from bot.openai_backend import _make_openai_async_client, _resolve_openai_compatible_endpoint
+
+    api_key, base_url, resolved = _resolve_openai_compatible_endpoint(provider, cfg)
+    client = _make_openai_async_client(api_key=api_key, base_url=base_url, timeout=httpx.Timeout(timeout_s), max_retries=0)
+    return client, resolved
+
+
+class _RoutingCompletions:
+    """``chat.completions`` that sends ``provider|model`` entries to that provider. [REH]
+
+    Plain model names go to the primary client unchanged, so the single-endpoint
+    behaviour (and every test double) stays as it was.
+    """
+
+    def __init__(self, primary: Any, cfg: dict[str, Any], timeout_s: float) -> None:
+        self._primary = primary
+        self._cfg = cfg
+        self._timeout_s = timeout_s
+
+    async def create(self, **kwargs: Any) -> Any:
+        prov, sep, name = str(kwargs.get("model") or "").partition("|")
+        if not sep:
+            return await self._primary.chat.completions.create(**kwargs)
+        from bot.openai_backend import _reasoning_exclude_extra_body
+
+        client, provider = _provider_client(prov.strip().lower(), self._cfg, self._timeout_s)
+        routed = {k: v for k, v in kwargs.items() if k != "extra_body"}
+        routed["model"] = name.strip()
+        extra_body = _reasoning_exclude_extra_body(provider, self._cfg)
+        if extra_body:
+            routed["extra_body"] = extra_body
+        return await client.chat.completions.create(**routed)
+
+
+def _routing_client(primary: Any, cfg: dict[str, Any], timeout_s: float) -> Any:
+    return SimpleNamespace(chat=SimpleNamespace(completions=_RoutingCompletions(primary, cfg, timeout_s)))
 
 
 def _is_auto(cfg: dict[str, Any]) -> bool:
@@ -96,31 +162,39 @@ def _discovered_tool_models() -> list[str]:
 
 
 def _model_candidates(cfg: dict[str, Any], primary: str) -> list[str]:
-    """Primary model, then fallbacks on the same provider. [REH]
+    """Primary model, same-provider fallbacks, then other-provider rungs. [REH]
 
-    TOOLS_FALLBACK_MODELS (comma list) wins; otherwise the same-provider entries
-    of TEXT_FALLBACK_MODELS ("provider|model,..."), since the tool client talks
-    to one endpoint only.
+    TOOLS_FALLBACK_MODELS (comma list) wins; otherwise the entries of
+    TEXT_FALLBACK_MODELS ("provider|model,..."): same-provider ones as plain
+    names, other providers as "provider|model" (routed by _RoutingCompletions).
+    OpenRouter ":free" entries are dropped while the shared daily quota is spent.
     """
-    base = str(cfg.get("OPENAI_API_BASE") or "").lower()
-    provider = "openrouter" if "openrouter" in base else ("nvidia" if "nvidia.com" in base else "openai")
+    provider = _provider_of(cfg)
     explicit = str(cfg.get("TOOLS_FALLBACK_MODELS") or "").strip()
+    cross: list[str] = []
     if explicit:
         extras = [m.strip() for m in explicit.split(",")]
     else:
         extras = []
         for entry in str(cfg.get("TEXT_FALLBACK_MODELS") or "").strip().strip('"').split(","):
             prov, sep, model = entry.strip().partition("|")
-            if sep and prov.strip().lower() == provider:
+            prov = prov.strip().lower()
+            if not sep or not model.strip():
+                continue
+            if prov == provider:
                 extras.append(model.strip())
+            elif prov in _CROSS_PROVIDERS:
+                cross.append(f"{prov}|{model.strip()}")
     # Auto mode: the discovered ladder (largest live tool-capable model first)
     # leads, so a delisted/404 model never needs a manual .env edit. [REH]
     discovered = _discovered_tool_models() if _is_auto(cfg) else []
     ordered: list[str] = []
     for model in [primary, *discovered, *extras]:
-        if model and model not in ordered:
+        if model and model not in ordered and not _is_benched_entry(model, provider):
             ordered.append(model)
-    return ordered[: MAX_MODEL_FALLBACKS + 1]
+    ordered = ordered[: MAX_MODEL_FALLBACKS + 1]
+    tail = [m for m in cross if m not in ordered and not _is_benched_entry(m, provider)]
+    return ordered + tail[:MAX_CROSS_PROVIDER_FALLBACKS]
 
 
 def _synthetic_calls(calls: list[TextualCall], iteration: int) -> list[Any]:
@@ -310,9 +384,7 @@ def _reasoning_extra_body(cfg: dict[str, Any]) -> dict[str, Any]:
     try:
         from bot.openai_backend import _reasoning_exclude_extra_body
 
-        base = str(cfg.get("OPENAI_API_BASE") or "").lower()
-        provider = "openrouter" if "openrouter" in base else ("nvidia" if "nvidia.com" in base else "openai")
-        return _reasoning_exclude_extra_body(provider, cfg) or {}
+        return _reasoning_exclude_extra_body(_provider_of(cfg), cfg) or {}
     except Exception as exc:  # [REH]  # noqa: BLE001
         logger.debug("tools.reasoning_extra_body_unavailable error=%s", exc)
         return {}
@@ -492,6 +564,8 @@ async def run_tool_conversation(
     if not model:
         logger.warning("tools.no_model_configured")
         return None
+    client = _routing_client(client, config, timeout_s)
+    provider = _provider_of(config)
 
     messages = _build_messages(prompt, system_prompt or _default_system_prompt(config), context)
     base_size = _transcript_size(messages)
@@ -500,6 +574,9 @@ async def run_tool_conversation(
     extra_body = _reasoning_extra_body(config)
 
     models = _model_candidates(config, model)
+    if not models:
+        logger.info("tools.no_usable_model reason=openrouter_free_quota")
+        return None
     refusal_retried = False
     for iteration in range(max_iterations):
         if time.monotonic() >= deadline:
@@ -528,6 +605,10 @@ async def run_tool_conversation(
             except Exception as exc:  # [REH] provider 404/429, or no tool support  # noqa: BLE001
                 logger.warning("tools.completion_failed iteration=%d model=%s error=%s", iteration, model, exc)
                 models.pop(0)
+                if openrouter_quota.is_quota_error(exc) and _is_free_entry(model, provider):
+                    # Shared daily quota: every other ":free" model fails the same way. [REH][PA]
+                    openrouter_quota.note_quota_exhausted(exc)
+                    models = [m for m in models if not _is_free_entry(m, provider)]
                 if not models or time.monotonic() >= deadline:
                     return None
                 logger.info("tools.model_fallback next=%s", models[0])
@@ -602,6 +683,7 @@ async def answer_from_context(*, prompt: str, context: str, cfg: dict[str, Any] 
     except Exception as exc:  # [REH]  # noqa: BLE001
         logger.warning("tools.answer_from_context.client_failed error=%s", exc)
         return None
+    client = _routing_client(client, config, timeout_s)
     messages = _build_messages(prompt, _default_system_prompt(config), context)
     max_tokens = config.get("MAX_RESPONSE_TOKENS", 1000)
     extra_body = _reasoning_extra_body(config)

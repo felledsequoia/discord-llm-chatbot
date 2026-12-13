@@ -97,6 +97,7 @@ class _Completions:
 def _install(monkeypatch, responses):
     client = SimpleNamespace(chat=SimpleNamespace(completions=_Completions(responses)))
     monkeypatch.setattr(inference, "_client_for", lambda cfg, timeout: (client, "primary"))
+    monkeypatch.setattr(inference, "_provider_client", lambda prov, cfg, timeout: (client, prov))
     monkeypatch.setattr(inference, "_default_system_prompt", lambda cfg: "persona")
     return client.chat.completions
 
@@ -110,8 +111,8 @@ CFG = {
 }
 
 
-def test_model_candidates_same_provider_only():
-    assert inference._model_candidates(CFG, "primary") == ["primary", "backup-a", "backup-b"]
+def test_model_candidates_same_provider_first_then_cross_provider():
+    assert inference._model_candidates(CFG, "primary") == ["primary", "backup-a", "backup-b", "nvidia|other-provider"]
     assert inference._model_candidates({**CFG, "TOOLS_FALLBACK_MODELS": "x, y"}, "primary") == ["primary", "x", "y"]
 
 
@@ -123,7 +124,7 @@ async def test_provider_error_falls_back_to_next_model(monkeypatch):
 
 
 async def test_all_models_failing_returns_none(monkeypatch):
-    _install(monkeypatch, [RuntimeError("a"), RuntimeError("b"), RuntimeError("c")])
+    _install(monkeypatch, [RuntimeError("a"), RuntimeError("b"), RuntimeError("c"), RuntimeError("d")])
     assert await inference.run_tool_conversation(prompt="q", ctx=ToolContext(), cfg=CFG) is None
 
 

@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any
 
+from . import openrouter_quota
 from .config import get_vl_model_ladder, load_config
 
 logger = logging.getLogger(__name__)
@@ -174,8 +175,11 @@ def _discovered_text_ladder(timeouts_env: str | None) -> list["ProviderConfig"]:
 # Providers whose models are billed per-token by an external account. Rungs from
 # these providers must carry OpenRouter's ``:free`` variant suffix to be allowed
 # into the vision ladder while auto-discovery is active. Local/self-hosted
-# providers (ollama, internal) cost nothing and are always allowed. [SFT][CMV]
-_BILLABLE_PROVIDERS: frozenset[str] = frozenset({"openrouter", "openai", "novita", "together", "nvidia"})
+# providers (ollama, internal) cost nothing and are always allowed. NVIDIA NIM
+# (integrate.api.nvidia.com) is not here: its API catalog is free and only
+# rate-limited, and it is the off-OpenRouter fallback once the shared free
+# daily quota is spent. [SFT][CMV]
+_BILLABLE_PROVIDERS: frozenset[str] = frozenset({"openrouter", "openai", "novita", "together"})
 _ENV_ALLOW_PAID_VISION = "VISION_ALLOW_PAID_FALLBACK"
 
 
@@ -954,11 +958,22 @@ class EnhancedRetryManager:
         last_provider_key: str | None = None
         budget_exhausted = False
 
+        quota_skipped = 0
+
         self._ensure_probe_when_all_circuits_open(providers)
 
         for provider_idx, provider_config in enumerate(providers):
             provider_key = f"{provider_config.name}:{provider_config.model}"
             has_next_provider = provider_idx < len(providers) - 1
+
+            # OpenRouter free daily quota is account-wide: once spent, every ":free"
+            # rung 429s until reset, so go straight to non-free rungs. [REH][PA]
+            if openrouter_quota.is_benched(provider_config.name, provider_config.model):
+                if not quota_skipped:
+                    logger.info(f"⚡ Skipping OpenRouter :free rungs (daily free quota spent, resets in {openrouter_quota.remaining_s():.0f}s)")
+                quota_skipped += 1
+                fallback_occurred = True
+                continue
 
             # Check circuit breaker
             if not self._is_provider_available(provider_key):
@@ -1031,6 +1046,11 @@ class EnhancedRetryManager:
                             e = te
                     except (AttributeError, TypeError) as e2:
                         logger.debug(f"Timeout normalization failed: {e2}")
+                    if openrouter_quota.is_free_model(provider_config.name, provider_config.model) and openrouter_quota.is_quota_error(e):
+                        openrouter_quota.note_quota_exhausted(e)
+                        logger.warning(f"⚠️ Attempt {attempt + 1} failed with {provider_key}: OpenRouter free daily quota spent; skipping remaining :free rungs")
+                        last_exception = e
+                        break
                     # Retired / unknown model: permanent, so bench the rung instead of
                     # re-walking it on every request until the .env is edited. [REH][PA]
                     if is_dead_model_error(e):
@@ -1167,6 +1187,8 @@ class EnhancedRetryManager:
                 budget_err.provider_key = prior_key or last_provider_key
             budget_err.__cause__ = prior
             last_exception = budget_err
+        if last_exception is None and quota_skipped:
+            last_exception = RuntimeError(f"429 OpenRouter free-model daily quota spent; no non-free {modality} rung configured")
         return RetryResult(
             success=False,
             error=last_exception or Exception("All providers exhausted"),
