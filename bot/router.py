@@ -5502,12 +5502,14 @@ class Router:
                     context_str,
                     perception_notes=perception_injection,
                 )
-                # Final visible truncation by sentence boundary
+                # Optional visible cap (TEXT_FINAL_MAX_CHARS > 0). Off by default: plain
+                # text replies have no cap, and a 420-char cap silently dropped most
+                # of a normal-length image reply. safe_send splits long text. [REH]
                 try:
-                    max_final = int(self.config.get("TEXT_FINAL_MAX_CHARS", 420))
+                    max_final = int(self.config.get("TEXT_FINAL_MAX_CHARS", 0))
                 except Exception:  # noqa: BLE001
-                    max_final = 420
-                if action and getattr(action, "content", None):
+                    max_final = 0
+                if action and getattr(action, "content", None) and max_final > 0:
                     action.content = self._truncate_final_text(action.content, max_final)
                 return action
             except Exception as e:

@@ -730,7 +730,7 @@ def _build_config(env_getter: Callable[[str, str | None], str | None]) -> dict[s
         "VL_REPLY_MAX_CHARS": _safe_int(env_getter("VL_REPLY_MAX_CHARS", None), "420", "VL_REPLY_MAX_CHARS"),
         "VL_STRIP_REASONING": _parse_bool_str(_clean_env_value(env_getter("VL_STRIP_REASONING", None)), True),
         "VL_NOTES_MAX_CHARS": _safe_int(env_getter("VL_NOTES_MAX_CHARS", None), "1600", "VL_NOTES_MAX_CHARS"),
-        "TEXT_FINAL_MAX_CHARS": _safe_int(env_getter("TEXT_FINAL_MAX_CHARS", None), "420", "TEXT_FINAL_MAX_CHARS"),
+        "TEXT_FINAL_MAX_CHARS": _safe_int(env_getter("TEXT_FINAL_MAX_CHARS", None), "0", "TEXT_FINAL_MAX_CHARS"),
         "VISION_API_KEY": _clean_env_value(env_getter("VISION_API_KEY", None)),
         # Free image-edit providers (bot/vision/free_edit_providers.py). Keys read raw. [CA]
         "CLOUDFLARE_ACCOUNT_ID": (env_getter("CLOUDFLARE_ACCOUNT_ID", "") or "").strip().strip('"'),

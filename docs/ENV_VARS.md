@@ -192,7 +192,7 @@
 | `TEXT_BACKEND` | `openai` | Backend for text chat: 'openai' (OpenRouter/OpenAI) or 'ollama' (local Ollama) |
 | `TEXT_FALLBACK_MODELS` | `deepseek/deepseek-r1-0528:free,deepseek/deepseek-chat-v3-0324:free,z-ai/glm-4.5-air:free` | TEXT MODEL FALLBACK LADDER |
 | `TEXT_FALLBACK_TIMEOUTS` | `20.0,25.0,30.0` | TEXT MODEL TIMEOUTS (seconds for each model above) |
-| `TEXT_FINAL_MAX_CHARS` | `—` | Configuration for text final max chars. |
+| `TEXT_FINAL_MAX_CHARS` | `0` | Cap (chars) on replies to image messages, cut at a sentence end + `…`. `0` = no cap. |
 | `TEXT_MODEL` | `—` | Configuration for text model. |
 | `TEXT_PROMPT_PATH` | `—` | Path to text prompt. |
 | `TIMEOUT` | `120.0` | Timeout for operation in seconds. |
