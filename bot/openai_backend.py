@@ -146,6 +146,24 @@ def _reasoning_exclude_extra_body(provider_or_base: str | None, config: dict[str
     return {"reasoning": {"exclude": True}}
 
 
+def _nim_vl_thinking_off_extra_body(provider: str | None, config: dict[str, Any] | None = None) -> dict[str, Any]:
+    """extra_body turning off chain-of-thought for NVIDIA NIM vision calls. [REH][PA]
+
+    NIM's nemotron VL models (3.5-super-vl, 3-nano-omni) think by default. On a
+    text-heavy screenshot with the perception "transcribe everything" prompt they
+    transcribe inside the reasoning and spend the whole max_tokens budget there:
+    live repro 2026-12-13 gave finish_reason=length, content="" on both models at
+    2000 tokens. With thinking off, both returned the full transcription in ~13s.
+    Env: NIM_VL_THINKING=1 keeps thinking on.
+    """
+    if str(provider or "").strip().lower() != "nvidia":
+        return {}
+    cfg = config if config is not None else load_config()
+    if str(cfg.get("NIM_VL_THINKING") or os.getenv("NIM_VL_THINKING") or "").strip().lower() in ("1", "true", "yes", "on"):
+        return {}
+    return {"chat_template_kwargs": {"enable_thinking": False}}
+
+
 def _require_openai() -> Any:
     if _openai is None:
         msg = "OpenAI backend is unavailable because the 'openai' package is not installed"
@@ -1198,7 +1216,7 @@ async def _generate_vl_response_with_retry(
                 }
                 # Filter to allowed params
                 api_params = {k: v for k, v in api_params.items() if k in OPENROUTER_ALLOWED_PARAMS}
-                _vl_reasoning_eb = _reasoning_exclude_extra_body(attempt_provider, config)
+                _vl_reasoning_eb = _reasoning_exclude_extra_body(attempt_provider, config) or _nim_vl_thinking_off_extra_body(attempt_provider, config)
                 if _vl_reasoning_eb:
                     api_params["extra_body"] = _vl_reasoning_eb
 

@@ -186,3 +186,12 @@ async def test_tool_loop_quota_429_jumps_to_nim(monkeypatch):
     assert out == "knicks won"
     assert primary.calls == ["a:free"]  # b:free / c:free never tried
     assert nim.calls == ["nim-model"] and routed == ["nvidia"]
+
+
+def test_nim_vl_calls_turn_thinking_off(monkeypatch):
+    from bot.openai_backend import _nim_vl_thinking_off_extra_body
+
+    monkeypatch.delenv("NIM_VL_THINKING", raising=False)
+    assert _nim_vl_thinking_off_extra_body("nvidia", {}) == {"chat_template_kwargs": {"enable_thinking": False}}
+    assert _nim_vl_thinking_off_extra_body("openrouter", {}) == {}
+    assert _nim_vl_thinking_off_extra_body("nvidia", {"NIM_VL_THINKING": "1"}) == {}
