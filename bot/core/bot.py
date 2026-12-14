@@ -149,6 +149,10 @@ class LLMBot(commands.Bot):
     """Main bot class that extends the base Bot class with LLM capabilities."""
 
     def __init__(self, *args, config: dict | None = None, **kwargs) -> None:
+        # Typing indicator must stop the moment a message is sent. [REH]
+        from bot.core.typing_guard import install as _install_typing_guard
+
+        _install_typing_guard()
         # Provide sensible defaults for tests if not supplied
         if "command_prefix" not in kwargs:
             kwargs["command_prefix"] = os.getenv("COMMAND_PREFIX", "!")
