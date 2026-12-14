@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import time
 from types import SimpleNamespace
 from datetime import UTC, datetime
@@ -42,6 +43,13 @@ DEFAULT_MAX_ITERATIONS = 3
 
 # Whole-loop wall clock. [CMV]
 DEFAULT_TIMEOUT_S = 90.0
+
+# Per-completion cap inside the loop: one hung provider must not eat the whole
+# loop budget (live: nemotron-3-ultra on NIM held a call for the full 90s, then
+# the text ladder had 140s left of 240). Env: TOOLS_CALL_TIMEOUT_S. [REH][PA]
+DEFAULT_CALL_TIMEOUT_S = 30.0
+# Do not start another candidate with less than this left. [CMV]
+MIN_NEXT_CALL_S = 5.0
 
 # Budget for tool output appended during one turn (the persona prompt and
 # history are excluded: the persona alone is ~16k chars). [PA]
@@ -127,12 +135,12 @@ class _RoutingCompletions:
         prov, sep, name = str(kwargs.get("model") or "").partition("|")
         if not sep:
             return await self._primary.chat.completions.create(**kwargs)
-        from bot.openai_backend import _reasoning_exclude_extra_body
+        from bot.openai_backend import _nim_thinking_off_extra_body, _reasoning_exclude_extra_body
 
         client, provider = _provider_client(prov.strip().lower(), self._cfg, self._timeout_s)
         routed = {k: v for k, v in kwargs.items() if k != "extra_body"}
         routed["model"] = name.strip()
-        extra_body = _reasoning_exclude_extra_body(provider, self._cfg)
+        extra_body = _reasoning_exclude_extra_body(provider, self._cfg) or _nim_thinking_off_extra_body(provider, self._cfg)
         if extra_body:
             routed["extra_body"] = extra_body
         return await client.chat.completions.create(**routed)
@@ -382,9 +390,10 @@ def _is_reasoning_leak(content: str, reasoning: str) -> bool:
 def _reasoning_extra_body(cfg: dict[str, Any]) -> dict[str, Any]:
     """Reuse the backend's OpenRouter reasoning-exclusion request body."""
     try:
-        from bot.openai_backend import _reasoning_exclude_extra_body
+        from bot.openai_backend import _nim_thinking_off_extra_body, _reasoning_exclude_extra_body
 
-        return _reasoning_exclude_extra_body(_provider_of(cfg), cfg) or {}
+        provider = _provider_of(cfg)
+        return _reasoning_exclude_extra_body(provider, cfg) or _nim_thinking_off_extra_body(provider, cfg) or {}
     except Exception as exc:  # [REH]  # noqa: BLE001
         logger.debug("tools.reasoning_extra_body_unavailable error=%s", exc)
         return {}
@@ -431,11 +440,12 @@ async def _run_tool_calls(tool_calls: list[Any], ctx: ToolContext) -> list[dict[
     return turns
 
 
-def _call_budget(deadline: float, floor: float = 0.0) -> float:
+def _call_budget(deadline: float, floor: float = 0.0, cap: float | None = None) -> float:
     """Seconds a single provider call may still take. [REH][PA]
 
     Bounded by the tool loop's own deadline AND the ambient request deadline
-    (the router's MULTIMODAL_TOTAL_BUDGET_S wait_for), minus a dispatch reserve.
+    (the router's MULTIMODAL_TOTAL_BUDGET_S wait_for), minus a dispatch reserve,
+    and by ``cap`` (per-call limit) when given.
     The per-read httpx timeout alone does not stop a slow streamed response from
     outliving the outer wait_for, so every call is wrapped in asyncio.wait_for.
     """
@@ -443,12 +453,14 @@ def _call_budget(deadline: float, floor: float = 0.0) -> float:
     ambient = remaining_seconds()
     if ambient is not None:
         left = min(left, ambient - DISPATCH_RESERVE_S)
+    if cap is not None and cap > 0:
+        left = min(left, cap)
     return max(floor, left)
 
 
-async def _bounded_create(client: Any, kwargs: dict[str, Any], deadline: float, floor: float = 0.0) -> Any:
+async def _bounded_create(client: Any, kwargs: dict[str, Any], deadline: float, floor: float = 0.0, cap: float | None = None) -> Any:
     """chat.completions.create, cut off at the remaining budget. Raises TimeoutError. [REH]"""
-    budget = _call_budget(deadline, floor)
+    budget = _call_budget(deadline, floor, cap)
     if budget <= 0:
         raise TimeoutError("tool loop budget exhausted")
     return await asyncio.wait_for(client.chat.completions.create(**kwargs), timeout=budget)
@@ -554,6 +566,7 @@ async def run_tool_conversation(
 
     max_iterations = int(config.get("TOOLS_MAX_ITERATIONS", DEFAULT_MAX_ITERATIONS))
     timeout_s = float(config.get("TOOLS_TIMEOUT_S", DEFAULT_TIMEOUT_S))
+    call_cap = float(config.get("TOOLS_CALL_TIMEOUT_S") or os.getenv("TOOLS_CALL_TIMEOUT_S") or DEFAULT_CALL_TIMEOUT_S)
     deadline = time.monotonic() + timeout_s
 
     try:
@@ -596,12 +609,17 @@ async def run_tool_conversation(
                 }
                 if extra_body:
                     create_kwargs["extra_body"] = extra_body
-                response = await _bounded_create(client, create_kwargs, deadline)
+                response = await _bounded_create(client, create_kwargs, deadline, cap=call_cap)
             except TimeoutError:
-                # Budget spent mid-call (tool deadline or ambient request deadline). Stop here
-                # so the caller falls back to the ordinary flow instead of being cancelled. [REH]
+                # One model hung past the per-call cap: try the next candidate while
+                # budget remains. Budget spent (tool deadline or ambient request
+                # deadline): stop so the caller falls back to the ordinary flow. [REH]
                 logger.warning("tools.completion_timeout iteration=%d model=%s", iteration, model)
-                return None
+                models.pop(0)
+                if not models or _call_budget(deadline) <= MIN_NEXT_CALL_S:
+                    return None
+                logger.info("tools.model_fallback next=%s reason=timeout", models[0])
+                continue
             except Exception as exc:  # [REH] provider 404/429, or no tool support  # noqa: BLE001
                 logger.warning("tools.completion_failed iteration=%d model=%s error=%s", iteration, model, exc)
                 models.pop(0)

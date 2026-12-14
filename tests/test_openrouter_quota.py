@@ -195,3 +195,50 @@ def test_nim_vl_calls_turn_thinking_off(monkeypatch):
     assert _nim_vl_thinking_off_extra_body("nvidia", {}) == {"chat_template_kwargs": {"enable_thinking": False}}
     assert _nim_vl_thinking_off_extra_body("openrouter", {}) == {}
     assert _nim_vl_thinking_off_extra_body("nvidia", {"NIM_VL_THINKING": "1"}) == {}
+
+
+def test_nim_thinking_off_applies_to_tool_rungs(monkeypatch):
+    monkeypatch.delenv("NIM_THINKING", raising=False)
+    monkeypatch.delenv("NIM_VL_THINKING", raising=False)
+    assert inference._reasoning_extra_body({"OPENAI_API_BASE": "https://integrate.api.nvidia.com/v1"}) == {"chat_template_kwargs": {"enable_thinking": False}}
+    assert inference._reasoning_extra_body({"OPENAI_API_BASE": "https://openrouter.ai/api/v1"}) == {}
+
+
+async def test_nim_routed_tool_call_sends_thinking_off(monkeypatch):
+    monkeypatch.delenv("NIM_THINKING", raising=False)
+    sent: list[dict] = []
+
+    class _Nim:
+        async def create(self, **kwargs):
+            sent.append(kwargs)
+            return _response("ok")
+
+    nim = SimpleNamespace(chat=SimpleNamespace(completions=_Nim()))
+    monkeypatch.setattr(inference, "_provider_client", lambda prov, cfg, timeout: (nim, prov))
+    routing = inference._routing_client(SimpleNamespace(), {}, 10)
+    await routing.chat.completions.create(model="nvidia|m", messages=[])
+    assert sent[0]["model"] == "m"
+    assert sent[0]["extra_body"] == {"chat_template_kwargs": {"enable_thinking": False}}
+
+
+async def test_tool_loop_hung_model_moves_to_next_candidate(monkeypatch):
+    import asyncio
+
+    openrouter_quota.note_quota_exhausted(_quota_error())
+    cfg = {**TOOL_CFG, "TEXT_FALLBACK_MODELS": "nvidia|slow,nvidia|fast", "TOOLS_CALL_TIMEOUT_S": 0.2}
+    calls: list[str] = []
+
+    class _Nim:
+        async def create(self, **kwargs):
+            calls.append(kwargs["model"])
+            if kwargs["model"] == "slow":
+                await asyncio.sleep(5)
+            return _response("fast answer")
+
+    nim = SimpleNamespace(chat=SimpleNamespace(completions=_Nim()))
+    monkeypatch.setattr(inference, "_client_for", lambda c, t: (SimpleNamespace(), "a:free"))
+    monkeypatch.setattr(inference, "_provider_client", lambda prov, c, t: (nim, prov))
+    monkeypatch.setattr(inference, "_default_system_prompt", lambda c: "persona")
+    out = await inference.run_tool_conversation(prompt="q", ctx=ToolContext(), cfg=cfg)
+    assert out == "fast answer"
+    assert calls == ["slow", "fast"]
