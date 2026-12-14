@@ -67,6 +67,7 @@
 | `MAX_SERVER_MEMORY` | `—` | Maximum server memory. |
 | `MAX_TEXT_ATTACHMENT_SIZE` | `—` | Maximum text attachment size. |
 | `MAX_USER_MEMORY` | `1000` | Maximum user memory. |
+| `NIM_THINKING` | `` | NIM-only thinking on/off override (`1`/`0`); wins over `REASONING_EFFORT`. Empty = follow `REASONING_EFFORT`. Legacy alias `NIM_VL_THINKING`. |
 | `PERSISTENT_MEMORY_MIN_RELEVANCE` | `0.25` | Minimum cosine similarity (0-1) between the incoming message and a curated memory before it is injected into the prompt. Unrelated memories score ~0.1-0.22. |
 | `MEDIA_DOWNLOAD_TIMEOUT` | `60` | Timeout for media download in seconds. |
 | `MEDIA_FALLBACK_MODELS` | `—` | Configuration for media fallback models. |
@@ -135,6 +136,7 @@
 | `RAG_MIN_RESULTS_THRESHOLD` | `1` | Minimum results before fallback |
 | `RAG_VECTOR_CONFIDENCE_THRESHOLD` | `0.7` | Minimum confidence for vector results |
 | `RAG_VECTOR_WEIGHT` | `0.7` | Weight for vector search (0.0-1.0) |
+| `REASONING_EFFORT` | `` | Reasoning effort for all providers: `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`. Empty = provider default (NIM: thinking off). OpenRouter: `reasoning.effort`. NIM: thinking on + `reasoning_effort` clamped to low/medium/high. |
 | `RESOURCE_CHECK_INTERVAL` | `DEFAULT_RESOURCE_CHECK_INTERVAL` | Configuration for resource check interval. |
 | `RESOURCE_CPU_CRITICAL_PERCENT` | `DEFAULT_CPU_CRITICAL_PERCENT` | Configuration for resource cpu critical percent. |
 | `RESOURCE_CPU_WARNING_PERCENT` | `DEFAULT_CPU_WARNING_PERCENT` | Configuration for resource cpu warning percent. |

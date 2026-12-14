@@ -135,12 +135,12 @@ class _RoutingCompletions:
         prov, sep, name = str(kwargs.get("model") or "").partition("|")
         if not sep:
             return await self._primary.chat.completions.create(**kwargs)
-        from bot.openai_backend import _nim_thinking_off_extra_body, _reasoning_exclude_extra_body
+        from bot.openai_backend import _nim_reasoning_extra_body, _reasoning_exclude_extra_body
 
         client, provider = _provider_client(prov.strip().lower(), self._cfg, self._timeout_s)
         routed = {k: v for k, v in kwargs.items() if k != "extra_body"}
         routed["model"] = name.strip()
-        extra_body = _reasoning_exclude_extra_body(provider, self._cfg) or _nim_thinking_off_extra_body(provider, self._cfg)
+        extra_body = _reasoning_exclude_extra_body(provider, self._cfg) or _nim_reasoning_extra_body(provider, self._cfg)
         if extra_body:
             routed["extra_body"] = extra_body
         return await client.chat.completions.create(**routed)
@@ -390,10 +390,10 @@ def _is_reasoning_leak(content: str, reasoning: str) -> bool:
 def _reasoning_extra_body(cfg: dict[str, Any]) -> dict[str, Any]:
     """Reuse the backend's OpenRouter reasoning-exclusion request body."""
     try:
-        from bot.openai_backend import _nim_thinking_off_extra_body, _reasoning_exclude_extra_body
+        from bot.openai_backend import _nim_reasoning_extra_body, _reasoning_exclude_extra_body
 
         provider = _provider_of(cfg)
-        return _reasoning_exclude_extra_body(provider, cfg) or _nim_thinking_off_extra_body(provider, cfg) or {}
+        return _reasoning_exclude_extra_body(provider, cfg) or _nim_reasoning_extra_body(provider, cfg) or {}
     except Exception as exc:  # [REH]  # noqa: BLE001
         logger.debug("tools.reasoning_extra_body_unavailable error=%s", exc)
         return {}
