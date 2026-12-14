@@ -723,9 +723,11 @@ def _build_config(env_getter: Callable[[str, str | None], str | None]) -> dict[s
         # Default OFF: live-tested 2026-07-22, exclude=true made nemotron dump
         # CoT/<unk> INTO content; without it reasoning stays in its own field.
         # Reasoning effort for all providers: none|minimal|low|medium|high|xhigh|max.
-        # Empty = provider default (NIM: thinking off). NIM_THINKING (1/0) overrides
-        # NIM on/off when set.
-        "REASONING_EFFORT": _clean_env_value(env_getter("REASONING_EFFORT", None)) or "",
+        # Default "none" (reasoning off). Models that fail with reasoning off are
+        # retried with REASONING_FALLBACK_EFFORT (bot/reasoning_policy.py).
+        # NIM_THINKING (1/0) overrides NIM on/off when set.
+        "REASONING_EFFORT": _clean_env_value(env_getter("REASONING_EFFORT", None)) or "none",
+        "REASONING_FALLBACK_EFFORT": _clean_env_value(env_getter("REASONING_FALLBACK_EFFORT", None)) or "low",
         "NIM_THINKING": _clean_env_value(env_getter("NIM_THINKING", None)) or "",
         "OPENROUTER_REASONING_EXCLUDE": _parse_bool_str(_clean_env_value(env_getter("OPENROUTER_REASONING_EXCLUDE", None)), False),
         "VISION_T2I_ENABLED": _t2i,

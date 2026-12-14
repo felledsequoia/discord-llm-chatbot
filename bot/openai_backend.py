@@ -41,6 +41,7 @@ from bot.retry_utils import (
     API_RETRY_CONFIG,
     with_retry,
 )
+from bot import reasoning_policy
 from bot.utils.logging import get_logger
 
 logger = get_logger(__name__)
@@ -823,10 +824,12 @@ Server Context: {server_context}"""
                         logger.debug(f"[OpenAI] 🔄 Sending request to {attempt_provider} with model: {selected_model}")
                         t0 = time.monotonic()
                         _call_kwargs = dict(kwargs)
-                        _reasoning_eb = _reasoning_exclude_extra_body(attempt_provider, config) or _nim_reasoning_extra_body(attempt_provider, config)
-                        if _reasoning_eb:
-                            _call_kwargs["extra_body"] = {**_reasoning_eb, **(_call_kwargs.get("extra_body") or {})}
-                        resp = await attempt_client.chat.completions.create(
+                        # Reasoning body + per-model fallback when a model needs reasoning on. [REH]
+                        resp = await reasoning_policy.create_with_reasoning_fallback(
+                            attempt_client.chat.completions.create,
+                            attempt_provider,
+                            selected_model,
+                            config,
                             model=selected_model,
                             messages=messages,
                             temperature=temperature,
@@ -1269,14 +1272,11 @@ async def _generate_vl_response_with_retry(
                 }
                 # Filter to allowed params
                 api_params = {k: v for k, v in api_params.items() if k in OPENROUTER_ALLOWED_PARAMS}
-                _vl_reasoning_eb = _reasoning_exclude_extra_body(attempt_provider, config) or _nim_reasoning_extra_body(attempt_provider, config)
-                if _vl_reasoning_eb:
-                    api_params["extra_body"] = _vl_reasoning_eb
-
                 t0 = time.monotonic()
                 try:
                     logger.debug(f"[VL] 🔄 Sending request to {attempt_provider} with model: {selected_model}")
-                    response = await client.chat.completions.create(**api_params)
+                    # Reasoning body + per-model fallback when a model needs reasoning on. [REH]
+                    response = await reasoning_policy.create_with_reasoning_fallback(client.chat.completions.create, attempt_provider, selected_model, config, **api_params)
 
                     if response is None:
                         msg_1 = "VL API returned None response"

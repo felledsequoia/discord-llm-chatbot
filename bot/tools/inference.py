@@ -25,7 +25,7 @@ from typing import Any
 
 import httpx
 
-from bot import openrouter_quota
+from bot import openrouter_quota, reasoning_policy
 from bot.utils.logging import get_logger
 
 from .registry import ALLOWED_TOOL_NAMES, execute_tool, get_registry
@@ -134,16 +134,13 @@ class _RoutingCompletions:
     async def create(self, **kwargs: Any) -> Any:
         prov, sep, name = str(kwargs.get("model") or "").partition("|")
         if not sep:
-            return await self._primary.chat.completions.create(**kwargs)
-        from bot.openai_backend import _nim_reasoning_extra_body, _reasoning_exclude_extra_body
-
+            # Primary endpoint: same reasoning body + per-model fallback. [REH]
+            create = self._primary.chat.completions.create
+            return await reasoning_policy.create_with_reasoning_fallback(create, _provider_of(self._cfg), kwargs.get("model"), self._cfg, **kwargs)
         client, provider = _provider_client(prov.strip().lower(), self._cfg, self._timeout_s)
-        routed = {k: v for k, v in kwargs.items() if k != "extra_body"}
+        routed = dict(kwargs)
         routed["model"] = name.strip()
-        extra_body = _reasoning_exclude_extra_body(provider, self._cfg) or _nim_reasoning_extra_body(provider, self._cfg)
-        if extra_body:
-            routed["extra_body"] = extra_body
-        return await client.chat.completions.create(**routed)
+        return await reasoning_policy.create_with_reasoning_fallback(client.chat.completions.create, provider, routed["model"], self._cfg, **routed)
 
 
 def _routing_client(primary: Any, cfg: dict[str, Any], timeout_s: float) -> Any:

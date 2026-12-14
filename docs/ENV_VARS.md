@@ -136,7 +136,9 @@
 | `RAG_MIN_RESULTS_THRESHOLD` | `1` | Minimum results before fallback |
 | `RAG_VECTOR_CONFIDENCE_THRESHOLD` | `0.7` | Minimum confidence for vector results |
 | `RAG_VECTOR_WEIGHT` | `0.7` | Weight for vector search (0.0-1.0) |
-| `REASONING_EFFORT` | `` | Reasoning effort for all providers: `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`. Empty = provider default (NIM: thinking off). OpenRouter: `reasoning.effort`. NIM: thinking on + `reasoning_effort` clamped to low/medium/high. |
+| `REASONING_EFFORT` | `none` | Reasoning effort for all providers: `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`. OpenRouter: `reasoning.effort`. NIM: `none` = thinking off; others = thinking on + `reasoning_effort` clamped to low/medium/high. |
+| `REASONING_FALLBACK_EFFORT` | `low` | Effort used for a model that fails with reasoning off (mandatory-reasoning error or empty reply). Never `none`. |
+| `REASONING_MEMORY_TTL_S` | `21600` | How long a per-model reasoning fallback is remembered (seconds). |
 | `RESOURCE_CHECK_INTERVAL` | `DEFAULT_RESOURCE_CHECK_INTERVAL` | Configuration for resource check interval. |
 | `RESOURCE_CPU_CRITICAL_PERCENT` | `DEFAULT_CPU_CRITICAL_PERCENT` | Configuration for resource cpu critical percent. |
 | `RESOURCE_CPU_WARNING_PERCENT` | `DEFAULT_CPU_WARNING_PERCENT` | Configuration for resource cpu warning percent. |
