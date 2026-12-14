@@ -86,3 +86,39 @@ def test_install_is_idempotent():
     first = http.HTTPClient.send_message
     typing_guard.install()
     assert http.HTTPClient.send_message is first
+
+
+class _SlowHTTP(_FakeHTTP):
+    """First typing ping hangs like a POST on a lossy WAN link."""
+
+    async def send_typing(self, channel_id):  # type: ignore[override]
+        await _REAL_SLEEP(30)
+        self.events.append(("typing", int(channel_id)))
+
+
+async def test_enter_does_not_wait_for_slow_first_ping(monkeypatch):
+    typing_guard.install()
+    monkeypatch.setattr(context_managers.asyncio, "sleep", _fast_sleep)
+    events: list[tuple[str, int]] = []
+    client = _SlowHTTP(events)
+    loop = asyncio.get_running_loop()
+
+    start = loop.time()
+    async with context_managers.Typing(_messageable(client, 5)):
+        assert loop.time() - start < 0.5  # reply work starts at once
+        await client.send_message(5, params=SimpleNamespace(multipart=None, payload={}, files=None))
+    assert events == [("message", 5)]  # in-flight ping cancelled, never lands after the message
+    assert typing_guard.active_count(5) == 0
+
+
+async def test_send_immediately_after_enter_leaves_no_ping(monkeypatch):
+    typing_guard.install()
+    monkeypatch.setattr(context_managers.asyncio, "sleep", _fast_sleep)
+    events: list[tuple[str, int]] = []
+    client = _FakeHTTP(events)
+
+    async with context_managers.Typing(_messageable(client, 6)):
+        await client.send_message(6, params=SimpleNamespace(multipart=None, payload={}, files=None))
+        await _REAL_SLEEP(PING_INTERVAL_S * 10)
+    sent_at = events.index(("message", 6))
+    assert ("typing", 6) not in events[sent_at + 1 :]

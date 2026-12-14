@@ -14,6 +14,11 @@ channel, and ``HTTPClient.send_message`` cancels and awaits that channel's
 typing tasks BEFORE posting the message. Cancelled pings are therefore
 ordered before the message, and Discord clears the indicator on message
 create. The ``async with`` blocks still exit normally (cancel is idempotent).
+
+Entering never blocks: stock ``Typing.__aenter__`` awaits the first ``/typing``
+POST before returning, so on a slow link (live 2026-12-14: WAN packet loss,
+20s stall) every ``async with typing()`` held the actual reply hostage to a
+cosmetic indicator. The first ping now runs inside the background task.
 """
 
 from __future__ import annotations
@@ -89,16 +94,25 @@ def install() -> None:
     original_aenter = context_managers.Typing.__aenter__
     original_send = http.HTTPClient.send_message
 
+    async def _typing_loop(self: context_managers.Typing) -> None:
+        channel = await self._get_channel()
+        register(getattr(channel, "id", None), asyncio.current_task())
+        try:
+            await channel._state.http.send_typing(channel.id)
+        except Exception as exc:  # noqa: BLE001 - cosmetic; never break the reply
+            logger.debug("typing.first_ping_failed channel=%s error=%s", getattr(channel, "id", None), exc)
+            return
+        await self.do_typing()
+
     @functools.wraps(original_aenter)
     async def __aenter__(self: context_managers.Typing) -> None:
-        await original_aenter(self)
-        task = getattr(self, "task", None)
-        channel = getattr(self, "channel", None)
-        if task is not None and channel is not None:
-            register(getattr(channel, "id", None), task)
+        # Return at once; first ping + 5s loop run in the background. [PA][REH]
+        self.task = self.loop.create_task(_typing_loop(self))
+        self.task.add_done_callback(context_managers._typing_done_callback)
 
     @functools.wraps(original_send)
     async def send_message(self: http.HTTPClient, channel_id: Any, *args: Any, **kwargs: Any) -> Any:
+        await asyncio.sleep(0)  # let just-entered typing tasks start and register
         await stop_typing(channel_id)
         return await original_send(self, channel_id, *args, **kwargs)
 
