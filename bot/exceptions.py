@@ -111,6 +111,14 @@ class APIError(BackendError):
     """Raised for errors related to external API interactions."""
 
 
+class VisionRungError(APIError):
+    """VL provider failed on one ladder rung; the caller's ladder should try the next. [REH]
+
+    Raised by the router's image handlers instead of returning a failure string,
+    so EnhancedRetryManager does not count a failed rung as success.
+    """
+
+
 class InferenceError(BotError):
     """Raised for errors during model inference (text, vision, etc.)."""
 

@@ -43,7 +43,7 @@ from .command_parser import COMMAND_MAP, parse_command
 from .document_ingest import ingest_document_attachment, ingest_document_from_url
 from .enhanced_retry import ProviderConfig, get_retry_manager
 from .evidence import EvidenceBundle
-from .exceptions import APIError, DispatchEmptyError, NoAudioStreamError, VisionDownloadError
+from .exceptions import APIError, DispatchEmptyError, NoAudioStreamError, VisionDownloadError, VisionRungError
 from .embed_fix.sites import is_embed_fix_post
 from .hear import hear_infer, hear_infer_from_url
 from .http_client import RequestConfig, get_http_client
@@ -2399,12 +2399,14 @@ class Router:
                 return "❌ Vision processing returned no response"
             # Reject error-shaped BotAction results (e.g. VL ladder exhausted) [REH]
             if getattr(vision_response, "error", None):
-                return f"❌ Vision processing error: {vision_response.content}"
+                raise VisionRungError(f"Vision processing error: {vision_response.content}")
             content = getattr(vision_response, "content", "") or ""
             if not content.strip():
-                return "❌ Vision processing returned empty content"
+                raise VisionRungError("Vision processing returned empty content")
             filename = getattr(attachment, "filename", "image")
             return f"🖼️ **Image Analysis ({filename})**\n{content.strip()}"
+        except VisionRungError:
+            raise  # next ladder rung [REH]
         except Exception as e:
             self.logger.error(f"❌ Attachment VL processing failed: {e}", exc_info=True)
             return f"⚠️ Failed to analyze image attachment (error: {e})"
@@ -2480,6 +2482,8 @@ class Router:
                 return "⚠️ Embed did not contain a usable image URL."
 
             return "⚠️ Unsupported image source type."
+        except VisionRungError:
+            raise  # next ladder rung [REH]
         except Exception as e:
             self.logger.error(
                 f"❌ _handle_image_with_model failed: {e}",
@@ -5941,14 +5945,16 @@ class Router:
             # Reject error-shaped BotAction results (e.g. VL ladder exhausted) [REH]
             if not vision_result or getattr(vision_result, "error", None):
                 self.logger.warning(f"⚠️ Vision analysis failed for screenshot: {screenshot_path}")
-                return f"⚠️ Screenshot captured but vision analysis failed for: {url}"
+                raise VisionRungError(f"Screenshot captured but vision analysis failed for: {url}")
             if vision_result and hasattr(vision_result, "content") and vision_result.content:
                 analysis = vision_result.content
                 self.logger.info(f"✅ Screenshot analysis completed: {len(analysis)} chars")
                 return f"Screenshot analysis of {url}: {analysis}"
             self.logger.warning(f"⚠️ Vision analysis returned empty result for: {screenshot_path}")
-            return f"⚠️ Screenshot captured but vision analysis failed for: {url}"
+            raise VisionRungError(f"Screenshot captured but vision analysis failed for: {url}")
 
+        except VisionRungError:
+            raise  # next ladder rung [REH]
         except Exception as e:
             self.logger.error(
                 f"❌ _process_image_from_url failed: {e}",
@@ -6039,10 +6045,12 @@ class Router:
                 # Reject error-shaped BotAction results (e.g. VL ladder exhausted) [REH]
                 if getattr(res, "error", None):
                     self.logger.warning(f"⚠️ VL inference error for {image_url}: {res.content}")
-                    return None
+                    raise VisionRungError(f"VL inference error: {res.content}")
                 return str(res.content).strip()
             self.logger.warning(f"⚠️ VL returned empty content for: {image_url}")
-            return None
+            raise VisionRungError("VL returned empty content")
+        except VisionRungError:
+            raise
         except Exception as e:
             self.logger.error(f"❌ VL describe failed for {image_url}: {e}", exc_info=True)
             return None

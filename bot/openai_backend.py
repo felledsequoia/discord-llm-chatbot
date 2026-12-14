@@ -41,7 +41,7 @@ from bot.retry_utils import (
     API_RETRY_CONFIG,
     with_retry,
 )
-from bot import reasoning_policy
+from bot import openrouter_quota, reasoning_policy
 from bot.utils.logging import get_logger
 
 logger = get_logger(__name__)
@@ -1477,14 +1477,11 @@ async def _generate_vl_response_with_retry(
         "max_tokens": max_tokens,
     }
     api_params = {k: v for k, v in api_params.items() if k in OPENROUTER_ALLOWED_PARAMS}
-    _vl_single_reasoning_eb = _reasoning_exclude_extra_body(single_base_url)
-    if _vl_single_reasoning_eb:
-        api_params["extra_body"] = _vl_single_reasoning_eb
-
     start = time.monotonic()
     try:
         try:
-            response = await client.chat.completions.create(**api_params)
+            # Reasoning body + per-model fallback, same as the ladder path. [REH]
+            response = await reasoning_policy.create_with_reasoning_fallback(client.chat.completions.create, single_provider, model_name, config, **api_params)
             if response is None:
                 msg_0 = "VL API returned None response"
                 raise APIError(msg_0)
@@ -1493,6 +1490,10 @@ async def _generate_vl_response_with_retry(
                 raise APIError(msg_0)
         except Exception as exc:
             elapsed_ms = int((time.monotonic() - start) * 1000)
+            # Shared OpenRouter free quota spent: bench :free rungs so the caller's
+            # ladder skips straight to NIM. [REH]
+            if openrouter_quota.is_quota_error(exc):
+                openrouter_quota.note_quota_exhausted(exc)
             logger.warning(
                 "vl.fail model=%s latency_ms=%d error=%s",
                 model_name,
