@@ -377,3 +377,36 @@ def test_feature_toggle_registered():
     assert FEATURE_DEFAULTS["embed_fix"] is True
     for alias in ("saucy", "linkfix", "embeds", "embed-fix"):
         assert normalize_feature_name(alias) == "embed_fix"
+
+
+async def test_spotify_album_reply_attaches_preview_when_allowed(monkeypatch, reply):
+    from bot.embed_fix import spotify
+    from bot.embed_fix.instagram import MediaFile
+
+    seen = {}
+
+    async def fake_cards(urls, *, previews=False):
+        seen["previews"] = previews
+        files = [MediaFile("Song (preview).mp3", b"ID3")] if previews else []
+        return spotify.SpotifyCards([discord.Embed(title="Album")], files)
+
+    monkeypatch.setattr(h.spotify, "build_cards", fake_cards)
+    msg = _message("https://open.spotify.com/album/4aawyAB9vmqN3uQ7FjRGTy", channel=_channel(perms=_perms(attach_files=True)))
+    sent = await h.maybe_fix_embeds(msg, {})
+    assert [f.site for f in sent] == ["spotify"] and seen["previews"] is True
+    kwargs = reply.await_args.kwargs
+    assert [e.title for e in kwargs["embeds"]] == ["Album"]
+    assert [f.filename for f in kwargs["files"]] == ["Song (preview).mp3"]
+
+
+async def test_spotify_playlist_without_attach_permission_sends_card_only(monkeypatch, reply):
+    from bot.embed_fix import spotify
+
+    async def fake_cards(urls, *, previews=False):
+        assert previews is False
+        return spotify.SpotifyCards([discord.Embed(title="Album")], [])
+
+    monkeypatch.setattr(h.spotify, "build_cards", fake_cards)
+    await h.maybe_fix_embeds(_message("https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M"), {})
+    kwargs = reply.await_args.kwargs
+    assert [e.title for e in kwargs["embeds"]] == ["Album"] and kwargs["files"] is None
