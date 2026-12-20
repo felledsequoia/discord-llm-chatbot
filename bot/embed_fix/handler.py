@@ -171,35 +171,33 @@ async def _fetch_uploads(fixes: list[EmbedFix], max_bytes: int) -> _Uploads:
     return out
 
 
-async def _build_card_fixes(card_fixes: list[EmbedFix], *, previews: bool = False) -> tuple[list[discord.Embed], list[instagram.MediaFile]]:
-    """Bot-built embeds per card site (ppv, spotify non-track, rumble) + spotify preview MP3s."""
+async def _build_card_fixes(card_fixes: list[EmbedFix]) -> list[discord.Embed]:
+    """Bot-built embeds per card site: ppv stream pages and spotify non-track pages."""
     ppv_urls = [fix.rewritten for fix in card_fixes if fix.site == "ppv"]
     spotify_urls = [fix.rewritten for fix in card_fixes if fix.site == "spotify"]
     rumble_urls = [fix.rewritten for fix in card_fixes if fix.site == "rumble"]
-    ppv_cards, spotify_out, rumble_cards = await asyncio.gather(
+    ppv_cards, spotify_cards, rumble_cards = await asyncio.gather(
         ppv.build_cards(ppv_urls),
-        spotify.build_cards(spotify_urls, previews=previews),
+        spotify.build_cards(spotify_urls),
         rumble.build_cards(rumble_urls),
     )
-    return ppv_cards + spotify_out.cards + rumble_cards, spotify_out.files
+    return ppv_cards + spotify_cards + rumble_cards
 
 
-async def _render(fixes: list[EmbedFix], *, upload_budget: int = 0, previews: bool = False) -> _Rendered:
+async def _render(fixes: list[EmbedFix], *, upload_budget: int = 0) -> _Rendered:
     """Split fixes into uploaded media (+ cards), reply text (rewritten links) and bot-built cards."""
     uploads = await _fetch_uploads(fixes, upload_budget) if upload_budget > 0 else _Uploads([], [], set())
     links = [fix for fix in fixes if not fix.card and fix.position not in uploads.positions]
     card_fixes = [fix for fix in fixes if fix.card]
     room = _MAX_EMBEDS - len(uploads.cards)
-    cards, preview_files = await _build_card_fixes(card_fixes[:room], previews=previews) if card_fixes and room > 0 else ([], [])
-    slots = instagram.MAX_ITEMS - len(uploads.files)
-    uploads.files.extend(preview_files[: max(slots, 0)])
+    cards = await _build_card_fixes(card_fixes[:room]) if card_fixes and room > 0 else []
     sent = [fix for fix in fixes if fix.position in uploads.positions] + links + (card_fixes if cards else [])
     sent.sort(key=lambda fix: fix.position)
     return _Rendered("\n".join(fix.rewritten for fix in links) or None, uploads.cards + cards, uploads.files, sent)
 
 
-async def _send_fixes(message: discord.Message, fixes: list[EmbedFix], *, upload_budget: int = 0, previews: bool = False) -> list[EmbedFix]:
-    rendered = await _render(fixes, upload_budget=upload_budget, previews=previews)
+async def _send_fixes(message: discord.Message, fixes: list[EmbedFix], *, upload_budget: int = 0) -> list[EmbedFix]:
+    rendered = await _render(fixes, upload_budget=upload_budget)
     if not rendered.content and not rendered.cards and not rendered.files:
         return []
     files = [discord.File(io.BytesIO(media.data), filename=media.filename) for media in rendered.files]
@@ -356,9 +354,7 @@ async def maybe_fix_embeds(message: discord.Message, config: Mapping[str, Any] |
     if not fixes:
         return []
     budget = instagram.upload_budget(getattr(message.guild, "filesize_limit", None)) if _can_upload(message, perms, settings) else 0
-    # Spotify previews are ~0.4 MB each; only the attach permission gates them (not EMBED_FIX_UPLOAD_MEDIA).
-    previews = bool(perms.attach_files)
-    fixes = await _send_fixes(message, await translate.apply(fixes, settings.translate_to), upload_budget=budget, previews=previews)
+    fixes = await _send_fixes(message, await translate.apply(fixes, settings.translate_to), upload_budget=budget)
     if not fixes:
         return []
     logger.info(
