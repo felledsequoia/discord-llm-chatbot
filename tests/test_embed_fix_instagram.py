@@ -5,8 +5,10 @@ from __future__ import annotations
 import asyncio
 from datetime import UTC, datetime
 from types import SimpleNamespace
+from typing import cast
 from unittest.mock import AsyncMock, MagicMock
 
+import aiohttp
 import discord
 import pytest
 
@@ -414,3 +416,36 @@ async def test_has_link_video(monkeypatch, html, expected):
     assert await ig.has_link_video("https://www.instagram.com/reels/AB/") is expected
     assert get_text.await_args.args[1] == "https://www.oginstagram.com/reel/AB/"
     assert await ig.has_link_video("https://x.com/a") is False
+
+
+class _FakeStream:
+    """Mimics aiohttp StreamReader.read(n): returns at most n bytes, possibly fewer."""
+
+    def __init__(self, chunks: list[bytes]) -> None:
+        self._chunks = list(chunks)
+
+    async def read(self, n: int) -> bytes:
+        if not self._chunks:
+            return b""
+        head, rest = self._chunks[0][:n], self._chunks[0][n:]
+        if rest:
+            self._chunks[0] = rest
+        else:
+            self._chunks.pop(0)
+        return head
+
+
+class _FakeResp:
+    def __init__(self, chunks: list[bytes]) -> None:
+        self.content = _FakeStream(chunks)
+
+
+def test_read_capped_loops_past_short_chunks() -> None:
+    # StreamReader.read(n) can return a short first chunk; the og:image tag lives in the tail.
+    resp = cast(aiohttp.ClientResponse, _FakeResp([b"<meta a>", b"<meta og:image>"]))
+    assert asyncio.run(ig.read_capped(resp, 1024)) == b"<meta a><meta og:image>"
+
+
+def test_read_capped_stops_at_limit() -> None:
+    resp = cast(aiohttp.ClientResponse, _FakeResp([b"abcdef", b"ghijkl"]))
+    assert asyncio.run(ig.read_capped(resp, 8)) == b"abcdefgh"

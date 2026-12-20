@@ -47,7 +47,7 @@ class EmbedSite:
     # card=True: no proxy domain exists; the bot builds its own embed card for
     # the (canonicalised) original URL instead of posting a rewritten link.
     card: bool = False
-    # card_if(match) -> True makes just that match a bot-built card (e.g. spotify non-track pages).
+    # card_if(match) -> True makes just that match a bot-built card.
     card_if: Callable[[re.Match[str]], bool] | None = None
 
 
@@ -115,15 +115,7 @@ def _build_reddit(m: re.Match[str], domain: str) -> str:
 
 
 def _build_spotify(m: re.Match[str], domain: str) -> str:
-    kind = m["kind"].lower()
-    if kind == "track":
-        return f"https://{domain}/track/{m['id']}"
-    # FxSpotify 404s every non-track kind; card_if turns these into bot-built embeds of the Spotify page.
-    return f"https://open.spotify.com/{kind}/{m['id']}"
-
-
-def _is_spotify_card(m: re.Match[str]) -> bool:
-    return m["kind"].lower() != "track"
+    return f"https://{domain}/track/{m['id']}"
 
 
 def _build_rumble(m: re.Match[str], _domain: str) -> str:
@@ -227,11 +219,11 @@ SITES: tuple[EmbedSite, ...] = (
     ),
     EmbedSite(
         identifier="spotify",
-        # Spotify share links: open.spotify.com/[intl-xx/]<kind>/<22-char base62 id>[?si=...]
-        pattern=_compile(r"https?://open\.spotify\.com/(?:intl-[a-z]{2}/)?(?P<kind>track|album|playlist|episode|show|artist)/(?P<id>[A-Za-z0-9]{22})(?![A-Za-z0-9])"),
+        # Track links only: FxSpotify plays a track's preview inline but 404s albums, playlists,
+        # artists, shows and episodes, so those are left alone (Discord's own unfurl stays).
+        pattern=_compile(r"https?://open\.spotify\.com/(?:intl-[a-z]{2}/)?track/(?P<id>[A-Za-z0-9]{22})(?![A-Za-z0-9])"),
         default_domain="open.fxspotify.com",
         build=_build_spotify,
-        card_if=_is_spotify_card,
     ),
     EmbedSite(
         identifier="rumble",
