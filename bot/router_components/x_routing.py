@@ -745,6 +745,51 @@ def extract_fxtwitter_tweet_node(payload: Any) -> dict[str, Any]:
     return node if isinstance(node, dict) else {}
 
 
+def _fx_author(node: Any) -> dict[str, str]:
+    author = node.get("author") if isinstance(node, dict) else None
+    if not isinstance(author, dict):
+        return {}
+    return {k: str(author.get(k) or "") for k in ("name", "screen_name") if author.get(k)}
+
+
+def _fx_media(node: dict[str, Any]) -> dict[str, Any]:
+    media = node.get("media") if isinstance(node.get("media"), dict) else {}
+    out: dict[str, Any] = {}
+    photos = [{"url": p["url"]} for p in (media.get("photos") or []) if isinstance(p, dict) and p.get("url")]
+    videos = [v for v in (media.get("videos") or []) if isinstance(v, dict) and v.get("url")]
+    if photos:
+        out["photos"] = photos
+    if videos:
+        out["video"] = {"variants": [{"src": v["url"], "type": v.get("format") or "video/mp4"} for v in videos]}
+    return out
+
+
+def syndication_payload_from_fxtwitter(payload: Any) -> dict[str, Any] | None:
+    """Convert an api.fxtwitter.com status response into the syndication tweet-result shape.
+
+    Used when every syndication endpoint fails: since 2026-12 tweet-result 403s
+    without the embed widget's per-id obfuscated params, and widgets/tweet 404s.
+    Returns None when the response has no tweet text and no media. [REH]
+    """
+    node = extract_fxtwitter_tweet_node(payload)
+    text = str(node.get("text") or "").strip()
+    media = _fx_media(node)
+    if not text and not media:
+        return None
+    out: dict[str, Any] = {"__typename": "Tweet", "id_str": str(node.get("id") or ""), "text": text, **media}
+    if node.get("is_note_tweet") and text:
+        out["note_tweet"] = {"text": text}  # full body already; skips long-text hydration
+    for key in ("created_at", "lang"):
+        if node.get(key):
+            out[key] = node[key]
+    if user := _fx_author(node):
+        out["user"] = user
+    quote = node.get("quote")
+    if isinstance(quote, dict) and str(quote.get("text") or "").strip():
+        out["quoted_tweet"] = {"text": str(quote["text"]).strip(), "user": _fx_author(quote), **_fx_media(quote)}
+    return out
+
+
 def stt_result_has_transcription(stt_result: Any) -> bool:
     """Check whether STT result payload has a transcription field."""
     if not isinstance(stt_result, dict):

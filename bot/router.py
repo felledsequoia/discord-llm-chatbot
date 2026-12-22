@@ -104,6 +104,7 @@ from .router_components import (
     existing_url_payloads,
     ParsedEditFlags,
     extract_fxtwitter_tweet_node,
+    syndication_payload_from_fxtwitter,
     extract_oembed_payload_from_response,
     extract_primary_tweet_id,
     extract_raw_urls_from_texts,
@@ -1017,6 +1018,27 @@ class Router:
             logger.debug(f"Failed to hydrate syndication payload: {exc}")
         return fallback_text
 
+    async def _syndication_from_fxtwitter(self, tweet_id: str) -> dict[str, Any] | None:
+        """Whole-tweet fallback when every syndication endpoint fails. Never raises. [REH]
+
+        Since 2026-12 cdn.syndication.twimg.com/tweet-result 403s unless the request
+        carries the embed widget's per-id obfuscated query params, and widgets/tweet
+        404s, so every tweet read as "dead". fxtwitter serves the same tweet as JSON.
+        """
+        try:
+            http_client = await get_http_client()
+            resp = await http_client.get(f"https://api.fxtwitter.com/status/{tweet_id}", config=self._build_x_syn_quick_request_config())
+            if resp.status_code != 200:
+                self.logger.info(f"x.syndication.fx_fallback_miss | tweet_id={tweet_id} status={resp.status_code}")
+                return None
+            data = syndication_payload_from_fxtwitter(resp.json())
+        except Exception as exc:  # noqa: BLE001
+            self.logger.info(f"x.syndication.fx_fallback_failed | tweet_id={tweet_id} error={exc}")
+            return None
+        if data:
+            self.logger.info(f"x.syndication.fx_fallback_ok | tweet_id={tweet_id} chars={len(data.get('text') or '')}")
+        return data
+
     async def _hydrate_long_text_from_fxtwitter(self, tweet_id: str, syn: Any) -> Any:
         """Fill a long tweet's full text into note_tweet. Never raises. [REH]
 
@@ -1347,6 +1369,9 @@ class Router:
                     self._note_syndication_error(tweet_id, time.time())
                     self._metric_inc("x.syndication.error", None)
                     return None
+
+                if not _has_usable_payload(data):
+                    data = await self._syndication_from_fxtwitter(tweet_id) or data
 
                 # Minimal validation: require text field
                 if not _has_usable_payload(data):
