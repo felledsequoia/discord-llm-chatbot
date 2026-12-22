@@ -69,6 +69,7 @@ from .modality import (
     map_item_to_modality,
 )
 from .pdf_utils import PDFProcessor
+from .reply_note import with_reply_note
 from .result_aggregator import ResultAggregator
 from .router_components import (
     RouterRuntimeCompat,
@@ -4493,8 +4494,10 @@ class Router:
                                             "msg_id": message.id,
                                         },
                                     )
+                                # The transcript bundle holds only the tweet, so pass the
+                                # user's own words along with it. [REH]
                                 return await self._flow_process_text(
-                                    content=formatted,
+                                    content=with_reply_note(formatted, strip_urls(clean_content), include_user_text=True),
                                     context=context_str,
                                     message=message,
                                     perception_notes=visual_notes,
@@ -4664,7 +4667,7 @@ class Router:
                                     },
                                 )
                             return await self._flow_process_text(
-                                content=composed_input or clean_content,
+                                content=with_reply_note(composed_input, strip_urls(clean_content)) if (vl_notes or tweet_caption) else (composed_input or clean_content),
                                 context=context_str,
                                 message=message,
                                 perception_notes=None,

@@ -5,12 +5,13 @@ Combines per-item results into a single coherent response for the text flow.
 from dataclasses import dataclass
 
 from .modality import InputItem, InputModality
+from .reply_note import reply_note_for
 from .utils.logging import get_logger
 
 logger = get_logger(__name__)
 
 
-IMPLICIT_ACK_THOUGHTS_PROMPT = "The user provided a file or media item without explicit text. Acknowledge the content, then share thoughtful observations grounded in the processed evidence below."
+IMPLICIT_ACK_THOUGHTS_PROMPT = "The user provided a file or media item without explicit text. React to it using the processed evidence below; do not describe it back to them."
 
 # Cap per-failure error text in the processing note so an exhausted provider
 # ladder's stack-trace-length error cannot crowd out real content. [CMV][PA]
@@ -272,6 +273,10 @@ class ResultAggregator:
             parts.append("")
             parts.append(original_text.strip())
             parts.append("")
+
+        # Last, so it sits closest to the reply. Skipped when nothing was fetched. [CA]
+        if truly_successful:
+            parts.append(reply_note_for(original_text))
 
         # Join all parts
         aggregated = "\n".join(parts).strip()
