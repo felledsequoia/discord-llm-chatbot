@@ -193,6 +193,7 @@ if TYPE_CHECKING:
     from .url_classifier import ClassifiedURL
 
 logger = get_logger(__name__)
+X_STT_PROBE_TIMEOUT_DEFAULT_S = 150.0
 
 try:
     from .video_ingest import DEFAULT_SPEEDUP as _DEFAULT_VIDEO_SPEEDUP
@@ -6832,9 +6833,11 @@ class Router:
             # Per-operation time budgets and bounded-wait helper [PA][REH][RAT]
             cfg = self.config
             try:
-                x_stt_probe_timeout = float(cfg.get("X_STT_PROBE_TIMEOUT_S", 60.0))
+                # 150s: a 10-min clip takes ~83s on the NAS (yt-dlp ~5s + whisper ~78s);
+                # 60s timed out every video over ~7 min. Leaves ~85s of the 240s reply budget. [REH]
+                x_stt_probe_timeout = float(cfg.get("X_STT_PROBE_TIMEOUT_S", X_STT_PROBE_TIMEOUT_DEFAULT_S))
             except Exception:  # noqa: BLE001
-                x_stt_probe_timeout = 60.0
+                x_stt_probe_timeout = X_STT_PROBE_TIMEOUT_DEFAULT_S
             try:
                 # Prefer seconds; fallback to ms if provided
                 x_api_timeout_s = float(cfg.get("X_API_TIMEOUT_S", 0)) or (float(cfg.get("X_API_TIMEOUT_MS", 8000)) / 1000.0)

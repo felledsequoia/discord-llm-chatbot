@@ -120,6 +120,12 @@ def build_demux_cmd(ffmpeg_bin: str, url: str, out_path: Path, muxer: str) -> li
     ]
 
 
+def with_clip(cmd: list[str], clip_s: float) -> list[str]:
+    """Stop the copy after ``clip_s`` seconds: ``-t`` goes before the output muxer."""
+    at = cmd.index("-f")
+    return [*cmd[:at], "-t", f"{clip_s:.0f}", *cmd[at:]]
+
+
 def parse_duration(line: str) -> float | None:
     match = _DURATION_RE.search(line)
     if not match:
@@ -179,14 +185,20 @@ async def demux_audio(
     timeout_s: float,
     on_duration: Callable[[float], None] | None = None,
     max_duration_s: float | None = None,
+    clip_s: float | None = None,
 ) -> DemuxResult:
-    """Copy the first audio stream of ``url`` into ``out_path``. Raises DemuxError."""
+    """Copy the first audio stream of ``url`` into ``out_path``. Raises DemuxError.
+
+    ``clip_s`` copies only the first ``clip_s`` seconds; ``duration_s`` stays the full length.
+    """
     target = demux_target(ext)
     ffmpeg_bin = find_ffmpeg_bin()
     if target is None or ffmpeg_bin is None:
         msg = f"demux not possible ext={ext} ffmpeg={bool(ffmpeg_bin)}"
         raise DemuxError(msg)
     cmd = build_demux_cmd(ffmpeg_bin, url, out_path, target[1])
+    if clip_s:
+        cmd = with_clip(cmd, clip_s)
     proc = await asyncio.create_subprocess_exec(*cmd, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE)
     watch = _StderrWatch(on_duration, max_duration_s)
     try:

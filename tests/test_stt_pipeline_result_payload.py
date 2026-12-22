@@ -93,3 +93,20 @@ def test_build_url_transcript_result_defaults_abort_reason_and_demux() -> None:
     assert result["metadata"]["speedup_factor"] == 1.0
     assert result["metadata"]["cache_hit"] is True
     assert result["metadata"]["demux_fallback"] is False
+
+
+
+def test_clipped_media_transcript_is_marked_partial() -> None:
+    from types import SimpleNamespace
+
+    from bot.stt_pipeline.result_payload import partial_transcript_note
+    from bot.video_ingest import VideoMetadata
+
+    meta = VideoMetadata(url="u", title="t", duration_seconds=600.0, uploader="", upload_date="", source_type="twitter", clipped_from_s=1469.4)
+    download = SimpleNamespace(metadata=meta, cache_hit=False, timestamp=datetime.now(UTC), demux_fallback=False)
+    transcript = SimpleNamespace(text="hello there", aborted=False, abort_reason="", confidence=0.9, confidence_status="high", language_detected="en", language_confidence=0.99, cache_hit=False)
+    pre = SimpleNamespace(duration_out=600.0, atempo_applied=False)
+    result = build_url_transcript_result(transcript=transcript, download=download, pre=pre, atempo_factor=1.0)
+    assert result["transcription"] == f"{partial_transcript_note(600.0, 1469.4)}\nhello there"
+    assert "first 10:00 of this 24:29 video" in result["transcription"]
+    assert result["metadata"]["clipped_from_s"] == 1469.4

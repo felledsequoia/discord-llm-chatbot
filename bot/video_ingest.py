@@ -23,7 +23,7 @@ from urllib.parse import ParseResult, urlparse, urlunparse
 from . import ytdlp_probe_cache
 from .config import load_config
 from .exceptions import InferenceError
-from .stt_pipeline.direct_demux import DemuxError, MediaTooLongError, NoAudioTrackError, demux_audio, demux_target
+from .stt_pipeline.direct_demux import DemuxError, MediaTooLongError, NoAudioTrackError, demux_audio, demux_target, find_ffmpeg_bin
 from .time_budget import remaining_seconds
 from .utils.external_api import _is_private_hostname
 from .utils.logging import get_logger
@@ -38,6 +38,10 @@ MAX_DURATION_SECONDS = int(os.getenv("VIDEO_MAX_DURATION", "600"))  # 10 minutes
 # rejected by the 10m audio cap. Raise/disable with VIDEO_MAX_DURATION_YOUTUBE
 # (0 disables the ceiling entirely for YouTube). [REH][IV]
 MAX_DURATION_SECONDS_YOUTUBE = int(os.getenv("VIDEO_MAX_DURATION_YOUTUBE", "3600"))  # 1h default
+# Non-YouTube media longer than MAX_DURATION_SECONDS: transcribe only the first
+# MAX_DURATION_SECONDS instead of refusing (a 24m X video got no transcript at
+# all, 2026-12-22). The transcript is marked partial. [REH]
+CLIP_LONG_MEDIA = os.getenv("STT_CLIP_LONG_MEDIA", "true").strip().lower() not in ("0", "false", "no", "off")
 MAX_CONCURRENT_DOWNLOADS = int(os.getenv("VIDEO_MAX_CONCURRENT", "3"))
 CACHE_DIR = Path(os.getenv("VIDEO_CACHE_DIR", "cache/video_audio"))
 CACHE_EXPIRY_DAYS = int(os.getenv("VIDEO_CACHE_EXPIRY_DAYS", "7"))
@@ -340,6 +344,8 @@ class VideoMetadata:
     uploader: str
     upload_date: str
     source_type: str  # 'youtube' or 'tiktok'
+    # Full media length when only the first duration_seconds were fetched; 0 = whole media.
+    clipped_from_s: float = 0.0
 
 
 @dataclass
@@ -1001,6 +1007,7 @@ class VideoIngestionManager:
         ext: str,
         output_dir: Path,
         timeout_s: float,
+        clip_s: float | None = None,
     ) -> Path:
         # Log the exact URL being downloaded for STT debugging [REH]
         logger.info(
@@ -1034,8 +1041,13 @@ class VideoIngestionManager:
             "--no-part",
             "--print",
             "after_move:filepath",
-            source_url,
         ]
+        if clip_s:
+            cmd += ["--download-sections", f"*0-{int(clip_s)}"]
+            # Section download runs through ffmpeg; Synology's /usr/bin/ffmpeg 4.1 exits 1 on it. [REH]
+            if ffmpeg_bin := find_ffmpeg_bin():
+                cmd += ["--ffmpeg-location", ffmpeg_bin]
+        cmd.append(source_url)
         cmd = self._augment_with_cookies(cmd, source_url)
         stdout, _ = await self._run_subprocess(cmd, timeout_s, "yt-dlp download")
         filepath = stdout.decode().strip()
@@ -1190,9 +1202,13 @@ class VideoIngestionManager:
             # 10m audio cap that applies to TikTok / direct-media URLs. [REH][IV]
             is_youtube = expected_extractor == "youtube"
             duration_ceiling = MAX_DURATION_SECONDS_YOUTUBE if is_youtube else MAX_DURATION_SECONDS
+            clipped_from = 0.0
             if duration and duration_ceiling and duration > duration_ceiling:
-                msg = f"Video too long: {duration:.1f}s (max {duration_ceiling}s)"
-                raise VideoIngestError(msg)
+                if is_youtube or not CLIP_LONG_MEDIA:
+                    msg = f"Video too long: {duration:.1f}s (max {duration_ceiling}s)"
+                    raise VideoIngestError(msg)
+                clipped_from, duration = duration, float(duration_ceiling)
+                logger.info("stt.clip full_s=%.1f clip_s=%.0f url=%s", clipped_from, duration, url_no_fragment[:80])
             _emit_duration_hint(duration)
             title = metadata.get("title", "Unknown Title")
             uploader = metadata.get("uploader", "Unknown")
@@ -1205,6 +1221,8 @@ class VideoIngestionManager:
                 content_length = None
             if isinstance(content_length, float):
                 content_length = int(content_length)
+            if content_length and clipped_from:
+                content_length = int(content_length * duration / clipped_from)
 
             if content_length and content_length > self._size_guard_bytes:
                 msg = f"Audio payload too large: {content_length} bytes (limit {self._size_guard_bytes})"
@@ -1217,6 +1235,8 @@ class VideoIngestionManager:
                 original_url=url,
                 video_identity=video_identity,
             )
+            if clipped_from:
+                download_key = f"{download_key}-clip{int(duration)}"
             cache_entry = None if force_refresh else self._get_cache_entry(download_key)
 
             # Log cache lookup for STT debugging [REH]
@@ -1264,6 +1284,7 @@ class VideoIngestionManager:
                             uploader=uploader,
                             upload_date=upload_date,
                             source_type=self._get_source_type(url),
+                            clipped_from_s=clipped_from,
                         ),
                         download_key=download_key,
                         format_id=fmt_id,
@@ -1286,6 +1307,7 @@ class VideoIngestionManager:
                             ext,
                             temp_path,
                             download_timeout,
+                            **({"clip_s": duration} if clipped_from else {}),
                         )
                         break
                     except VideoIngestError as exc:
@@ -1348,6 +1370,7 @@ class VideoIngestionManager:
                 uploader=uploader,
                 upload_date=upload_date,
                 source_type=self._get_source_type(url),
+                clipped_from_s=clipped_from,
             )
 
             return DownloadedAudio(
@@ -1476,6 +1499,7 @@ class VideoIngestionManager:
                 uploader="",
                 upload_date="",
                 source_type=self._get_source_type(original_url),
+                clipped_from_s=float(entry.get("clipped_from_s") or 0.0),
             ),
             download_key=entry["download_key"],
             format_id="demux",
@@ -1506,8 +1530,10 @@ class VideoIngestionManager:
         raw_path = self.cache_dir / f"{download_key}.{out_ext}"
         raw_path.parent.mkdir(parents=True, exist_ok=True)
         started = asyncio.get_running_loop().time()
+        clip_s = float(MAX_DURATION_SECONDS) if (CLIP_LONG_MEDIA and MAX_DURATION_SECONDS) else None
+        limits: dict[str, Any] = {"clip_s": clip_s} if clip_s else {"max_duration_s": MAX_DURATION_SECONDS or None}
         try:
-            result = await demux_audio(media_url, raw_path, ext=Path(parsed.path).suffix, timeout_s=timeout_s, on_duration=_emit_duration_hint, max_duration_s=MAX_DURATION_SECONDS or None)
+            result = await demux_audio(media_url, raw_path, ext=Path(parsed.path).suffix, timeout_s=timeout_s, on_duration=lambda d: _emit_duration_hint(min(d, clip_s or d)), **limits)
         except MediaTooLongError as exc:
             raw_path.unlink(missing_ok=True)
             msg = f"Video too long: {exc.duration_s:.1f}s (max {MAX_DURATION_SECONDS}s)"
@@ -1524,7 +1550,8 @@ class VideoIngestionManager:
             "ext": out_ext,
             "source_url": original_url,
             "cached_at": datetime.now(UTC).isoformat(),
-            "duration_seconds": result.duration_s,
+            "duration_seconds": min(result.duration_s, clip_s) if clip_s else result.duration_s,
+            "clipped_from_s": result.duration_s if clip_s and result.duration_s > clip_s else 0.0,
             "demux_fallback": False,
         }
         self._index[download_key] = entry

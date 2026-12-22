@@ -9,6 +9,8 @@ from unittest.mock import patch
 
 import pytest
 
+from bot import video_ingest
+
 from bot.exceptions import InferenceError
 from bot.hear import hear_infer_from_url
 from bot.video_ingest import (
@@ -259,12 +261,50 @@ async def test_long_youtube_bypasses_audio_duration_cap(
 
 
 @pytest.mark.asyncio
-async def test_long_non_youtube_still_rejected_by_duration_cap(
+async def test_long_non_youtube_is_clipped_to_duration_cap(
     manager: VideoIngestionManager,
     tmp_path: Path,
     monkeypatch,
 ) -> None:
-    """Non-YouTube (TikTok) long videos keep the flat 10m audio cap. [REH][IV]"""
+    """Non-YouTube long videos get their first 10m transcribed, not refused (2026-12-22). [REH]"""
+    url = "https://www.tiktok.com/@user/video/longtiktok123"
+    seen: dict = {}
+
+    async def fake_probe(url_arg: str, timeout_s: float):
+        return {
+            "id": "longtiktok123",
+            "extractor_key": "TikTok",
+            "title": "A Very Long TikTok",
+            "duration": 1469.4,
+            "uploader": "tester",
+            "upload_date": "20260507",
+            "webpage_url": url,
+            "formats": [{"format_id": "audio", "ext": "m4a", "vcodec": "none", "acodec": "mp4a", "url": "https://cdn.example.com/a.m4a", "filesize": 4}],
+        }
+
+    async def fake_download(source_url, format_id, ext, output_dir, timeout_s, clip_s=None):
+        seen["clip_s"] = clip_s
+        output = Path(output_dir) / f"longtiktok123.{ext}"
+        output.write_bytes(b"data")
+        return output
+
+    monkeypatch.setattr(manager, "_probe_metadata", fake_probe)
+    monkeypatch.setattr(manager, "_download_audio", fake_download)
+    result = await manager.fetch_and_prepare_url_audio(url, force_refresh=True)
+    assert seen["clip_s"] == float(video_ingest.MAX_DURATION_SECONDS)
+    assert result.metadata.duration_seconds == float(video_ingest.MAX_DURATION_SECONDS)
+    assert result.metadata.clipped_from_s == 1469.4
+    assert result.download_key.endswith(f"-clip{video_ingest.MAX_DURATION_SECONDS}")
+
+
+@pytest.mark.asyncio
+async def test_long_non_youtube_rejected_when_clipping_disabled(
+    manager: VideoIngestionManager,
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    """STT_CLIP_LONG_MEDIA=false keeps the old flat 10m refusal. [REH][IV]"""
+    monkeypatch.setattr(video_ingest, "CLIP_LONG_MEDIA", False)
     url = "https://www.tiktok.com/@user/video/longtiktok123"
 
     async def fake_probe(url_arg: str, timeout_s: float):

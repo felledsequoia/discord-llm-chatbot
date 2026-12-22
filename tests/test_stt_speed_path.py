@@ -188,7 +188,7 @@ async def test_direct_video_url_uses_demux_and_sets_still_source(monkeypatch, tm
     mgr = vi.VideoIngestionManager()
     url = "https://video.twimg.com/amplify_video/1/vid/avc1/2560x1408/HgF.mp4"
 
-    async def fake_demux(media_url, out_path, *, ext, timeout_s, on_duration=None, max_duration_s=None):
+    async def fake_demux(media_url, out_path, *, ext, timeout_s, on_duration=None, max_duration_s=None, clip_s=None):
         out_path.write_bytes(b"a" * 64)
         on_duration(223.4)
         return direct_demux.DemuxResult(path=out_path, duration_s=223.4, size=64)
@@ -301,3 +301,38 @@ def test_slow_decode_retry_only_for_unfinished_pass() -> None:
     assert not hear._should_retry_slow_decode(SimpleNamespace(aborted=False, first_chunk_runtime=slow))
     assert hear._should_retry_slow_decode(SimpleNamespace(aborted=True, first_chunk_runtime=slow))
     assert not hear._should_retry_slow_decode(SimpleNamespace(aborted=True, first_chunk_runtime=1.0))
+
+
+
+def test_with_clip_puts_duration_limit_before_output_muxer() -> None:
+    cmd = direct_demux.build_demux_cmd("ffmpeg7", "https://video.twimg.com/a.mp4", Path("/c/o.m4a"), "mp4")
+    clipped = direct_demux.with_clip(cmd, 600)
+    at = clipped.index("-t")
+    assert clipped[at + 1] == "600" and clipped[at + 2] == "-f" and clipped[-1] == "/c/o.m4a"
+
+
+async def test_long_direct_video_is_clipped_not_refused(monkeypatch, tmp_path: Path) -> None:
+    monkeypatch.setattr(vi, "CACHE_DIR", tmp_path / "cache")
+    monkeypatch.setattr(vi, "CLIP_LONG_MEDIA", True)
+    monkeypatch.setattr(vi, "MAX_DURATION_SECONDS", 600)
+    mgr = vi.VideoIngestionManager()
+    url = "https://video.twimg.com/amplify_video/2/vid/avc1/1280x720/long.mp4"
+    seen: dict = {}
+
+    async def fake_demux(media_url, out_path, *, ext, timeout_s, on_duration=None, max_duration_s=None, clip_s=None):
+        seen.update(clip_s=clip_s, max_duration_s=max_duration_s)
+        out_path.write_bytes(b"a" * 64)
+        on_duration(1469.4)
+        return direct_demux.DemuxResult(path=out_path, duration_s=1469.4, size=64)
+
+    hints: list[float] = []
+    monkeypatch.setattr(vi, "demux_audio", fake_demux)
+    monkeypatch.setattr(vi, "_is_private_hostname", lambda _h: False)
+    token = vi.DURATION_HINT.set(hints.append)
+    try:
+        got = await mgr._direct_media_fallback(original_url=url, media_url=url, parsed=urlparse(url), force_refresh=False, timeout_s=30)
+    finally:
+        vi.DURATION_HINT.reset(token)
+    assert seen == {"clip_s": 600.0, "max_duration_s": None}
+    assert got.metadata.duration_seconds == 600.0 and got.metadata.clipped_from_s == 1469.4
+    assert hints == [600.0]
