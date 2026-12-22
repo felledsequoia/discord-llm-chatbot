@@ -60,7 +60,11 @@ def format_x_tweet_with_transcription(
         if not caption and base_text:
             try:
                 lines = [ln.strip() for ln in str(base_text).splitlines() if ln.strip()]
-                for ln in lines:
+                if not any(ln.startswith("[") and ln.endswith("]") for ln in lines):
+                    # Plain tweet text (no evidence headers): keep every paragraph. Taking the
+                    # first line cut a 1304-char note tweet to one sentence (2026-12-22). [REH]
+                    caption = "\n".join(lines)
+                for ln in [] if caption else lines:
                     if ln.startswith("[") and ln.endswith("]"):
                         continue
                     if ln.startswith("— "):

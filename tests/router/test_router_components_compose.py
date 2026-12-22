@@ -92,3 +92,17 @@ def test_build_visual_analysis_anchor_prompt_includes_anchor_block() -> None:
     assert "[VISUAL-ANALYSIS-ANCHOR]" in out
     assert "vl prompt output:" in out
     assert "Do not claim there is no image" in out
+
+
+def test_plain_multiline_tweet_text_keeps_every_paragraph() -> None:
+    """A long note tweet passed as raw text must not shrink to its first line (2026-12-22). [REH]"""
+    from bot.router_components.compose import format_x_tweet_with_transcription
+
+    text = "First paragraph about the book.\n\nSecond paragraph names the network.\n\nThird paragraph."
+    out = format_x_tweet_with_transcription(
+        base_text=text,
+        url="https://x.com/i/status/2134730433674072159",
+        stt_res={"transcription": None, "error": "Video too long", "media_kind": "video"},
+        tweet_data=None,
+    )
+    assert "Second paragraph names the network." in out and "Third paragraph." in out
