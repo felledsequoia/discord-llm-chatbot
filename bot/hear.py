@@ -2266,7 +2266,9 @@ async def _transcribe_with_model(
                     # TranscriptionInfo; and `no_speech_threshold` is already applied
                     # inside the model (transcribe(no_speech_threshold=...)), so an
                     # empty segment list already means "no speech detected". [REH]
-                    if not segments:
+                    # A trailing scrap (overlap leftover) with no segments must not
+                    # discard speech already decoded from earlier chunks. [REH]
+                    if not segments and not segments_accum:
                         spans.end("whisper", ok=False, reason="no_speech")
                         logger.info("stt.no_speech_fast_exit")
                         msg = "No speech detected"
