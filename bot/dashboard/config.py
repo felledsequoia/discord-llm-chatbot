@@ -210,14 +210,11 @@ def load_dashboard_config() -> DashboardConfig:
         enabled = False
 
     if enabled and not session_secret:
-        # Generate a one-time session secret, printed to console only
+        # Never log the value: the JSONL sink keeps it on disk, and it signs logins. [SFT]
         import secrets
 
         session_secret = secrets.token_hex(32)
-        logger.warning(
-            "DASHBOARD_SESSION_SECRET not set. Generated a one-time session secret. Set DASHBOARD_SESSION_SECRET in .env for persistent sessions. Secret: %s",
-            session_secret,
-        )
+        logger.warning("DASHBOARD_SESSION_SECRET not set. Generated a one-time session secret, so logins end at the next restart. Set DASHBOARD_SESSION_SECRET in .env for persistent sessions.")
 
     cfg = DashboardConfig(
         enabled=enabled,

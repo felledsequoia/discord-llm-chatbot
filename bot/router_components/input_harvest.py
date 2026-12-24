@@ -12,7 +12,9 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 _URL_STRICT_PATTERN = r"https?://[^\s<>\"'\[\]{}|\\^`]+"
-_URL_LOOSE_PATTERN = r"https?://\S+"
+# Users (and the bot's own source links) write <url> to hide Discord's preview; the
+# brackets are never part of the URL. [IV]
+_URL_LOOSE_PATTERN = r"https?://[^\s<>]+"
 _DISCORD_MENTION_TOKEN_PATTERN = r"<[@#][^>]+>"  # nosec B105
 
 
@@ -125,7 +127,7 @@ def extract_urls_strict(text: str) -> list[str]:
 def strip_urls(text: str) -> str:
     """Remove strict URL matches from text."""
     try:
-        return re.sub(_URL_STRICT_PATTERN, "", text or "").strip()
+        return re.sub(rf"<?{_URL_STRICT_PATTERN}>?", "", text or "").strip()
     except (AttributeError, TypeError, ValueError, re.error):
         return (text or "").strip()
 
@@ -134,7 +136,7 @@ def strip_discord_mentions_and_urls(text: str) -> str:
     """Strip Discord mention/channel tokens and loose URLs from text."""
     try:
         out = re.sub(_DISCORD_MENTION_TOKEN_PATTERN, "", text or "")
-        out = re.sub(_URL_LOOSE_PATTERN, "", out)
+        out = re.sub(rf"<?{_URL_LOOSE_PATTERN}>?", "", out)
         return out.strip()
     except (AttributeError, TypeError, ValueError, re.error):
         return (text or "").strip()

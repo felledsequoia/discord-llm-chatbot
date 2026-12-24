@@ -140,3 +140,12 @@ class TestDashboardConfig:
 
         cfg = load_dashboard_config()
         assert cfg.enabled is False
+
+    def test_generated_session_secret_is_not_logged(self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+        """The JSONL log keeps every line on disk, and this value signs logins."""
+        monkeypatch.setenv("DASHBOARD_ENABLED", "true")
+        monkeypatch.setenv("DASHBOARD_AUTH_TOKEN", "test-secret-123")
+        monkeypatch.delenv("DASHBOARD_SESSION_SECRET", raising=False)
+        cfg = load_dashboard_config()
+        assert cfg.session_secret
+        assert cfg.session_secret not in caplog.text

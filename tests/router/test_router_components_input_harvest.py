@@ -127,3 +127,12 @@ def test_is_direct_image_url() -> None:
     assert is_direct_image_url("https://cdn.example.com/image.webp#frag")
     assert not is_direct_image_url("https://cdn.example.com/image.mp4")
     assert not is_direct_image_url("not-a-url")
+
+
+def test_wrapped_links_lose_their_brackets() -> None:
+    """The bot posts sources as <url>; the ">" used to end up in the fetched address."""
+    text = "see <https://example.com/a?b=1> ok"
+    assert extract_urls_loose(text) == ["https://example.com/a?b=1"]
+    assert extract_urls_strict(text) == ["https://example.com/a?b=1"]
+    assert strip_urls(text) == "see  ok"
+    assert strip_discord_mentions_and_urls(text) == "see  ok"
