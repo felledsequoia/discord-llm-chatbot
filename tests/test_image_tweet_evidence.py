@@ -73,3 +73,17 @@ class TestTweetTextSurvivesImageTrouble:
         with patch.object(router, "_vl_describe_image_from_url", side_effect=describe):
             out = await router._handle_image_only_tweet(self.URL, self._quote_tweet(2))
         assert out.index("seen first") < out.index("seen second")
+
+    async def test_a_hanging_image_does_not_hold_back_the_text(self, router, monkeypatch) -> None:
+        """Live 2026-12-24: with the vision models down the images took 126 s, past the item budget."""
+        monkeypatch.setattr("bot.router.TWEET_IMAGES_BUDGET_S", 0.05)
+
+        async def describe(url: str, *, prompt: str) -> str:
+            if "q0.jpg" in url:
+                await asyncio.sleep(30)
+            return "a red car"
+
+        with patch.object(router, "_vl_describe_image_from_url", side_effect=describe):
+            out = await asyncio.wait_for(router._handle_image_only_tweet(self.URL, self._quote_tweet(2)), 5)
+        assert self.LONG.strip() in out
+        assert "a red car" in out  # the image that did finish is still used

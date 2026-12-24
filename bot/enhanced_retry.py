@@ -887,7 +887,9 @@ class EnhancedRetryManager:
             return True
         if "timeout" in type(error).__name__.lower():
             return True
-        return "timed out" in str(error).lower()
+        # The OpenAI backend re-raises its own timeouts as APIError("Request timeout after ...").
+        text = str(error).lower()
+        return "timed out" in text or "request timeout" in text
 
     def _is_rate_limit_error(self, error: Exception) -> bool:
         """Did this attempt fail with a 429 rate limit? [CMV]
@@ -1030,6 +1032,7 @@ class EnhancedRetryManager:
 
                 # Use smaller of provider timeout and remaining budget
                 attempt_timeout = min(provider_config.timeout, remaining_budget)
+                attempt_started = time.monotonic()
 
                 try:
                     total_attempts += 1
@@ -1142,7 +1145,8 @@ class EnhancedRetryManager:
                     # Record failure for circuit breaker. A full-window hang benches the
                     # rung at once; a window cut short by the budget proves nothing, and
                     # the last rung has no better replacement. [PA][REH]
-                    if has_next_provider and isinstance(e, TimeoutError) and attempt_timeout >= provider_config.timeout:
+                    hung = self._is_timeout_error(e) and time.monotonic() - attempt_started >= provider_config.timeout * 0.9
+                    if has_next_provider and hung:
                         self.bench_after_timeout(provider_key)
                     else:
                         self._record_failure(provider_key)

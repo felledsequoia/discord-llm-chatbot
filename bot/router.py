@@ -218,6 +218,9 @@ MULTIMODAL_MAX_CONCURRENCY_DEFAULT = 4
 # Images described per tweet. X allows four per post; fxtwitter once listed seven
 # for a quoted one. [CMV]
 MAX_TWEET_IMAGES = 4
+# Longest to wait for them when the tweet has text to go on. Live successes took 3-31 s
+# per image; with the vision models down it was 126 s of a 120 s item budget. [PA][CMV]
+TWEET_IMAGES_BUDGET_S = 40.0
 
 # A transient syndication outage must not cost a 3.5 s timeout plus four HTTP
 # retries on every X post. Cooldown is short so recovery is quick. [PA][REH]
@@ -9817,6 +9820,8 @@ class Router:
                 {"source": source, "images": str(len(photos))},
             )
 
+            image_budget = TWEET_IMAGES_BUDGET_S if has_text else None
+
             async def _describe(idx: int, photo: dict[str, Any]) -> tuple[bool, str, str | None, list[str]]:
                 """(analysed, line, ocr text, safety flags) for one image. Never raises."""
                 label = f"📷 Image {idx}/{len(photos)}"
@@ -9826,13 +9831,17 @@ class Router:
                 try:
                     # Generate neutral, objective alt-text [SFT]
                     prompt = self._build_neutral_vision_prompt(idx, len(photos), url)
-                    analysis = await self._vl_describe_image_from_url(photo_url, prompt=prompt)
+                    analysis = await asyncio.wait_for(self._vl_describe_image_from_url(photo_url, prompt=prompt), image_budget)
                     if not analysis:
                         self._metric_inc("vision.image_only_tweet.failure", {"image_idx": str(idx)})
                         return False, f"{label} — analysis unavailable", None, []
                     alt_text, ocr_text, safety = self._parse_vision_analysis(analysis, cfg)
                     self._metric_inc("vision.image_only_tweet.success", {"image_idx": str(idx)})
                     return True, alt_text, ocr_text, list(safety or [])
+                except TimeoutError:
+                    self.logger.warning(f"⏱️ Tweet image {idx} not described in time, replying from the text: {url}")
+                    self._metric_inc("vision.image_only_tweet.error", {"image_idx": str(idx)})
+                    return False, f"{label} — could not analyze", None, []
                 except Exception as img_err:
                     self.logger.error(
                         f"❌ Vision analysis failed for image {idx}: {img_err}",

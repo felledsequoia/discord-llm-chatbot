@@ -19,6 +19,8 @@ from __future__ import annotations
 
 import asyncio
 
+import pytest
+
 from bot.enhanced_retry import EnhancedRetryManager, ProviderConfig
 from bot.exceptions import APIError
 
@@ -230,3 +232,26 @@ class TestHungRungIsBenched:
         breaker.last_failure_time -= 601
         assert not mgr.is_benched("p:m")
         assert breaker.cooldown_duration == 60
+
+    @pytest.mark.parametrize(("took", "benched"), [(0.095, True), (0.0, False)])
+    async def test_timeout_wrapped_by_the_backend_is_still_a_timeout(self, took: float, benched: bool) -> None:
+        """The image path raises APIError("Request timeout ..."): the hung model got a second 60 s window."""
+        mgr = EnhancedRetryManager()
+        self._ladder(mgr)
+        mgr.provider_configs["text"][0] = ProviderConfig("openrouter", "hung", timeout=0.1, max_attempts=2, base_delay=0.0, jitter=False)
+        attempts: list[str] = []
+
+        def factory(provider_config):
+            async def run():
+                attempts.append(provider_config.model)
+                if provider_config.model == "hung":
+                    await asyncio.sleep(took)
+                    msg = "Request timeout after ~60100ms for model hung"
+                    raise APIError(msg)
+                return "ok"
+
+            return run
+
+        await mgr.run_with_fallback("text", factory, per_item_budget=5.0)
+        assert attempts == ["hung", "good"]
+        assert mgr.is_benched("openrouter:hung") is benched  # an early provider timeout is no proof of a hang
