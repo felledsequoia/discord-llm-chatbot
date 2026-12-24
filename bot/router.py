@@ -215,6 +215,10 @@ X_STT_RTF_DEFAULT = 1.6
 # MULTIMODAL_MAX_CONCURRENCY config key. [PA][REH][CMV]
 MULTIMODAL_MAX_CONCURRENCY_DEFAULT = 4
 
+# Images described per tweet. X allows four per post; fxtwitter once listed seven
+# for a quoted one. [CMV]
+MAX_TWEET_IMAGES = 4
+
 # A transient syndication outage must not cost a 3.5 s timeout plus four HTTP
 # retries on every X post. Cooldown is short so recovery is quick. [PA][REH]
 SYNDICATION_ERROR_COOLDOWN_S = 30.0
@@ -9773,15 +9777,33 @@ class Router:
             return True
 
     async def _handle_image_only_tweet(self, url: str, syn_data: dict[str, Any], source: str = "syndication") -> str:
-        """Handle image-only tweets with Vision/OCR pipeline and emoji upgrade support.
-        Returns composed evidence text using caption + vision/ocr with deterministic ordering. [CA][SFT][REH].
+        """Describe a tweet's images and compose them with its text. [CA][SFT][REH]
+
+        Tweets with any image and no video land here, long text included, so the text
+        is kept whatever happens to the images: a failure used to return only a warning
+        and the reply had nothing to go on.
         """
         try:
+            from .syndication.extract import extract_text_and_images_from_syndication
+
             cfg = self.config
-            photos = syn_data.get("photos") or []
+            caption_text = self._extract_syndication_text(syn_data)
+            quoted_text = self._extract_syndication_text(syn_data.get("quoted_tweet") or syn_data.get("quoted_status") or {})
+            has_text = bool(caption_text or quoted_text)
+
+            photos = list(syn_data.get("photos") or [])
+            origin = ""
+            if not photos:
+                # Images found in entities, the quoted tweet or a link card are routed here too.
+                extracted = extract_text_and_images_from_syndication(syn_data)
+                photos = [{"url": image_url} for image_url in extracted.get("image_urls") or []]
+                origin = " (from the quoted tweet)" if str(extracted.get("source") or "").startswith("quoted") else ""
+            photos = photos[:MAX_TWEET_IMAGES]
 
             if not photos:
                 self.logger.warning(f"⚠️ Called _handle_image_only_tweet but no photos found: {url}")
+                if has_text:
+                    return self._compose_text_tweet_evidence(url, syn_data)
                 return "⚠️ Expected image content but no photos were found in this tweet."
 
             # Extract tweet metadata for provenance
@@ -9795,74 +9817,34 @@ class Router:
                 {"source": source, "images": str(len(photos))},
             )
 
-            # Process images with Vision/OCR
-            results = []
-            ocr_texts = []
-            safety_flags = []
-
-            for idx, photo in enumerate(photos, start=1):
+            async def _describe(idx: int, photo: dict[str, Any]) -> tuple[bool, str, str | None, list[str]]:
+                """(analysed, line, ocr text, safety flags) for one image. Never raises."""
+                label = f"📷 Image {idx}/{len(photos)}"
                 photo_url = photo.get("url") or photo.get("image_url") or photo.get("src")
                 if not photo_url:
-                    results.append(f"📷 Image {idx}/{len(photos)} — URL not available")
-                    continue
-
+                    return False, f"{label} — URL not available", None, []
                 try:
                     # Generate neutral, objective alt-text [SFT]
                     prompt = self._build_neutral_vision_prompt(idx, len(photos), url)
-
-                    # Get vision analysis with retry logic
                     analysis = await self._vl_describe_image_from_url(photo_url, prompt=prompt)
-
-                    if analysis:
-                        # Parse analysis for alt-text and OCR if enabled
-                        alt_text, ocr_text, safety = self._parse_vision_analysis(analysis, cfg)
-                        results.append(alt_text)
-
-                        if ocr_text:
-                            ocr_texts.append(ocr_text)
-                        if safety:
-                            safety_flags.extend(safety)
-
-                        self._metric_inc("vision.image_only_tweet.success", {"image_idx": str(idx)})
-                    else:
-                        results.append(f"📷 Image {idx}/{len(photos)} — analysis unavailable")
+                    if not analysis:
                         self._metric_inc("vision.image_only_tweet.failure", {"image_idx": str(idx)})
-
+                        return False, f"{label} — analysis unavailable", None, []
+                    alt_text, ocr_text, safety = self._parse_vision_analysis(analysis, cfg)
+                    self._metric_inc("vision.image_only_tweet.success", {"image_idx": str(idx)})
+                    return True, alt_text, ocr_text, list(safety or [])
                 except Exception as img_err:
                     self.logger.error(
                         f"❌ Vision analysis failed for image {idx}: {img_err}",
                         exc_info=True,
                     )
-                    results.append(f"📷 Image {idx}/{len(photos)} — could not analyze")
                     self._metric_inc("vision.image_only_tweet.error", {"image_idx": str(idx)})
+                    return False, f"{label} — could not analyze", None, []
 
-            # Compose final text with clear sections for tests and users
-            if results:
-                header = "📷 Image Analysis" if len(results) == 1 else f"📷 Images Analysis ({len(results)})"
-                caption_text = self._extract_syndication_text(syn_data)
-                analysis_block = "\n".join(results)
-                parts = [header]
-
-                if caption_text:
-                    parts.append("[Tweet Caption]")
-                    parts.append(caption_text)
-                    parts.append("")
-
-                parts.append(analysis_block)
-
-                if ocr_texts and bool(cfg.get("VISION_OCR_ENABLE", True)):
-                    parts.append("")
-                    parts.append("[OCR Text]")
-                    parts.append("\n".join(ocr_texts))
-
-                username_line = f"@{username}"
-                parts.append("")
-                parts.append(username_line)
-                parts.append(url)
-
-                composed = "\n".join(part for part in parts if part is not None)
-            else:
-                composed = ""
+            # All at once: one by one, two images took 30-63 s live. [PA]
+            outcomes = await asyncio.gather(*(_describe(idx, photo) for idx, photo in enumerate(photos, start=1)))
+            analysed = sum(ok for ok, *_ in outcomes)
+            ocr_texts = [ocr for _, _, ocr, _ in outcomes if ocr]
 
             self._metric_inc(
                 "vision.image_only_tweet.complete",
@@ -9870,16 +9852,29 @@ class Router:
                     "source": source,
                     "images": str(len(photos)),
                     "ocr_found": str(bool(ocr_texts)),
-                    "safety_flags": str(len(safety_flags)),
+                    "safety_flags": str(sum(len(flags) for *_, flags in outcomes)),
                 },
             )
 
-            # If everything failed, return a user-friendly error
-            if not composed.strip() or all(r.startswith("📷") and "could not analyze" in r for r in results):
+            if not analysed:
+                self.logger.warning(f"⚠️ None of {len(photos)} tweet image(s) could be analysed: {url}")
+                if has_text:
+                    return f"{self._compose_text_tweet_evidence(url, syn_data)}\n\n[Note]\nThe images in this tweet could not be analysed; go by the text."
                 return "⚠️ Could not process images from this tweet right now. Please try again later."
 
-            self.logger.info(f"✅ Image-only tweet processed successfully: {len(results)} images analyzed")
-            return composed
+            # Compose final text with clear sections for tests and users
+            header = "📷 Image Analysis" if len(photos) == 1 else f"📷 Images Analysis ({len(photos)})"
+            parts = [f"{header}{origin}"]
+            for title, body in (("[Tweet Caption]", caption_text), ("[Quoted Tweet]", quoted_text)):
+                if body:
+                    parts += [title, body, ""]
+            parts.append("\n".join(line for _, line, _, _ in outcomes))
+            if ocr_texts and bool(cfg.get("VISION_OCR_ENABLE", True)):
+                parts += ["", "[OCR Text]", "\n".join(ocr_texts)]
+            parts += ["", f"@{username}", url]
+
+            self.logger.info(f"✅ Image-only tweet processed successfully: {analysed}/{len(photos)} images analyzed")
+            return "\n".join(parts)
 
         except Exception as e:
             self.logger.error(f"❌ Image-only tweet processing failed: {e}", exc_info=True)

@@ -13,14 +13,24 @@ from bot.utils.logging import get_logger
 
 logger = get_logger(__name__)
 
-# Maximum characters per source in composed context
-MAX_SOURCE_CHARS = 2000
+# Longest one source may be in the composed context. At 2000, 4 of 9 live video
+# transcripts and a 10,091-char post were cut, so the model reacted to the opening
+# only. Matches the cap on extracted X article text. [CMV]
+MAX_SOURCE_CHARS = 12000
 
-# Global token budget for composed context
-DEFAULT_TOKEN_BUDGET = 3500
+# Global token budget for composed context: a long post plus a full transcript.
+DEFAULT_TOKEN_BUDGET = 6000
+
+# An unmarked cut reads as the author trailing off, and the bot comments on it. [REH]
+CUT_MARKER = " … [cut here for length]"
 
 # Maximum sections to include before truncation
 MAX_SECTIONS = 7
+
+
+def _clip(text: str, limit: int) -> str:
+    """Cut ``text`` to ``limit`` characters, saying so when anything was lost."""
+    return text if len(text) <= limit else text[:limit].rstrip() + CUT_MARKER
 
 
 @dataclass
@@ -70,26 +80,26 @@ class EvidenceBundle:
         sources: list[tuple[str, str]] = []
 
         if self.caption_text:
-            sources.append(("caption", self.caption_text[:section_limit]))
+            sources.append(("caption", _clip(self.caption_text, section_limit)))
 
         if self.quoted_text:
-            sources.append(("quoted text", self.quoted_text[:section_limit]))
+            sources.append(("quoted text", _clip(self.quoted_text, section_limit)))
 
         if self.media_transcript:
-            sources.append(("transcript", self.media_transcript[:section_limit]))
+            sources.append(("transcript", _clip(self.media_transcript, section_limit)))
 
         if self.media_vision_notes:
-            sources.append(("vision notes", self.media_vision_notes[:section_limit]))
+            sources.append(("vision notes", _clip(self.media_vision_notes, section_limit)))
 
         if self.media_alt_text:
-            sources.append(("alt text", self.media_alt_text[:section_limit]))
+            sources.append(("alt text", _clip(self.media_alt_text, section_limit)))
 
         if self.media_ocr_text:
-            sources.append(("OCR text", self.media_ocr_text[:section_limit]))
+            sources.append(("OCR text", _clip(self.media_ocr_text, section_limit)))
 
         for key, val in self.extra_sections.items():
             if val:
-                sources.append((key, val[:section_limit]))
+                sources.append((key, _clip(val, section_limit)))
 
         # Build composed text
         parts = []
