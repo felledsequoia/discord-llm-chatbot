@@ -488,3 +488,26 @@ async def test_distiller_failure_does_not_break_normal_message_handling(distille
         metadata={"test": True},
     )
     assert record.summary
+
+
+async def test_every_scope_is_read_when_one_batch_cannot_hold_them(distiller_env) -> None:
+    distiller_env["distiller_cfg"]["MEMORY_DISTILLER_BATCH_SIZE"] = 2
+    bundles = [_bundle(message_id=f"m{n}", author_id=f"u{n}", content=LONG_USER_PREFERENCE, created_at=_base_time() + timedelta(minutes=n)) for n in range(5)]
+    await _insert_messages(distiller_env["archive_service"], bundles)
+    scanned = [(await distiller_env["distiller"].run_once())["scanned_count"] for _ in range(4)]
+    assert scanned == [2, 2, 1, 0]
+
+
+async def test_failing_window_is_not_read_again_on_every_run(distiller_env, monkeypatch) -> None:
+    distiller, store = distiller_env["distiller"], distiller_env["archive_service"].store
+    await _insert_messages(distiller_env["archive_service"], [_bundle(message_id="m1", content=LONG_USER_PREFERENCE, created_at=_base_time())])
+
+    def boom(_messages) -> Never:
+        msg = "distiller exploded"
+        raise RuntimeError(msg)
+
+    monkeypatch.setattr(distiller, "_distill_window", boom)
+    assert (await distiller.run_once())["scanned_count"] == 1
+    assert (await distiller.run_once())["scanned_count"] == 0
+    state = await store.get_distiller_state(guild_id="g1", channel_id="c1", thread_id=None, author_id="u1")
+    assert state["error"] == "distiller exploded"

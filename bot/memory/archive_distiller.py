@@ -223,7 +223,7 @@ class MemoryArchiveDistiller:
         await store.start_distiller_run(run_id, started_at=started_at)
 
         try:
-            scopes = await store.list_distiller_scopes(limit=batch_size, guild_id=None)
+            scopes = await store.list_distiller_scopes(limit=batch_size)
             remaining = batch_size
             for scope in scopes:
                 if remaining <= 0:
@@ -255,6 +255,8 @@ class MemoryArchiveDistiller:
                             exc_info=True,
                         )
                         summary["error"] = summary["error"] or str(exc)
+                        # Same input, same failure: move past it, or it heads the queue on every run.
+                        await self._save_checkpoint(store, window, error=str(exc))
                         continue
 
                     summary["candidate_count"] += len(distilled)
@@ -276,19 +278,8 @@ class MemoryArchiveDistiller:
                         persist_stats = await self.memory_service._persist_batch(accepted)
                         if isinstance(persist_stats, dict):
                             summary["merged_count"] += int(persist_stats.get("merged", 0))
-                    elif not accepted:
-                        pass
 
-                    last = window.messages[-1]
-                    await store.upsert_distiller_state(
-                        guild_id=str(last["guild_id"]),
-                        channel_id=str(last["channel_id"]) if last.get("channel_id") is not None else None,
-                        thread_id=str(last["thread_id"]) if last.get("thread_id") is not None else None,
-                        author_id=str(last["author_id"]) if last.get("author_id") is not None else None,
-                        last_processed_message_id=str(last["message_id"]),
-                        last_processed_created_at=str(last["created_at"]),
-                        error=None,
-                    )
+                    await self._save_checkpoint(store, window)
         except Exception as exc:
             summary["error"] = str(exc)
             logger.exception(
@@ -343,20 +334,27 @@ class MemoryArchiveDistiller:
         }
 
     async def _fetch_scope_batch(self, store: Any, scope: dict[str, Any], remaining: int) -> list[dict[str, Any]]:
-        state = await store.get_distiller_state(
-            guild_id=str(scope["guild_id"]),
-            channel_id=str(scope["channel_id"]) if scope.get("channel_id") is not None else None,
-            thread_id=str(scope["thread_id"]) if scope.get("thread_id") is not None else None,
-            author_id=str(scope["author_id"]) if scope.get("author_id") is not None else None,
-        )
         return await store.fetch_distiller_messages(
-            guild_id=str(scope["guild_id"]),
-            channel_id=str(scope["channel_id"]) if scope.get("channel_id") is not None else None,
-            thread_id=str(scope["thread_id"]) if scope.get("thread_id") is not None else None,
-            author_id=str(scope["author_id"]),
-            after_created_at=str(state["last_processed_created_at"]) if state and state.get("last_processed_created_at") else None,
-            after_message_id=str(state["last_processed_message_id"]) if state and state.get("last_processed_message_id") else None,
+            guild_id=scope["guild_id"],
+            channel_id=scope["channel_id"],
+            thread_id=scope["thread_id"],
+            author_id=scope["author_id"],
+            after_created_at=scope["last_processed_created_at"],
+            after_message_id=scope["last_processed_message_id"],
             limit=min(self.window_messages, remaining),
+        )
+
+    @staticmethod
+    async def _save_checkpoint(store: Any, window: DistillerWindow, *, error: str | None = None) -> None:
+        last = window.messages[-1]
+        await store.upsert_distiller_state(
+            guild_id=last["guild_id"],
+            channel_id=last["channel_id"],
+            thread_id=last["thread_id"],
+            author_id=last["author_id"],
+            last_processed_message_id=last["message_id"],
+            last_processed_created_at=last["created_at"],
+            error=error,
         )
 
     def _group_windows(self, messages: list[dict[str, Any]]) -> list[DistillerWindow]:

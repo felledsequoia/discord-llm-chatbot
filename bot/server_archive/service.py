@@ -115,6 +115,7 @@ class ServerArchiveService:
         self._channel_sync_tasks.clear()
         self._sync_start_task = None
         self._started = False
+        await self.store.close()
 
     async def _persist_batch(self, bundles: list[ArchiveMessageBundle]) -> None:
         await self.store.upsert_bundles(bundles)

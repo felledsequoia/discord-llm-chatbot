@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import logging
 import sqlite3
 import threading
 from pathlib import Path
@@ -19,13 +18,11 @@ from .models import (
     ArchiveUser,
     utc_now_iso,
 )
-from .search import normalize_query, sanitize_snippet
+from .schema import prepare, search_rowid
+from .search import fts_match_query, normalize_query, sanitize_snippet
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
-
-logger = logging.getLogger(__name__)
-_SCHEMA_VERSION = 2
 
 
 async def _to_thread(func, *args):
@@ -35,6 +32,20 @@ async def _to_thread(func, *args):
 # Case-insensitive (ASCII) partial match on any of a user's names. [IV]
 _AUTHOR_NAME_SQL = " AND (u.display_name LIKE ? OR u.username LIKE ? OR u.global_name LIKE ?)"
 
+# Messages (m) the distiller has not read yet, with their scope's checkpoint (s).
+_PENDING_SQL = """
+    FROM archive_messages AS m
+    LEFT JOIN memory_distiller_state AS s
+      ON s.guild_id = m.guild_id
+     AND s.author_id IS m.author_id
+     AND s.channel_id IS m.channel_id
+     AND s.thread_id IS m.thread_id
+    WHERE m.deleted_at IS NULL
+      AND (s.last_processed_created_at IS NULL
+           OR s.last_processed_message_id IS NULL
+           OR (m.created_at, m.message_id) > (s.last_processed_created_at, s.last_processed_message_id))
+"""
+
 
 class ServerArchiveStore:
     def __init__(self, sqlite_path: str | Path) -> None:
@@ -42,7 +53,8 @@ class ServerArchiveStore:
         self.sqlite_path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
         self._initialized = False
-        self._fts_enabled = True
+        self._fts_enabled = False
+        self._keeper: sqlite3.Connection | None = None
 
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(self.sqlite_path, timeout=5.0, check_same_thread=False)
@@ -59,243 +71,24 @@ class ServerArchiveStore:
         await _to_thread(self._bootstrap_sync)
         self._initialized = True
 
-    async def ensure_distiller_schema(self) -> None:
-        await self.initialize()
-        await _to_thread(self._ensure_distiller_schema_sync)
-
-    def _ensure_distiller_schema_sync(self) -> None:
-        with self._lock:
-            conn = self._connect()
-            try:
-                conn.executescript(
-                    """
-                    CREATE TABLE IF NOT EXISTS memory_distiller_state (
-                        id INTEGER PRIMARY KEY AUTOINCREMENT,
-                        guild_id TEXT NOT NULL,
-                        channel_id TEXT,
-                        thread_id TEXT,
-                        author_id TEXT,
-                        last_processed_message_id TEXT,
-                        last_processed_created_at TEXT,
-                        updated_at TEXT NOT NULL,
-                        error TEXT
-                    );
-
-                    CREATE TABLE IF NOT EXISTS memory_distiller_runs (
-                        run_id TEXT PRIMARY KEY,
-                        started_at TEXT NOT NULL,
-                        finished_at TEXT,
-                        scanned_count INTEGER NOT NULL DEFAULT 0,
-                        candidate_count INTEGER NOT NULL DEFAULT 0,
-                        accepted_count INTEGER NOT NULL DEFAULT 0,
-                        rejected_count INTEGER NOT NULL DEFAULT 0,
-                        merged_count INTEGER NOT NULL DEFAULT 0,
-                        error TEXT
-                    );
-                    """,
-                )
-                conn.commit()
-            finally:
-                conn.close()
-
     def _bootstrap_sync(self) -> None:
         with self._lock:
-            conn = self._connect()
-            try:
-                version = int(conn.execute("PRAGMA user_version").fetchone()[0] or 0)
-                if version < _SCHEMA_VERSION:
-                    conn.executescript(
-                        """
-                        CREATE TABLE IF NOT EXISTS archive_guilds (
-                            guild_id TEXT PRIMARY KEY,
-                            name TEXT,
-                            icon_url TEXT,
-                            first_seen_at TEXT NOT NULL,
-                            last_seen_at TEXT NOT NULL
-                        );
+            if self._keeper is None:
+                # Each call opens and closes its own connection. When the last one closes, SQLite
+                # checkpoints and deletes the WAL, which made every write 25x slower. Hold one open.
+                self._keeper = self._connect()
+            self._fts_enabled = prepare(self._keeper)
 
-                        CREATE TABLE IF NOT EXISTS archive_channels (
-                            channel_id TEXT PRIMARY KEY,
-                            guild_id TEXT NOT NULL,
-                            parent_id TEXT,
-                            name TEXT,
-                            type TEXT,
-                            archived_at TEXT NOT NULL,
-                            last_synced_message_id TEXT,
-                            last_synced_at TEXT,
-                            FOREIGN KEY (guild_id) REFERENCES archive_guilds(guild_id) ON DELETE CASCADE
-                        );
+    async def close(self) -> None:
+        """Release the held connection. The next call opens it again."""
+        await _to_thread(self._close_sync)
 
-                        CREATE TABLE IF NOT EXISTS archive_threads (
-                            thread_id TEXT PRIMARY KEY,
-                            guild_id TEXT NOT NULL,
-                            parent_channel_id TEXT NOT NULL,
-                            name TEXT,
-                            archived_at TEXT NOT NULL,
-                            last_synced_message_id TEXT,
-                            last_synced_at TEXT,
-                            FOREIGN KEY (guild_id) REFERENCES archive_guilds(guild_id) ON DELETE CASCADE,
-                            FOREIGN KEY (parent_channel_id) REFERENCES archive_channels(channel_id) ON DELETE CASCADE
-                        );
-
-                        CREATE TABLE IF NOT EXISTS archive_users (
-                            user_id TEXT PRIMARY KEY,
-                            username TEXT,
-                            global_name TEXT,
-                            display_name TEXT,
-                            bot INTEGER NOT NULL DEFAULT 0,
-                            last_seen_at TEXT NOT NULL,
-                            avatar TEXT
-                        );
-
-                        CREATE TABLE IF NOT EXISTS archive_messages (
-                            message_id TEXT PRIMARY KEY,
-                            guild_id TEXT NOT NULL,
-                            channel_id TEXT NOT NULL,
-                            thread_id TEXT,
-                            author_id TEXT NOT NULL,
-                            content TEXT NOT NULL DEFAULT '',
-                            clean_content TEXT NOT NULL DEFAULT '',
-                            created_at TEXT NOT NULL,
-                            edited_at TEXT,
-                            deleted_at TEXT,
-                            jump_url TEXT,
-                            reply_to_message_id TEXT,
-                            has_attachments INTEGER NOT NULL DEFAULT 0,
-                            has_embeds INTEGER NOT NULL DEFAULT 0,
-                            metadata_json TEXT NOT NULL DEFAULT '{}',
-                            FOREIGN KEY (guild_id) REFERENCES archive_guilds(guild_id) ON DELETE CASCADE,
-                            FOREIGN KEY (channel_id) REFERENCES archive_channels(channel_id) ON DELETE CASCADE,
-                            FOREIGN KEY (thread_id) REFERENCES archive_threads(thread_id) ON DELETE CASCADE,
-                            FOREIGN KEY (author_id) REFERENCES archive_users(user_id) ON DELETE CASCADE
-                        );
-
-                        CREATE TABLE IF NOT EXISTS archive_attachments (
-                            attachment_id TEXT PRIMARY KEY,
-                            message_id TEXT NOT NULL,
-                            filename TEXT,
-                            content_type TEXT,
-                            size INTEGER,
-                            url TEXT,
-                            proxy_url TEXT,
-                            FOREIGN KEY (message_id) REFERENCES archive_messages(message_id) ON DELETE CASCADE
-                        );
-
-                        CREATE TABLE IF NOT EXISTS archive_mentions (
-                            message_id TEXT NOT NULL,
-                            mentioned_user_id TEXT NOT NULL,
-                            PRIMARY KEY(message_id, mentioned_user_id),
-                            FOREIGN KEY (message_id) REFERENCES archive_messages(message_id) ON DELETE CASCADE
-                        );
-
-                        CREATE TABLE IF NOT EXISTS archive_sync_state (
-                            scope_key TEXT PRIMARY KEY,
-                            guild_id TEXT NOT NULL,
-                            channel_id TEXT,
-                            thread_id TEXT,
-                            last_message_id TEXT,
-                            last_synced_at TEXT,
-                            status TEXT NOT NULL DEFAULT 'idle',
-                            error TEXT
-                        );
-
-                        CREATE TABLE IF NOT EXISTS memory_distiller_state (
-                            id INTEGER PRIMARY KEY AUTOINCREMENT,
-                            guild_id TEXT NOT NULL,
-                            channel_id TEXT,
-                            thread_id TEXT,
-                            author_id TEXT,
-                            last_processed_message_id TEXT,
-                            last_processed_created_at TEXT,
-                            updated_at TEXT NOT NULL,
-                            error TEXT
-                        );
-
-                        CREATE TABLE IF NOT EXISTS memory_distiller_runs (
-                            run_id TEXT PRIMARY KEY,
-                            started_at TEXT NOT NULL,
-                            finished_at TEXT,
-                            scanned_count INTEGER NOT NULL DEFAULT 0,
-                            candidate_count INTEGER NOT NULL DEFAULT 0,
-                            accepted_count INTEGER NOT NULL DEFAULT 0,
-                            rejected_count INTEGER NOT NULL DEFAULT 0,
-                            merged_count INTEGER NOT NULL DEFAULT 0,
-                            error TEXT
-                        );
-                        """,
-                    )
-                    try:
-                        conn.execute(
-                            """
-                            CREATE VIRTUAL TABLE IF NOT EXISTS archive_messages_fts USING fts5(
-                                message_id UNINDEXED,
-                                guild_id UNINDEXED,
-                                channel_id UNINDEXED,
-                                thread_id UNINDEXED,
-                                author_id UNINDEXED,
-                                content,
-                                clean_content,
-                                author_display,
-                                created_at UNINDEXED,
-                                tokenize='unicode61'
-                            )
-                            """,
-                        )
-                        self._fts_enabled = True
-                    except sqlite3.OperationalError as exc:
-                        if "fts5" not in str(exc).lower():
-                            raise
-                        self._fts_enabled = False
-                        conn.execute(
-                            """
-                            CREATE TABLE IF NOT EXISTS archive_messages_fts (
-                                message_id TEXT PRIMARY KEY,
-                                guild_id TEXT NOT NULL,
-                                channel_id TEXT NOT NULL,
-                                thread_id TEXT,
-                                author_id TEXT NOT NULL,
-                                content TEXT NOT NULL DEFAULT '',
-                                clean_content TEXT NOT NULL DEFAULT '',
-                                author_display TEXT NOT NULL DEFAULT '',
-                                created_at TEXT NOT NULL
-                            )
-                            """,
-                        )
-                    # Idempotently add avatar column in case pre-existing table lacks it
-                    try:
-                        conn.execute("ALTER TABLE archive_users ADD COLUMN avatar TEXT")
-                        conn.commit()
-                    except sqlite3.OperationalError:
-                        pass  # column already exists
-                    conn.execute("PRAGMA user_version=2")
-                    conn.commit()
-                    logger.info(
-                        "Server archive schema bootstrapped",
-                        extra={
-                            "subsys": "server_archive",
-                            "event": "archive_schema_bootstrap",
-                        },
-                    )
-                elif version == 1:
-                    # v1→v2: add avatar column to archive_users
-                    conn.execute("ALTER TABLE archive_users ADD COLUMN avatar TEXT")
-                    conn.execute("PRAGMA user_version=2")
-                    conn.commit()
-                    logger.info(
-                        "Server archive schema migrated v1→v2 (avatar column)",
-                        extra={"subsys": "server_archive", "event": "archive_schema_migrate"},
-                    )
-                elif version > _SCHEMA_VERSION:
-                    logger.warning(
-                        "Server archive database schema is newer than this code supports",
-                        extra={
-                            "subsys": "server_archive",
-                            "event": "archive_schema_version_ahead",
-                            "detail": {"version": version, "code": _SCHEMA_VERSION},
-                        },
-                    )
-            finally:
-                conn.close()
+    def _close_sync(self) -> None:
+        with self._lock:
+            keeper, self._keeper = self._keeper, None
+            self._initialized = False
+            if keeper is not None:
+                keeper.close()
 
     async def counts(self, *, guild_id: str | None = None) -> dict[str, int]:
         await self.initialize()
@@ -307,14 +100,9 @@ class ServerArchiveStore:
             try:
                 where = " WHERE guild_id = ?" if guild_id else ""
                 params: tuple[Any, ...] = (guild_id,) if guild_id else ()
-                indexed_where = " WHERE guild_id = ?" if guild_id else ""
-                indexed_params: tuple[Any, ...] = (guild_id,) if guild_id else ()
-                indexed_messages = int(
-                    conn.execute(
-                        f"SELECT COUNT(*) FROM archive_messages_fts{indexed_where}",  # nosec B608
-                        indexed_params,
-                    ).fetchone()[0],
-                )
+                indexed_messages = 0
+                if self._fts_enabled:
+                    indexed_messages = int(conn.execute(f"SELECT COUNT(*) FROM archive_messages_fts{where}", params).fetchone()[0])  # nosec B608
                 return {
                     "guilds": int(conn.execute(f"SELECT COUNT(*) FROM archive_guilds{where}", params).fetchone()[0]),  # nosec B608,
                     "channels": int(conn.execute(f"SELECT COUNT(*) FROM archive_channels{where}", params).fetchone()[0]),  # nosec B608,
@@ -465,11 +253,6 @@ class ServerArchiveStore:
             (message.message_id,),
         )
         conn.execute("DELETE FROM archive_mentions WHERE message_id = ?", (message.message_id,))
-        if self._fts_enabled:
-            conn.execute(
-                "DELETE FROM archive_messages_fts WHERE message_id = ?",
-                (message.message_id,),
-            )
 
         for attachment in bundle.attachments:
             conn.execute(
@@ -496,35 +279,15 @@ class ServerArchiveStore:
             )
 
         if self._fts_enabled:
-            author_display = bundle.author.display_name or bundle.author.global_name or bundle.author.username or ""
-            conn.execute(
-                """
-                INSERT INTO archive_messages_fts(
-                    message_id, guild_id, channel_id, thread_id, author_id,
-                    content, clean_content, author_display, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    message.message_id,
-                    message.guild_id,
-                    message.channel_id,
-                    message.thread_id,
-                    message.author_id,
-                    message.content or "",
-                    message.clean_content or "",
-                    author_display,
-                    message.created_at,
-                ),
-            )
-        else:
             conn.execute(
                 """
                 INSERT OR REPLACE INTO archive_messages_fts(
-                    message_id, guild_id, channel_id, thread_id, author_id,
+                    rowid, message_id, guild_id, channel_id, thread_id, author_id,
                     content, clean_content, author_display, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
+                    search_rowid(message.message_id),
                     message.message_id,
                     message.guild_id,
                     message.channel_id,
@@ -551,10 +314,7 @@ class ServerArchiveStore:
                     (deleted_at, message_id),
                 )
                 if self._fts_enabled:
-                    conn.execute(
-                        "DELETE FROM archive_messages_fts WHERE message_id = ?",
-                        (message_id,),
-                    )
+                    conn.execute("DELETE FROM archive_messages_fts WHERE rowid = ?", (search_rowid(message_id),))
                 conn.commit()
                 return row.rowcount > 0
             finally:
@@ -575,10 +335,7 @@ class ServerArchiveStore:
                 )
                 conn.execute("DELETE FROM archive_mentions WHERE message_id = ?", (message_id,))
                 if self._fts_enabled:
-                    conn.execute(
-                        "DELETE FROM archive_messages_fts WHERE message_id = ?",
-                        (message_id,),
-                    )
+                    conn.execute("DELETE FROM archive_messages_fts WHERE rowid = ?", (search_rowid(message_id),))
                 conn.commit()
                 return row.rowcount > 0
             finally:
@@ -660,17 +417,9 @@ class ServerArchiveStore:
             finally:
                 conn.close()
 
-    def _distiller_scope_key(
-        self,
-        guild_id: str,
-        channel_id: str | None = None,
-        thread_id: str | None = None,
-        author_id: str | None = None,
-    ) -> tuple[Any, ...]:
-        return (guild_id, channel_id, thread_id, author_id)
-
     async def list_distiller_scopes(self, *, limit: int = 200, guild_id: str | None = None) -> list[dict[str, Any]]:
-        await self.ensure_distiller_schema()
+        """Scopes with unread messages, each with its checkpoint. Never read first, then least recently read."""
+        await self.initialize()
         return await _to_thread(self._list_distiller_scopes_sync, limit, guild_id)
 
     def _list_distiller_scopes_sync(self, limit: int, guild_id: str | None) -> list[dict[str, Any]]:
@@ -678,14 +427,18 @@ class ServerArchiveStore:
         with self._lock:
             conn = self._connect()
             try:
-                sql = "SELECT guild_id, channel_id, thread_id, author_id, MIN(created_at) AS first_seen_at FROM archive_messages WHERE deleted_at IS NULL"
-                params: list[Any] = []
-                if guild_id is not None:
-                    sql += " AND guild_id = ?"
-                    params.append(guild_id)
-                sql += " GROUP BY guild_id, channel_id, thread_id, author_id ORDER BY first_seen_at ASC LIMIT ?"
-                params.append(limit)
-                rows = conn.execute(sql, params).fetchall()
+                scope = " AND m.guild_id = ?" if guild_id is not None else ""
+                rows = conn.execute(
+                    f"""
+                    SELECT m.guild_id, m.channel_id, m.thread_id, m.author_id,
+                           s.last_processed_created_at, s.last_processed_message_id
+                    {_PENDING_SQL}{scope}
+                    GROUP BY m.guild_id, m.author_id, m.channel_id, m.thread_id
+                    ORDER BY s.updated_at ASC, MIN(m.created_at) ASC
+                    LIMIT ?
+                    """,  # nosec B608
+                    (*((guild_id,) if guild_id is not None else ()), limit),
+                ).fetchall()
                 return [dict(row) for row in rows]
             finally:
                 conn.close()
@@ -701,7 +454,7 @@ class ServerArchiveStore:
         after_message_id: str | None = None,
         limit: int = 25,
     ) -> list[dict[str, Any]]:
-        await self.ensure_distiller_schema()
+        await self.initialize()
         return await _to_thread(
             self._fetch_distiller_messages_sync,
             guild_id,
@@ -733,23 +486,13 @@ class ServerArchiveStore:
                     "m.reply_to_message_id, m.has_attachments, m.has_embeds, m.metadata_json "
                     "FROM archive_messages AS m "
                     "LEFT JOIN archive_users AS u ON u.user_id = m.author_id "
-                    "WHERE m.deleted_at IS NULL AND m.guild_id = ? AND m.author_id = ?"
+                    "WHERE m.deleted_at IS NULL AND m.guild_id = ? AND m.author_id = ? AND m.channel_id IS ? AND m.thread_id IS ?"
                 )
-                params: list[Any] = [guild_id, author_id]
-                if channel_id is None:
-                    sql += " AND channel_id IS NULL"
-                else:
-                    sql += " AND channel_id = ?"
-                    params.append(channel_id)
-                if thread_id is None:
-                    sql += " AND thread_id IS NULL"
-                else:
-                    sql += " AND thread_id = ?"
-                    params.append(thread_id)
+                params: list[Any] = [guild_id, author_id, channel_id, thread_id]
                 if after_created_at is not None and after_message_id is not None:
-                    sql += " AND (created_at > ? OR (created_at = ? AND message_id > ?))"
-                    params.extend([after_created_at, after_created_at, after_message_id])
-                sql += " ORDER BY created_at ASC, message_id ASC LIMIT ?"
+                    sql += " AND (m.created_at, m.message_id) > (?, ?)"
+                    params.extend([after_created_at, after_message_id])
+                sql += " ORDER BY m.created_at ASC, m.message_id ASC LIMIT ?"
                 params.append(limit)
                 rows = conn.execute(sql, params).fetchall()
                 return [dict(row) for row in rows]
@@ -764,7 +507,7 @@ class ServerArchiveStore:
         thread_id: str | None = None,
         author_id: str | None = None,
     ) -> dict[str, Any] | None:
-        await self.ensure_distiller_schema()
+        await self.initialize()
         return await _to_thread(
             self._get_distiller_state_sync,
             guild_id,
@@ -808,7 +551,7 @@ class ServerArchiveStore:
         last_processed_created_at: str | None = None,
         error: str | None = None,
     ) -> None:
-        await self.ensure_distiller_schema()
+        await self.initialize()
         await _to_thread(
             self._upsert_distiller_state_sync,
             guild_id,
@@ -886,7 +629,7 @@ class ServerArchiveStore:
                 conn.close()
 
     async def start_distiller_run(self, run_id: str, *, started_at: str) -> None:
-        await self.ensure_distiller_schema()
+        await self.initialize()
         await _to_thread(self._start_distiller_run_sync, run_id, started_at)
 
     def _start_distiller_run_sync(self, run_id: str, started_at: str) -> None:
@@ -918,7 +661,7 @@ class ServerArchiveStore:
         merged_count: int,
         error: str | None = None,
     ) -> None:
-        await self.ensure_distiller_schema()
+        await self.initialize()
         await _to_thread(
             self._finish_distiller_run_sync,
             run_id,
@@ -968,7 +711,7 @@ class ServerArchiveStore:
                 conn.close()
 
     async def latest_distiller_run(self) -> dict[str, Any] | None:
-        await self.ensure_distiller_schema()
+        await self.initialize()
         return await _to_thread(self._latest_distiller_run_sync)
 
     def _latest_distiller_run_sync(self) -> dict[str, Any] | None:
@@ -981,62 +724,16 @@ class ServerArchiveStore:
                 conn.close()
 
     async def count_distiller_backlog(self, *, guild_id: str | None = None) -> int:
-        await self.ensure_distiller_schema()
+        await self.initialize()
         return await _to_thread(self._count_distiller_backlog_sync, guild_id)
 
     def _count_distiller_backlog_sync(self, guild_id: str | None) -> int:
         with self._lock:
             conn = self._connect()
             try:
-                if guild_id is None:
-                    rows = conn.execute("SELECT guild_id, channel_id, thread_id, author_id, last_processed_created_at, last_processed_message_id FROM memory_distiller_state").fetchall()
-                else:
-                    rows = conn.execute(
-                        "SELECT guild_id, channel_id, thread_id, author_id, last_processed_created_at, last_processed_message_id FROM memory_distiller_state WHERE guild_id = ?",
-                        (guild_id,),
-                    ).fetchall()
-                total = 0
-                for row in rows:
-                    params: list[Any] = [row["guild_id"], row["author_id"]]
-                    sql = "SELECT COUNT(*) FROM archive_messages WHERE deleted_at IS NULL AND guild_id = ? AND author_id = ?"
-                    if row["channel_id"] is None:
-                        sql += " AND channel_id IS NULL"
-                    else:
-                        sql += " AND channel_id = ?"
-                        params.append(row["channel_id"])
-                    if row["thread_id"] is None:
-                        sql += " AND thread_id IS NULL"
-                    else:
-                        sql += " AND thread_id = ?"
-                        params.append(row["thread_id"])
-                    if row["last_processed_created_at"] and row["last_processed_message_id"]:
-                        sql += " AND (created_at > ? OR (created_at = ? AND message_id > ?))"
-                        params.extend(
-                            [
-                                row["last_processed_created_at"],
-                                row["last_processed_created_at"],
-                                row["last_processed_message_id"],
-                            ],
-                        )
-                    total += int(conn.execute(sql, params).fetchone()[0])
-
-                sql = """
-                    SELECT COUNT(*)
-                    FROM archive_messages AS m
-                    LEFT JOIN memory_distiller_state AS s
-                      ON s.guild_id = m.guild_id
-                     AND s.channel_id IS m.channel_id
-                     AND s.thread_id IS m.thread_id
-                     AND s.author_id IS m.author_id
-                    WHERE m.deleted_at IS NULL
-                      AND s.id IS NULL
-                """
-                params: list[Any] = []
-                if guild_id is not None:
-                    sql += " AND m.guild_id = ?"
-                    params.append(guild_id)
-                total += int(conn.execute(sql, params).fetchone()[0])
-                return total
+                scope = " AND m.guild_id = ?" if guild_id is not None else ""
+                params = (guild_id,) if guild_id is not None else ()
+                return int(conn.execute(f"SELECT COUNT(*) {_PENDING_SQL}{scope}", params).fetchone()[0])  # nosec B608
             finally:
                 conn.close()
 
@@ -1094,7 +791,7 @@ class ServerArchiveStore:
                           AND m.guild_id = ?
                           AND m.deleted_at IS NULL
                     """
-                    params: list[Any] = [normalized, guild_id]
+                    params: list[Any] = [fts_match_query(normalized), guild_id]
                     if channel_id is not None:
                         sql += " AND m.channel_id = ?"
                         params.append(channel_id)
@@ -1150,34 +847,6 @@ class ServerArchiveStore:
                     data["snippet"] = sanitize_snippet(data.get("snippet") or data.get("clean_content") or data.get("content") or "")
                     results.append(ArchiveSearchResult.from_row(data))
                 return results
-            finally:
-                conn.close()
-
-    async def latest_message_id_for_scope(
-        self,
-        *,
-        guild_id: str,
-        channel_id: str | None = None,
-        thread_id: str | None = None,
-    ) -> str | None:
-        await self.initialize()
-        return await _to_thread(self._latest_message_id_sync, guild_id, channel_id, thread_id)
-
-    def _latest_message_id_sync(self, guild_id: str, channel_id: str | None, thread_id: str | None) -> str | None:
-        with self._lock:
-            conn = self._connect()
-            try:
-                sql = "SELECT message_id FROM archive_messages WHERE guild_id = ? AND deleted_at IS NULL"
-                params: list[Any] = [guild_id]
-                if channel_id is not None:
-                    sql += " AND channel_id = ?"
-                    params.append(channel_id)
-                if thread_id is not None:
-                    sql += " AND thread_id = ?"
-                    params.append(thread_id)
-                sql += " ORDER BY created_at DESC LIMIT 1"
-                row = conn.execute(sql, params).fetchone()
-                return str(row[0]) if row else None
             finally:
                 conn.close()
 

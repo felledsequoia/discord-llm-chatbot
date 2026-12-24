@@ -7,6 +7,7 @@ from typing import Never
 
 import pytest
 
+from bot.server_archive import schema
 from bot.server_archive.ingestion_queue import ArchiveIngestionQueue
 from bot.server_archive.models import (
     ArchiveAttachment,
@@ -18,7 +19,7 @@ from bot.server_archive.models import (
     ArchiveUser,
 )
 from bot.server_archive.service import ServerArchiveService
-from bot.server_archive.store import ServerArchiveStore, _SCHEMA_VERSION
+from bot.server_archive.store import ServerArchiveStore
 
 
 @pytest.fixture
@@ -70,7 +71,7 @@ async def test_schema_bootstrap_idempotent_and_wal(tmp_path) -> None:
     await store.initialize()
     conn = sqlite3.connect(store.sqlite_path)
     try:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == _SCHEMA_VERSION
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == schema.SCHEMA_VERSION
         assert conn.execute("PRAGMA journal_mode").fetchone()[0].lower() == "wal"
         assert conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='archive_messages'").fetchone()
         assert conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='archive_messages_fts'").fetchone()
@@ -257,3 +258,113 @@ async def test_search_filters_by_author_name(tmp_path, bundle_factory) -> None:
     results = await store.search("knicks trade", guild_id="1", limit=5, author_name="dre")
     assert [r.message_id for r in results] == ["301"]
     assert len(await store.search("knicks trade", guild_id="1", limit=5)) == 2
+
+
+async def _found(store: ServerArchiveStore, query: str) -> list[str]:
+    return [result.message_id for result in await store.search(query, guild_id="1")]
+
+
+def _scalar(path, sql: str):
+    conn = sqlite3.connect(path)
+    try:
+        return conn.execute(sql).fetchone()[0]
+    finally:
+        conn.close()
+
+
+async def _archive_left_by_v2(path, bundles) -> None:
+    """Version 2 on a SQLite without FTS5: an ordinary table where the search index belongs."""
+    store = ServerArchiveStore(path)
+    await store.upsert_bundles(bundles)
+    await store.close()
+    conn = sqlite3.connect(path)
+    try:
+        conn.executescript(
+            """
+            DROP TABLE archive_messages_fts;
+            DROP INDEX idx_archive_messages_scope;
+            CREATE TABLE archive_messages_fts (message_id TEXT PRIMARY KEY, guild_id TEXT NOT NULL, content TEXT NOT NULL);
+            INSERT INTO archive_messages_fts SELECT message_id, guild_id, content FROM archive_messages;
+            PRAGMA user_version=2;
+            """,
+        )
+    finally:
+        conn.close()
+
+
+async def test_v2_upgrade_makes_old_messages_searchable(tmp_path, bundle_factory) -> None:
+    path = tmp_path / "archive.sqlite3"
+    await _archive_left_by_v2(path, [bundle_factory("100", "knicks trade talk"), bundle_factory("101", "knicks deleted talk")])
+    conn = sqlite3.connect(path)
+    conn.execute("UPDATE archive_messages SET deleted_at = '2026-05-09' WHERE message_id = '101'")
+    conn.commit()
+    conn.close()
+
+    store = ServerArchiveStore(path)
+    assert await _found(store, "knicks") == ["100"]
+    assert (await store.counts())["indexed_messages"] == 1
+    await store.close()
+
+
+async def test_failed_upgrade_keeps_the_old_archive_and_is_retried(tmp_path, bundle_factory, monkeypatch) -> None:
+    path = tmp_path / "archive.sqlite3"
+    await _archive_left_by_v2(path, [bundle_factory("100", "knicks trade talk")])
+    store = ServerArchiveStore(path)
+    with monkeypatch.context() as patch:
+        patch.setattr(schema, "_FILL_SEARCH_INDEX", "INSERT INTO nowhere VALUES (1)")
+        with pytest.raises(sqlite3.OperationalError):
+            await store.initialize()
+    assert _scalar(path, "PRAGMA user_version") == 2
+    assert _scalar(path, "SELECT content FROM archive_messages_fts") == "knicks trade talk"
+    assert await _found(store, "knicks") == ["100"]
+    await store.close()
+
+
+@pytest.mark.parametrize("query", ["knicks-trade", "https://x.com/a.b", "x.com", "AND", "content:knicks", "knicks AND", "don't", "(knicks"])
+async def test_search_treats_query_syntax_as_text(tmp_path, bundle_factory, query) -> None:
+    store = ServerArchiveStore(tmp_path / "archive.sqlite3")
+    await store.upsert_bundle(bundle_factory("100", "(knicks content:knicks knicks-trade AND https://x.com/a.b don't"))
+    await store.upsert_bundle(bundle_factory("101", "something else"))
+    assert await _found(store, query) == ["100"]
+    await store.close()
+
+
+@pytest.mark.parametrize("message_id", ["1156692144740892796", "not-a-snowflake"])
+async def test_edit_replaces_and_delete_removes_the_search_entry(tmp_path, bundle_factory, message_id) -> None:
+    store = ServerArchiveStore(tmp_path / "archive.sqlite3")
+    await store.upsert_bundle(bundle_factory(message_id, "original words"))
+    await store.upsert_bundle(bundle_factory(message_id, "edited words"))
+    assert await _found(store, "original") == []
+    assert await _found(store, "edited") == [message_id]
+    assert (await store.counts())["indexed_messages"] == 1
+    assert await store.delete_message(message_id)
+    assert (await store.counts())["indexed_messages"] == 0
+    await store.close()
+
+
+async def test_archive_works_without_fts5(tmp_path, bundle_factory, monkeypatch) -> None:
+    path = tmp_path / "archive.sqlite3"
+    with monkeypatch.context() as patch:
+        patch.setattr(schema, "_has_fts5", lambda _conn: False)
+        store = ServerArchiveStore(path)
+        await store.upsert_bundle(bundle_factory("100", "knicks trade talk"))
+        await store.upsert_bundle(bundle_factory("101", "knicks deleted talk"))
+        assert await store.soft_delete_message("101")
+        assert await _found(store, "knicks") == ["100"]
+        await store.close()
+    # Same archive once FTS5 is available: the index is built from what was stored meanwhile.
+    store = ServerArchiveStore(path)
+    assert await _found(store, "talk knicks") == ["100"]
+    await store.close()
+
+
+async def test_connection_is_held_between_calls_and_released_on_close(tmp_path, bundle_factory) -> None:
+    store = ServerArchiveStore(tmp_path / "archive.sqlite3")
+    wal = tmp_path / "archive.sqlite3-wal"
+    await store.upsert_bundle(bundle_factory("100", "one"))
+    assert wal.exists()  # SQLite deletes it when the last connection closes
+    await store.close()
+    assert not wal.exists()
+    await store.upsert_bundle(bundle_factory("101", "two"))
+    assert (await store.counts())["messages"] == 2
+    await store.close()
