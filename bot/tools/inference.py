@@ -46,8 +46,10 @@ DEFAULT_TIMEOUT_S = 90.0
 
 # Per-completion cap inside the loop: one hung provider must not eat the whole
 # loop budget (live: nemotron-3-ultra on NIM held a call for the full 90s, then
-# the text ladder had 140s left of 240). Env: TOOLS_CALL_TIMEOUT_S. [REH][PA]
-DEFAULT_CALL_TIMEOUT_S = 30.0
+# the text ladder had 140s left of 240). Of 397 live answers p95 was 9.9s and two
+# took over 20s, so a longer wait is nearly always a hang.
+# Env: TOOLS_CALL_TIMEOUT_S. [REH][PA]
+DEFAULT_CALL_TIMEOUT_S = 20.0
 # Do not start another candidate with less than this left. [CMV]
 MIN_NEXT_CALL_S = 5.0
 
@@ -108,6 +110,20 @@ def _is_benched_entry(entry: str, provider: str) -> bool:
 
 def _is_free_entry(entry: str, provider: str) -> bool:
     return openrouter_quota.is_free_model(*_split_entry(entry, provider))
+
+
+def _is_hung(entry: str, provider: str) -> bool:
+    """The text ladder's breaker is open: this model just hung or kept failing. [PA]"""
+    from bot.enhanced_retry import get_retry_manager
+
+    return get_retry_manager().is_benched(":".join(_split_entry(entry, provider)))
+
+
+def _bench_hung(entry: str, provider: str) -> None:
+    """Tell the shared breaker, so neither the next message nor the ladder waits again. [PA]"""
+    from bot.enhanced_retry import get_retry_manager
+
+    get_retry_manager().bench_after_timeout(":".join(_split_entry(entry, provider)))
 
 
 def _provider_client(provider: str, cfg: dict[str, Any], timeout_s: float) -> tuple[Any, str]:
@@ -199,7 +215,8 @@ def _model_candidates(cfg: dict[str, Any], primary: str) -> list[str]:
             ordered.append(model)
     ordered = ordered[: MAX_MODEL_FALLBACKS + 1]
     tail = [m for m in cross if m not in ordered and not _is_benched_entry(m, provider)]
-    return ordered + tail[:MAX_CROSS_PROVIDER_FALLBACKS]
+    # A model that just hung goes last, not away: it still beats no reply. [PA][REH]
+    return sorted(ordered + tail[:MAX_CROSS_PROVIDER_FALLBACKS], key=lambda entry: _is_hung(entry, provider))
 
 
 def _synthetic_calls(calls: list[TextualCall], iteration: int) -> list[Any]:
@@ -595,6 +612,7 @@ async def run_tool_conversation(
         response = None
         while response is None:
             model = models[0]
+            full_window = _call_budget(deadline, cap=call_cap) >= call_cap
             try:
                 create_kwargs: dict[str, Any] = {
                     "model": model,
@@ -612,6 +630,8 @@ async def run_tool_conversation(
                 # budget remains. Budget spent (tool deadline or ambient request
                 # deadline): stop so the caller falls back to the ordinary flow. [REH]
                 logger.warning("tools.completion_timeout iteration=%d model=%s", iteration, model)
+                if full_window:
+                    _bench_hung(model, provider)
                 models.pop(0)
                 if not models or _call_budget(deadline) <= MIN_NEXT_CALL_S:
                     return None

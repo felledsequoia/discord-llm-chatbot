@@ -31,6 +31,12 @@ LONE_CASE = "lone"
 # chain walk). Sharing a per-build cache avoids duplicate Discord HTTP calls.
 _FetchCache = dict[int, "discord.Message | None"]
 
+# Most ancestors one build may fetch over HTTP. Live, collecting a 6-message chain
+# took a median 5.3 s against 0.8 s for 5 messages: the walk to the root had no
+# bound, and back-to-back single-message fetches appear to hit Discord's rate
+# limit. [PA][CMV]
+MAX_ANCESTOR_FETCHES = 4
+
 
 @dataclass
 class PackagedItem:
@@ -93,8 +99,11 @@ async def _fetch_message_safely(
     timeout_s: float,
     cache: _FetchCache | None = None,
 ) -> discord.Message | None:
-    if cache is not None and mid in cache:
-        return cache[mid]
+    if cache is not None:
+        if mid in cache:
+            return cache[mid]
+        if len(cache) >= MAX_ANCESTOR_FETCHES:  # one entry per HTTP call
+            return None
     try:
         found = await asyncio.wait_for(channel.fetch_message(mid), timeout=timeout_s)
     except (asyncio.TimeoutError, discord.NotFound, discord.Forbidden, discord.HTTPException):
@@ -116,7 +125,7 @@ async def resolve_anchor(
     if case == THREAD_CASE:
         # Best-effort: earliest message in the thread (acts as thread starter)
         try:
-            hist = message.channel.history(limit=200, oldest_first=True)
+            hist = message.channel.history(limit=1, oldest_first=True)
 
             async def _first() -> discord.Message | None:
                 async for m in hist:
@@ -127,35 +136,17 @@ async def resolve_anchor(
         except (asyncio.TimeoutError, asyncio.CancelledError, discord.NotFound, discord.Forbidden, discord.HTTPException):
             return None
 
-    # REPLY_CASE
+    # REPLY_CASE: walk up to the root, or as far as the fetch cap allows.
     try:
-        if getattr(message, "reference", None) is None:
-            return None
-        # Prefer immediate parent as a reliable anchor
-        ref = message.reference
-        parent = getattr(ref, "resolved", None)
-        if parent is None:
-            ref_id = getattr(ref, "message_id", None)
-            if ref_id:
-                parent = await _fetch_message_safely(message.channel, ref_id, timeout_s, cache)
-        if parent is None:
-            # No resolvable parent; fail gracefully
-            return None
-
-        # Optionally walk up to the root, but never lose the parent fallback
-        cur = parent
-        seen = set()
-        while getattr(cur, "reference", None) is not None:
-            r = cur.reference
-            rid = getattr(r, "message_id", None)
-            if rid is None or rid in seen:
-                break
-            seen.add(rid)
-            p2 = await _fetch_message_safely(message.channel, rid, timeout_s, cache)
-            if not p2:
-                break
-            cur = p2
-        return cur or parent
+        root = None
+        cur = message
+        seen = {getattr(message, "id", None)}
+        while (parent := await _reply_parent_of(cur, message.channel, timeout_s, cache)) is not None:
+            if getattr(parent, "id", None) in seen:
+                break  # reference cycle
+            seen.add(getattr(parent, "id", None))
+            root = cur = parent
+        return root
     except (asyncio.TimeoutError, asyncio.CancelledError, discord.NotFound, discord.Forbidden, discord.HTTPException, AttributeError, TypeError):
         # Best-effort fallback: use parent if any
         try:
@@ -257,7 +248,8 @@ async def _collect_thread_context(
     truncated = False
 
     async def _walk():
-        async for m in message.channel.history(limit=max_msgs * 3, oldest_first=True):
+        # Newest first, so a long thread keeps its recent messages, not its opening. [REH]
+        async for m in message.channel.history(limit=max_msgs * 3):
             yield m
 
     walker = _walk()
@@ -269,7 +261,7 @@ async def _collect_thread_context(
                 # Safety guard: don't overrun
                 truncated = True
                 break
-            if not _include_message(m, int(getattr(bot.user, "id", 0) or 0)):
+            if m.id > message.id or not _include_message(m, int(getattr(bot.user, "id", 0) or 0)):
                 continue
             if not _within_age(m, max_age_min, now):
                 # Allow the root/anchor even if older
@@ -286,6 +278,8 @@ async def _collect_thread_context(
     except (AttributeError, TypeError, ValueError):
         # On any error, return empty to trigger fallback
         return [], False
+
+    collected.reverse()  # back to chronological order
 
     # Ensure anchor and current are included
     ids = {getattr(m, "id", None) for m in collected}
@@ -317,10 +311,16 @@ async def _reply_parent_of(
     ref = getattr(msg, "reference", None)
     if ref is None:
         return None
+    # `resolved` may be a DeletedReferencedMessage (or absent), and Discord nests it
+    # one level only. discord.py's message cache usually has the rest for free. [PA]
     resolved = getattr(ref, "resolved", None)
     if isinstance(resolved, discord.Message):
         return resolved
-    # `resolved` may be a DeletedReferencedMessage (or absent): fall back to a fetch.
+    cached = getattr(ref, "cached_message", None)
+    # Same channel only: a forward points at its source channel, and walking on from
+    # there would pull that channel's conversation into this prompt. [SFT]
+    if isinstance(cached, discord.Message) and cached.channel.id == getattr(channel, "id", None):
+        return cached
     rid = getattr(ref, "message_id", None)
     if rid is None:
         return None

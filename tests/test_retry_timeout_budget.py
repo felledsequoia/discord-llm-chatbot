@@ -181,3 +181,52 @@ class TestBudgetErrorAttribution:
         assert "last error" in msg  # the real cause survives, not just "budget exceeded"
         assert "timed out" in msg.lower()
         assert result.error.__cause__ is not None
+
+
+class TestHungRungIsBenched:
+    """A hang costs a whole window, so the next message must not pay it again. [PA]"""
+
+    @staticmethod
+    def _ladder(mgr: EnhancedRetryManager) -> None:
+        mgr.provider_configs["text"] = [
+            ProviderConfig("openrouter", "hung", timeout=0.1, max_attempts=1, base_delay=0.0, jitter=False),
+            ProviderConfig("openrouter", "good", timeout=0.1, max_attempts=1, base_delay=0.0, jitter=False),
+        ]
+
+    @staticmethod
+    def _factory(attempts: list[str]):
+        def factory(provider_config):
+            async def run():
+                attempts.append(provider_config.model)
+                if provider_config.model == "hung":
+                    await asyncio.sleep(30)
+                return "ok"
+
+            return run
+
+        return factory
+
+    async def test_next_message_skips_the_hung_model(self) -> None:
+        mgr = EnhancedRetryManager()
+        self._ladder(mgr)
+        attempts: list[str] = []
+        await mgr.run_with_fallback("text", self._factory(attempts), per_item_budget=5.0)
+        await mgr.run_with_fallback("text", self._factory(attempts), per_item_budget=5.0)
+        assert attempts == ["hung", "good", "good"]
+
+    async def test_window_cut_short_by_the_budget_proves_nothing(self) -> None:
+        mgr = EnhancedRetryManager()
+        self._ladder(mgr)
+        await mgr.run_with_fallback("text", self._factory([]), per_item_budget=0.03)
+        assert not mgr.is_benched("openrouter:hung")
+
+    def test_long_bench_applies_once(self, monkeypatch) -> None:
+        monkeypatch.setenv("TIMEOUT_COOLDOWN_S", "600")
+        monkeypatch.setenv("CIRCUIT_COOLDOWN_S", "60")
+        mgr = EnhancedRetryManager()
+        mgr.bench_after_timeout("p:m")
+        breaker = mgr._get_circuit_breaker("p:m")
+        assert breaker.cooldown_duration == 600
+        breaker.last_failure_time -= 601
+        assert not mgr.is_benched("p:m")
+        assert breaker.cooldown_duration == 60

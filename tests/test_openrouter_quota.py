@@ -242,3 +242,15 @@ async def test_tool_loop_hung_model_moves_to_next_candidate(monkeypatch):
     out = await inference.run_tool_conversation(prompt="q", ctx=ToolContext(), cfg=cfg)
     assert out == "fast answer"
     assert calls == ["slow", "fast"]
+
+
+async def test_tool_loop_tries_a_recently_hung_model_last(monkeypatch):
+    """The next message starts with a model that works, but the hung one stays as a last resort. [PA][REH]"""
+    from bot import enhanced_retry
+
+    monkeypatch.setattr(enhanced_retry, "_retry_manager", EnhancedRetryManager())
+    openrouter_quota.note_quota_exhausted(_quota_error())
+    cfg = {**TOOL_CFG, "TEXT_FALLBACK_MODELS": "nvidia|slow,nvidia|fast"}
+    assert inference._model_candidates(cfg, "") == ["nvidia|slow", "nvidia|fast"]
+    inference._bench_hung("nvidia|slow", "openrouter")
+    assert inference._model_candidates(cfg, "") == ["nvidia|fast", "nvidia|slow"]

@@ -2,11 +2,14 @@ import asyncio
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Never
+from unittest.mock import AsyncMock, Mock
 
 import discord
 import pytest
 
 from bot.memory.mention_context import (
+    MAX_ANCESTOR_FETCHES,
+    _reply_parent_of,
     maybe_build_mention_context,
 )
 
@@ -562,3 +565,59 @@ async def test_reply_chain_trigger_always_included() -> None:
     texts = [it.text_plain for it in block.items]
     assert "bot noise" not in texts  # walk halted here
     assert texts == ["root", "ok"]  # anchor retained, trigger kept, order correct
+
+
+def _long_chain(ch, author, guild, n: int) -> list[FakeMessage]:
+    now = _now()
+    chain = [FakeMessage(700, author, "m0", now - timedelta(minutes=n), ch, guild)]
+    for i in range(1, n):
+        ref = SimpleNamespace(message_id=chain[-1].id)
+        chain.append(FakeMessage(700 + i, author, f"m{i}", now - timedelta(minutes=n - i), ch, guild, reference=ref))
+    return chain
+
+
+async def test_long_reply_chain_stops_fetching_at_the_cap() -> None:
+    """Fetching every ancestor made 6-message chains take a median 5.3 s live. [PA]"""
+    author = FakeAuthor(1, "alice")
+    guild = FakeGuild(10, [author])
+    items: list[FakeMessage] = []
+    ch = CountingChannel(1020, items)
+    items.extend(_long_chain(ch, author, guild, 12))
+    items[-1].mentions = [SimpleNamespace(id=999)]
+
+    _joined, block = await maybe_build_mention_context(FakeBot(999), items[-1], {"MEM_FETCH_TIMEOUT_S": 2})
+    assert len(ch.fetch_ids) == MAX_ANCESTOR_FETCHES
+    assert [it.text_plain for it in block.items] == ["m7", "m8", "m9", "m10", "m11"]  # the nearest ones
+
+
+async def test_cached_parent_is_used_instead_of_a_fetch() -> None:
+    ch = CountingChannel(1021, [])
+    cached = Mock(spec=discord.Message)
+    cached.channel = ch
+    msg = SimpleNamespace(reference=SimpleNamespace(resolved=None, cached_message=cached, message_id=5))
+    assert await _reply_parent_of(msg, ch, 2.0, {}) is cached
+    assert ch.fetch_ids == []
+
+
+async def test_forward_does_not_pull_in_its_source_channel() -> None:
+    ch = SimpleNamespace(id=1022, fetch_message=AsyncMock(return_value=None))
+    elsewhere = Mock(spec=discord.Message)
+    elsewhere.channel = SimpleNamespace(id=4444)
+    msg = SimpleNamespace(reference=SimpleNamespace(resolved=None, cached_message=elsewhere, message_id=5))
+    assert await _reply_parent_of(msg, ch, 2.0, {}) is None
+
+
+async def test_long_thread_keeps_its_latest_messages() -> None:
+    now = _now()
+    author = FakeAuthor(1, "alice")
+    guild = FakeGuild(10, [author])
+    items: list[FakeMessage] = []
+    ch = FakeChannel(1023, items, channel_type=discord.ChannelType.public_thread)
+    items.extend(FakeMessage(300 + i, author, f"t{i}", now - timedelta(minutes=200 - i), ch, guild) for i in range(200))
+    items[-1].mentions = [SimpleNamespace(id=999)]
+
+    cfg = {"MEM_MENTION_CONTEXT_ENABLED": True, "MEM_MAX_MSGS": 10, "MEM_MAX_AGE_MIN": 600, "MEM_FETCH_TIMEOUT_S": 2}
+    _joined, block = await maybe_build_mention_context(FakeBot(999), items[-1], cfg)
+    texts = [it.text_plain for it in block.items]
+    assert texts[-3:] == ["t197", "t198", "t199"]
+    assert "t1" not in texts

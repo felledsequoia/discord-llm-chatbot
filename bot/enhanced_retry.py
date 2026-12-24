@@ -262,6 +262,18 @@ def _default_circuit_cooldown_s() -> float:
         return 60.0
 
 
+def _timeout_cooldown_s() -> float:
+    """Bench for a model that hung for a whole attempt window. Env: TIMEOUT_COOLDOWN_S. [CMV]
+
+    Hangs come in bursts: 13 of 18 live tool-loop timeouts hit within 15 min of the
+    previous one, and every message in between paid the full wait again.
+    """
+    try:
+        return max(0.0, float(os.getenv("TIMEOUT_COOLDOWN_S", "600")))
+    except (ValueError, TypeError):
+        return 600.0
+
+
 def _timeout_skips_provider_retry() -> bool:
     """Whether a timeout ends this provider's attempts. Env: LADDER_TIMEOUT_SKIPS_RETRY. [CMV]
 
@@ -808,6 +820,8 @@ class EnhancedRetryManager:
             if remaining <= 0:
                 breaker.status = ProviderStatus.DEGRADED
                 breaker.failure_count = 0
+                # A long bench (hang, retired model) applies once, not to later blips.
+                breaker.cooldown_duration = _default_circuit_cooldown_s()
                 logger.info(f"🔄 Circuit breaker reset for {provider_key}")
                 return True
 
@@ -843,6 +857,23 @@ class EnhancedRetryManager:
         if breaker.failure_count >= breaker.failure_threshold:
             breaker.status = ProviderStatus.CIRCUIT_OPEN
             logger.warning(f"⚡ Circuit breaker opened for {provider_key} (failures: {breaker.failure_count})")
+
+    def bench_after_timeout(self, provider_key: str) -> None:
+        """Open the circuit on the first full-window timeout. [PA][REH]
+
+        One hang already cost a user the whole window; waiting for a second one to
+        confirm it costs the next user the same again.
+        """
+        breaker = self._get_circuit_breaker(provider_key)
+        breaker.failure_count = max(breaker.failure_count + 1, breaker.failure_threshold)
+        breaker.last_failure_time = time.time()
+        breaker.cooldown_duration = max(float(breaker.cooldown_duration or 0.0), _timeout_cooldown_s())
+        breaker.status = ProviderStatus.CIRCUIT_OPEN
+        logger.warning(f"⚡ Benching {provider_key} for {breaker.cooldown_duration:.0f}s after a timeout")
+
+    def is_benched(self, provider_key: str) -> bool:
+        """True while this provider's circuit is open."""
+        return not self._is_provider_available(provider_key)
 
     def _is_timeout_error(self, error: Exception) -> bool:
         """Did this attempt fail by exhausting its time window (vs failing fast)?
@@ -1108,8 +1139,13 @@ class EnhancedRetryManager:
                         logger.debug(f"Non-retryable error detail for {provider_key}", exc_info=True)
                         break
 
-                    # Record failure for circuit breaker
-                    self._record_failure(provider_key)
+                    # Record failure for circuit breaker. A full-window hang benches the
+                    # rung at once; a window cut short by the budget proves nothing, and
+                    # the last rung has no better replacement. [PA][REH]
+                    if has_next_provider and isinstance(e, TimeoutError) and attempt_timeout >= provider_config.timeout:
+                        self.bench_after_timeout(provider_key)
+                    else:
+                        self._record_failure(provider_key)
 
                     # A timeout already consumed this provider's full attempt
                     # window out of the shared budget. Spending a second window on
