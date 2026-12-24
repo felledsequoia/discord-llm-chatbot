@@ -50,7 +50,7 @@ def parse_embed(data: bytes) -> tuple[str, list[FeedItem]]:
     item = FeedItem(
         title=str(entity.get("title") or entity.get("name") or "").strip(),
         pub_date=pub_date,
-        description="",
+        raw_description="",
         enclosure_url="",
         link=f"https://open.spotify.com/episode/{episode_id}",
         guid=uri,

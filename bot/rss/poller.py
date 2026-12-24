@@ -203,14 +203,17 @@ class RssPoller:
         states = {k: FeedState.from_dict(v) for k, v in (states_raw.get("feeds") or {}).items()}
         posted = 0
         timeout = aiohttp.ClientTimeout(total=FETCH_TIMEOUT_S)
-        async with aiohttp.ClientSession(timeout=timeout, headers={"User-Agent": USER_AGENT}) as session:
-            for feed in feeds:
-                state = states.setdefault(feed.state_id, FeedState())
-                try:
-                    posted += await self._poll_feed(session, feed, state)
-                except Exception as exc:  # noqa: BLE001 - isolate feeds from each other
-                    logger.warning(f"rss.feed_failed feed={feed.name!r} error={exc}")
-        await write_json_atomic(self.state_path, {"feeds": {k: v.__dict__ for k, v in states.items()}})
+        try:
+            async with aiohttp.ClientSession(timeout=timeout, headers={"User-Agent": USER_AGENT}) as session:
+                for feed in feeds:
+                    state = states.setdefault(feed.state_id, FeedState())
+                    try:
+                        posted += await self._poll_feed(session, feed, state)
+                    except Exception as exc:  # noqa: BLE001 - isolate feeds from each other
+                        logger.warning(f"rss.feed_failed feed={feed.name!r} error={str(exc) or type(exc).__name__}")
+        finally:
+            # Also when a restart cancels the poll: what it already posted must not be posted again.
+            await write_json_atomic(self.state_path, {"feeds": {k: v.__dict__ for k, v in states.items()}})
         return posted
 
     async def _poll_feed(self, session: Any, feed: FeedConfig, state: FeedState) -> int:
@@ -220,24 +223,31 @@ class RssPoller:
         if fetched is None:
             return 0
         feed_title, items = fetched
+        # In a thread: a "changed" key covers the description, so it parses every item's HTML.
+        keys = await asyncio.to_thread(lambda: [item_key(item, feed.trigger) for item in items])
         if not state.initialized:
-            for item in items:
-                state.remember(item_key(item, feed.trigger))
+            for key in keys:
+                state.remember(key)
             state.initialized = True
             logger.info(f"rss.feed_seeded feed={feed.name!r} items={len(items)} (existing items not posted)")
             return 0
         seen = set(state.seen)
-        fresh = [item for item in reversed(items) if item_key(item, feed.trigger) not in seen]
+        fresh = [(key, item) for key, item in reversed(list(zip(keys, items))) if key not in seen]
         if len(fresh) > self.max_posts:
             logger.warning(f"rss.backlog_capped feed={feed.name!r} new={len(fresh)} posting={self.max_posts}")
-            for skipped in fresh[: -self.max_posts]:
-                state.remember(item_key(skipped, feed.trigger))
+            for key, _ in fresh[: -self.max_posts]:
+                state.remember(key)
             fresh = fresh[-self.max_posts :]
         posted = 0
-        for item in fresh:
-            await self._post(feed, item, feed_title)
-            state.remember(item_key(item, feed.trigger))
-            posted += 1
+        try:
+            for key, item in fresh:
+                await self._post(feed, item, feed_title)
+                state.remember(key)
+                posted += 1
+        except BaseException:
+            # The saved validators already cover the unposted items: the next poll would get a 304 and never retry them.
+            state.etag = state.last_modified = ""
+            raise
         return posted
 
     @staticmethod

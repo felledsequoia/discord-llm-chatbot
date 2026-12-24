@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from bot.rss import feeds as feeds_mod
 from bot.rss import poller as poller_mod
 from bot.rss.feeds import (
     DEFAULT_TEMPLATE,
@@ -270,6 +272,50 @@ async def test_poll_once_persists_state_without_raw_url(tmp_path, monkeypatch):
     assert await poller.poll_once() == 0
     saved = (tmp_path / "s.json").read_text()
     assert "SECRET" not in saved and '"initialized": true' in saved
+
+
+async def test_failed_post_is_refetched_without_validators(tmp_path):
+    """They were saved before the post failed: sent again, they get a 304 and the episode is lost."""
+    poller = _poller(tmp_path)
+    poller._post = AsyncMock(side_effect=RuntimeError("discord down"))
+    state = FeedState(initialized=True)
+    feed_xml = _rss(("1", "Ep 1"))
+    session = _Session([_Resp(200, feed_xml, {"ETag": '"abc"', "Last-Modified": "Wed"}), _Resp(200, feed_xml)])
+    with pytest.raises(RuntimeError):
+        await poller._poll_feed(session, _FEED, state)
+    poller._post = AsyncMock()
+    assert await poller._poll_feed(session, _FEED, state) == 1
+    assert session.requests[1] == {}
+
+
+async def test_shutdown_mid_poll_keeps_what_was_posted(tmp_path):
+    (tmp_path / "f.json").write_text(json.dumps({"feeds": [{"name": n, "url": f"https://{n}/rss", "channel_id": 5} for n in ("a", "b")]}))
+    poller = _poller(tmp_path)
+
+    async def poll_feed(_session, feed, state):
+        if feed.name == "b":
+            raise asyncio.CancelledError
+        state.remember("key-of-posted-item")
+        return 1
+
+    poller._poll_feed = poll_feed
+    with pytest.raises(asyncio.CancelledError):
+        await poller.poll_once()
+    assert "key-of-posted-item" in (tmp_path / "s.json").read_text()
+
+
+async def test_description_html_is_parsed_only_for_posted_items(tmp_path, monkeypatch):
+    parsed = []
+    html_to_text = feeds_mod.html_to_text
+    monkeypatch.setattr(feeds_mod, "html_to_text", lambda raw: parsed.append(raw) or html_to_text(raw))
+    poller = _poller(tmp_path)
+    hook = SimpleNamespace(send=AsyncMock())
+    poller._webhook_for = AsyncMock(return_value=hook)
+    known = [(str(n), f"Ep {n}") for n in range(50, 0, -1)]
+    state = FeedState()
+    await poller._poll_feed(_Session([_Resp(200, _rss(*known))]), _FEED, state)
+    await poller._poll_feed(_Session([_Resp(200, _rss(("51", "Ep 51"), *known))]), _FEED, state)
+    assert len(parsed) == 1 and "Hello there" in hook.send.await_args.args[0]
 
 
 async def test_oversized_feed_rejected(tmp_path, monkeypatch):

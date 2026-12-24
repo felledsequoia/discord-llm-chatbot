@@ -12,6 +12,7 @@ import re
 # Remote feed XML: expat never resolves external entities; the poller caps the size.
 import xml.etree.ElementTree as ET  # nosec B405
 from dataclasses import dataclass
+from functools import cached_property
 from typing import Any
 
 # Zapier zap template, verbatim: **title**—pubDate, description in a code block, audio URL.
@@ -28,11 +29,16 @@ _TEMPLATE_FIELDS = ("title", "pubDate", "description", "enclosure_url", "link", 
 class FeedItem:
     title: str
     pub_date: str  # raw feed string (RFC 822 / ISO 8601), as Zapier's {{raw__pubDate}}
-    description: str  # HTML stripped to text
+    raw_description: str  # as published, usually HTML
     enclosure_url: str
     link: str
     guid: str
     author: str = ""
+
+    @cached_property
+    def description(self) -> str:
+        """HTML stripped to text, on first use: a feed has hundreds of items and a poll posts a few. [PA]"""
+        return html_to_text(self.raw_description)
 
     @property
     def identity(self) -> str:
@@ -73,7 +79,7 @@ def _rss_item(item: ET.Element) -> FeedItem:
     return FeedItem(
         title=_text(item, "title"),
         pub_date=_text(item, "pubDate"),
-        description=html_to_text(item.findtext("description") or ""),
+        raw_description=item.findtext("description") or "",
         enclosure_url=(enclosure.get("url") or "").strip() if enclosure is not None else "",
         link=_text(item, "link"),
         guid=_text(item, "guid"),
@@ -93,7 +99,7 @@ def _atom_entry(entry: ET.Element) -> FeedItem:
     return FeedItem(
         title=_text(entry, f"{_ATOM}title"),
         pub_date=_text(entry, f"{_ATOM}published") or _text(entry, f"{_ATOM}updated"),
-        description=html_to_text(summary),
+        raw_description=summary,
         enclosure_url=_atom_link(entry, "enclosure"),
         link=_atom_link(entry, "alternate"),
         guid=_text(entry, f"{_ATOM}id"),
