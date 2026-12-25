@@ -353,6 +353,9 @@ _DEAD_MODEL_MARKERS: tuple[str, ...] = (
     "model not found",
     "unknown model",
     "invalid model",
+    # NVIDIA: "Function '<id>': Not found for account '<id>'". It withdrew the model
+    # behind the name (nemotron-3-ultra on 2026-12-23) and still lists the name.
+    "not found for account",
 )
 
 
@@ -927,12 +930,25 @@ class EnhancedRetryManager:
         One hang already cost a user the whole window; waiting for a second one to
         confirm it costs the next user the same again.
         """
+        seconds = self._bench(provider_key, _timeout_cooldown_s())
+        logger.warning(f"⚡ Benching {provider_key} for {seconds:.0f}s after a timeout")
+
+    def bench_gone(self, provider_key: str, error: Exception) -> None:
+        """Open the circuit of a model its provider withdrew. [REH][PA]
+
+        Without this every request asks it again, until someone edits the .env.
+        """
+        seconds = self._bench(provider_key, max(60.0, _dead_model_cooldown_s()))
+        logger.warning(f"⛔ Model retired/unavailable, benching {provider_key} for {seconds:.0f}s: {type(error).__name__}: {error}")
+
+    def _bench(self, provider_key: str, at_least_s: float) -> float:
+        """Skip this model from now on, whatever its failure count was. Returns for how long."""
         breaker = self._get_circuit_breaker(provider_key)
         breaker.failure_count = max(breaker.failure_count + 1, breaker.failure_threshold)
         breaker.last_failure_time = time.time()
-        breaker.cooldown_duration = max(float(breaker.cooldown_duration or 0.0), _timeout_cooldown_s())
+        breaker.cooldown_duration = max(float(breaker.cooldown_duration or 0.0), at_least_s)
         breaker.status = ProviderStatus.CIRCUIT_OPEN
-        logger.warning(f"⚡ Benching {provider_key} for {breaker.cooldown_duration:.0f}s after a timeout")
+        return breaker.cooldown_duration
 
     def is_benched(self, provider_key: str) -> bool:
         """True while this provider's circuit is open."""
@@ -1189,20 +1205,11 @@ class EnhancedRetryManager:
                     # Retired / unknown model: permanent, so bench the rung instead of
                     # re-walking it on every request until the .env is edited. [REH][PA]
                     if is_dead_model_error(e):
-                        # Also handled: bench this model and keep laddering, so
-                        # WARNING rather than an ERROR traceback. [REH]
-                        dead_model_cooldown = _dead_model_cooldown_s()
-                        logger.warning(
-                            f"⛔ Model retired/unavailable, benching {provider_key} for {dead_model_cooldown:.0f}s (vision ladder auto-refreshes; text ladder is .env-managed): {type(e).__name__}: {e}",
-                        )
+                        self.bench_gone(provider_key, e)
                         logger.debug(f"Dead-model detail for {provider_key}", exc_info=True)
-                        # Self-heal: refresh the free vision catalogue right away.
+                        # Self-heal: refresh the free catalogue right away.
                         _schedule_vision_rediscovery(request.modality)
                         request.last_exception = e
-                        self._record_failure(provider_key)
-                        breaker = self._get_circuit_breaker(provider_key)
-                        breaker.status = ProviderStatus.CIRCUIT_OPEN
-                        breaker.cooldown_duration = max(float(breaker.cooldown_duration or 0.0), 60.0, dead_model_cooldown)
                         break
                     # A rejected key rules out every model behind that key, and only those:
                     # the other providers have keys of their own. [REH]

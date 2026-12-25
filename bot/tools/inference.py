@@ -60,9 +60,9 @@ DEFAULT_CALL_TIMEOUT_S = 20.0
 MIN_NEXT_CALL_S = 5.0
 
 # A model silent for this long gets a rival: the same request also goes to a NIM
-# rung, and the first reply wins. Of 432 live calls (Dec 15-25) half answered in
-# 2.1s, but one in ten needed over 8s and 4% hung until the cap above. The NIM rung
-# answers the same request in 1.3s (max 3.6s of 15).
+# rung (to one more after as long again), and the first reply wins. Of 432 live
+# calls (Dec 15-25) half answered in 2.1s, but one in ten needed over 8s and 4% hung
+# until the cap above. The NIM rung answers the same request in 1.3s (max 3.6s of 15).
 # Env: TOOLS_HEDGE_AFTER_S, 0 = off. [PA][REH]
 DEFAULT_HEDGE_AFTER_S = 5.0
 # NIM calls are free and have no daily quota. A second OpenRouter call would cost
@@ -113,8 +113,9 @@ MAX_MODEL_FALLBACKS = 3
 
 # Other-provider rungs (e.g. "nvidia|model" from TEXT_FALLBACK_MODELS) appended
 # after the same-provider candidates, so OpenRouter running dry falls to NIM
-# instead of dropping tools for the turn. [REH]
-MAX_CROSS_PROVIDER_FALLBACKS = 2
+# instead of dropping tools for the turn. Three, because then one can be gone and
+# a slow model still gets a rival. [REH]
+MAX_CROSS_PROVIDER_FALLBACKS = 3
 _CROSS_PROVIDERS = frozenset({"openrouter", "nvidia"})
 
 
@@ -133,7 +134,7 @@ def _is_free_entry(entry: str, provider: str) -> bool:
 
 
 def _is_hung(entry: str, provider: str) -> bool:
-    """The text ladder's breaker is open: this model just hung or kept failing. [PA]"""
+    """The text ladder's breaker is open: this model just hung, kept failing or is gone. [PA]"""
     from bot.enhanced_retry import get_retry_manager
 
     return get_retry_manager().is_benched(":".join(_split_entry(entry, provider)))
@@ -144,6 +145,18 @@ def _bench_hung(entry: str, provider: str) -> None:
     from bot.enhanced_retry import get_retry_manager
 
     get_retry_manager().bench_after_timeout(":".join(_split_entry(entry, provider)))
+
+
+def _bench_if_gone(entry: str, provider: str, error: Exception) -> None:
+    """Tell the shared breaker when ``error`` says that the provider withdrew this model. [REH]
+
+    "No endpoints found that support tool use" is no such error: that model still
+    answers on the text ladder.
+    """
+    from bot.enhanced_retry import get_retry_manager, is_dead_model_error
+
+    if is_dead_model_error(error) and "support tool" not in str(error).lower():
+        get_retry_manager().bench_gone(":".join(_split_entry(entry, provider)), error)
 
 
 def _provider_client(provider: str, cfg: dict[str, Any], timeout_s: float) -> tuple[Any, str]:
@@ -233,10 +246,14 @@ def _model_candidates(cfg: dict[str, Any], primary: str) -> list[str]:
     for model in [primary, *discovered, *extras]:
         if model and model not in ordered and not _is_benched_entry(model, provider):
             ordered.append(model)
-    ordered = ordered[: MAX_MODEL_FALLBACKS + 1]
     tail = [m for m in cross if m not in ordered and not _is_benched_entry(m, provider)]
-    # A model that just hung goes last, not away: it still beats no reply. [PA][REH]
-    return sorted(ordered + tail[:MAX_CROSS_PROVIDER_FALLBACKS], key=lambda entry: _is_hung(entry, provider))
+
+    # A model that just hung or is gone goes last, not away: it still beats no reply. It is
+    # sorted before the cut, so that it does not take the place of a working one. [PA][REH]
+    def working_first(entries: list[str]) -> list[str]:
+        return sorted(entries, key=lambda entry: _is_hung(entry, provider))
+
+    return working_first(working_first(ordered)[: MAX_MODEL_FALLBACKS + 1] + working_first(tail)[:MAX_CROSS_PROVIDER_FALLBACKS])
 
 
 def _synthetic_calls(calls: list[TextualCall], iteration: int) -> list[Any]:
@@ -514,7 +531,7 @@ class _Candidates:
         ordinary flow.
         """
         while self.models:
-            won = await first_reply(partial(self._ask, request, iteration), self.models[0], self._rival(), self.hedge_after)
+            won = await first_reply(partial(self._ask, request, iteration), self.models[0], self._rivals(), self.hedge_after)
             if won:
                 lead, response = won
                 self.models[:] = [lead, *(m for m in self.models if m != lead)]
@@ -525,13 +542,13 @@ class _Candidates:
                 logger.info("tools.model_fallback next=%s", self.models[0])
         return None
 
-    def _rival(self) -> str | None:
-        """The NIM rung to ask as well when ``models[0]`` is slow; None if hedging is off."""
-        return self.nim_rung(self.models[1:]) if self.hedge_after > 0 else None
+    def _rivals(self) -> list[str]:
+        """The NIM rungs to ask as well while ``models[0]`` is silent; none if hedging is off."""
+        return self.nim_rungs(self.models[1:]) if self.hedge_after > 0 else []
 
-    def nim_rung(self, among: list[str]) -> str | None:
-        """The first NIM model that did not just hang."""
-        return next((m for m in among if _split_entry(m, self.provider)[0] == _HEDGE_PROVIDER and not _is_hung(m, self.provider)), None)
+    def nim_rungs(self, among: list[str]) -> list[str]:
+        """The NIM models that did not just hang and are not gone."""
+        return [m for m in among if _split_entry(m, self.provider)[0] == _HEDGE_PROVIDER and not _is_hung(m, self.provider)]
 
     async def _ask(self, request: dict[str, Any], iteration: int, model: str) -> Any | None:
         """One call, cut off at the per-call cap. A model that fails leaves ``models``."""
@@ -545,6 +562,7 @@ class _Candidates:
             self._drop(model)
         except Exception as exc:  # [REH] provider 404/429, or no tool support  # noqa: BLE001
             logger.warning("tools.completion_failed iteration=%d model=%s error=%s", iteration, model, exc)
+            _bench_if_gone(model, self.provider, exc)
             quota_spent = openrouter_quota.is_quota_error(exc) and _is_free_entry(model, self.provider)
             if quota_spent:
                 openrouter_quota.note_quota_exhausted(exc)
@@ -699,8 +717,8 @@ async def run_tool_conversation(
             logger.warning("tools.deadline_exceeded iteration=%d", iteration)
             return None
         reply = candidates.reply(request, iteration)
-        if iteration == 0 and scout_s > 0 and not clock and (nim := candidates.nim_rung(models)):
-            reply = lookup_or_reply(scout(client.chat.completions.create, nim, prompt, context, home_now(persona), scout_s), reply)
+        if iteration == 0 and scout_s > 0 and not clock and (nims := candidates.nim_rungs(models)):
+            reply = lookup_or_reply(scout(client.chat.completions.create, nims[0], prompt, context, home_now(persona), scout_s), reply)
         response = await reply
         if response is None or not models:
             return None

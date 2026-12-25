@@ -29,13 +29,14 @@ GONE_410 = (
     '2026-08-07T09:00:00Z and is no longer available."}'
 )
 FREE_SLUG_RETIRED = "NotFoundError: Error code: 404 - {'error': {'message': 'This model is unavailable for free. The paid version is available now - use this slug instead: inclusionai/ling-3.0-flash', 'code': 404}}"
+NVIDIA_WITHDREW = "NotFoundError: Error code: 404 - {'status': 404, 'title': 'Not Found', 'detail': \"Function '8c5526a6-7ce6': Not found for account 'acct'\"}"
 NO_ENDPOINTS = "NotFoundError: Error code: 404 - {'error': {'message': 'No endpoints found for foo/bar:free.'}}"
 
 
 class TestDeadModelDetection:
     @pytest.mark.parametrize(
         "message",
-        [GONE_410, FREE_SLUG_RETIRED, NO_ENDPOINTS, "Error code: 404 - model not found", "unknown model: foo/bar"],
+        [GONE_410, FREE_SLUG_RETIRED, NVIDIA_WITHDREW, NO_ENDPOINTS, "Error code: 404 - model not found", "unknown model: foo/bar"],
     )
     def test_permanent_failures_detected(self, message: str) -> None:
         assert is_dead_model_error(APIError(message)) is True
@@ -79,7 +80,7 @@ def _two_rung_ladder(dead_error: Exception) -> tuple[EnhancedRetryManager, calla
 
 
 class TestDeadModelBenching:
-    @pytest.mark.parametrize("message", [GONE_410, FREE_SLUG_RETIRED])
+    @pytest.mark.parametrize("message", [GONE_410, FREE_SLUG_RETIRED, NVIDIA_WITHDREW])
     async def test_dead_rung_is_benched_and_skipped_next_request(self, message: str, monkeypatch) -> None:
         monkeypatch.setenv("DEAD_MODEL_COOLDOWN_S", "1800")
         mgr, factory, calls = _two_rung_ladder(APIError(message))
@@ -99,6 +100,14 @@ class TestDeadModelBenching:
         assert second.success is True
         assert calls["dead"] == 1, "benched model must not be retried on the next request"
         assert calls["live"] == 2
+
+    def test_a_hang_does_not_shorten_the_bench(self, monkeypatch) -> None:
+        for name in ("DEAD_MODEL_COOLDOWN_S", "OPENROUTER_DEAD_MODEL_COOLDOWN_S", "TIMEOUT_COOLDOWN_S"):
+            monkeypatch.delenv(name, raising=False)
+        mgr = EnhancedRetryManager()
+        mgr.bench_gone("p:m", RuntimeError(NVIDIA_WITHDREW))
+        mgr.bench_after_timeout("p:m")
+        assert mgr.circuit_breakers["p:m"].cooldown_duration == 1800
 
     async def test_legacy_cooldown_env_still_honoured(self, monkeypatch) -> None:
         monkeypatch.delenv("DEAD_MODEL_COOLDOWN_S", raising=False)

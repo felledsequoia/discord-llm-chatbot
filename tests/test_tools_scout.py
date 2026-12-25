@@ -14,6 +14,7 @@ from bot.tools import ToolContext, inference
 from bot.tools.registry import ALLOWED_TOOL_NAMES
 from bot.tools.scout import LOOKUPS
 from bot.tools.types import ToolResult
+from tests.waiting import until
 
 HANG_S = 30.0
 CFG = {
@@ -151,10 +152,9 @@ async def test_ordinary_flow_takes_over_when_no_model_is_left(chat):
 async def test_cancelled_message_stops_both_calls(chat):
     fake = chat(scout=[(HANG_S, _says("no"))], persona=[(HANG_S, _says("yo"))])
     message = asyncio.create_task(_send(TOOLS_SCOUT_TIMEOUT_S=HANG_S))
-    await asyncio.sleep(0.05)
-    assert len(fake.asked) == 2
+    await until(lambda: len(fake.asked) == 2)
     message.cancel()
     with pytest.raises(asyncio.CancelledError):
         await message
-    await asyncio.sleep(0.05)
+    await until(lambda: len(fake.cancelled) == 2)
     assert sorted(fake.cancelled) == ["a:free", "nim"]

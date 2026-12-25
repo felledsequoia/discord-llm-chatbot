@@ -90,6 +90,12 @@ def _disable_camofox_tier_d(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _forget_failing_models(monkeypatch):
+    """The bot skips a model that hung or is gone, for as long as the process lives: here, in the next tests too."""
+    monkeypatch.setattr("bot.enhanced_retry._retry_manager.circuit_breakers", {})
+
+
+@pytest.fixture(autouse=True)
 def _keep_the_word_model_out(monkeypatch):
     """Memory search compares meanings with a local model: seconds to load, and a download on a fresh machine."""
 

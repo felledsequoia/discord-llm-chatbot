@@ -1,4 +1,4 @@
-"""A slow model in the tool loop gets a rival on NIM, and the first reply wins. [PA][REH]"""
+"""A silent model in the tool loop gets rivals on NIM, and the first reply wins. [PA][REH]"""
 
 from __future__ import annotations
 
@@ -11,9 +11,14 @@ import pytest
 from bot import enhanced_retry, openrouter_quota
 from bot.enhanced_retry import EnhancedRetryManager
 from bot.tools import ToolContext, inference
+from tests.waiting import until
 
 HEDGE_S = 0.05
 HANG_S = 30.0
+THREE_NIM = "nvidia|nim,nvidia|nim2,nvidia|nim3"
+
+# What NVIDIA answered on 2026-12-25 for nemotron-3-ultra, a model it still listed.
+WITHDREW = RuntimeError("Error code: 404 - {'status': 404, 'title': 'Not Found', 'detail': \"Function '8c5526a6': Not found for account 'acct'\"}")
 
 CFG = {
     "TOOLS_ENABLED": True,
@@ -77,14 +82,6 @@ async def _send(**settings):
     return await inference.run_tool_conversation(prompt="q", ctx=ToolContext(), cfg={**CFG, **settings})
 
 
-async def _until(condition):
-    """Let other tasks run until ``condition()`` holds, for at most a second."""
-    for _ in range(100):
-        if condition():
-            return
-        await asyncio.sleep(0.01)
-
-
 async def test_slow_model_loses_to_the_nim_rival(scripted):
     models = scripted(a_free=[(HANG_S, _says("too late"))], nim=[(0, _says("quick"))])
     started = time.monotonic()
@@ -132,7 +129,7 @@ async def test_next_model_is_asked_when_both_fail(scripted):
 async def test_rival_is_cancelled_when_the_slow_model_wins(scripted):
     models = scripted(a_free=[(HEDGE_S * 3, _says("slow but fine"))], nim=[(HANG_S, _says("too late"))])
     assert await _send() == "slow but fine"
-    await _until(lambda: models.cancelled)
+    await until(lambda: models.cancelled)
     assert models.cancelled == ["nim"]
 
 
@@ -141,7 +138,7 @@ async def test_hang_is_noticed_although_the_rival_answered(scripted):
     scripted(a_free=[(HANG_S, _says("too late"))], nim=[(0, _says("quick"))])
     assert await _send(TOOLS_CALL_TIMEOUT_S=0.3) == "quick"
     assert not inference._is_hung("a:free", "openrouter")
-    await _until(lambda: inference._is_hung("a:free", "openrouter"))
+    await until(lambda: inference._is_hung("a:free", "openrouter"))
     assert inference._is_hung("a:free", "openrouter")
 
 
@@ -171,9 +168,61 @@ async def test_late_failure_of_the_slow_model_does_not_end_the_turn(scripted):
 async def test_cancelled_message_stops_both_calls(scripted):
     models = scripted(a_free=[(HANG_S, _says("a"))], nim=[(HANG_S, _says("b"))])
     message = asyncio.create_task(_send())
-    await _until(lambda: len(models.asked) == 2)
+    await until(lambda: len(models.asked) == 2)
     message.cancel()
     with pytest.raises(asyncio.CancelledError):
         await message
-    await _until(lambda: len(models.cancelled) == 2)
+    await until(lambda: len(models.cancelled) == 2)
     assert sorted(models.cancelled) == ["a:free", "nim"]
+
+
+async def test_a_withdrawn_rival_is_replaced_at_once(scripted):
+    """Live, the second of two NIM models was gone, so a silent first model had no rival at all."""
+    models = scripted(a_free=[(HANG_S, _says("too late"))], nim=[(0, WITHDREW)], nim2=[(0, _says("quick"))])
+    started = time.monotonic()
+    assert await _send(TEXT_FALLBACK_MODELS=THREE_NIM, TOOLS_HEDGE_AFTER_S=0.3) == "quick"
+    assert time.monotonic() - started < 0.55  # not a second wait of 0.3 s
+    assert models.asked == ["a:free", "nim", "nim2"]
+
+
+async def test_a_withdrawn_model_is_not_asked_by_the_next_message(scripted):
+    models = scripted(a_free=[(HANG_S, _says("late")), (HANG_S, _says("late"))], nim=[(0, WITHDREW)], nim2=[(0, _says("one")), (0, _says("two"))])
+    assert await _send(TEXT_FALLBACK_MODELS=THREE_NIM) == "one"
+    assert await _send(TEXT_FALLBACK_MODELS=THREE_NIM) == "two"
+    assert models.asked == ["a:free", "nim", "nim2", "a:free", "nim2"]
+
+
+async def test_a_silent_rival_gets_a_rival_too(scripted):
+    models = scripted(a_free=[(HANG_S, _says("too late"))], nim=[(HANG_S, _says("too late"))], nim2=[(0, _says("quick"))])
+    started = time.monotonic()
+    assert await _send(TEXT_FALLBACK_MODELS=THREE_NIM) == "quick"
+    assert time.monotonic() - started < 2
+    assert models.asked == ["a:free", "nim", "nim2"]
+
+
+async def test_the_quota_is_spent_and_the_first_nim_model_hangs(scripted):
+    """The state of 2026-12-25: only NIM is left, and its second model is gone."""
+    openrouter_quota.note_quota_exhausted(RuntimeError("Rate limit exceeded: free-models-per-day-high-balance"))
+    models = scripted(nim=[(HANG_S, _says("too late"))], nim2=[(0, WITHDREW)], nim3=[(0, _says("quick"))])
+    assert await _send(TEXT_FALLBACK_MODELS=THREE_NIM) == "quick"
+    assert models.asked == ["nim", "nim2", "nim3"]
+
+
+@pytest.mark.parametrize(("listed_as", "asked_as"), [("nvidia|", "nvidia|"), ("openrouter|", "")])
+def test_benched_models_do_not_take_the_place_of_working_ones(scripted, listed_as, asked_as):
+    scripted()
+    cfg = {**CFG, "TEXT_FALLBACK_MODELS": ",".join(f"{listed_as}m{i}" for i in range(5))}
+    assert inference._model_candidates(cfg, "a:free") == ["a:free", *(f"{asked_as}m{i}" for i in (0, 1, 2))]
+    for gone in ("m0", "m1"):
+        inference._bench_if_gone(f"{asked_as}{gone}", "openrouter", WITHDREW)
+    assert inference._model_candidates(cfg, "a:free") == ["a:free", *(f"{asked_as}m{i}" for i in (2, 3, 4))]
+
+
+def test_only_a_withdrawn_model_is_benched(scripted):
+    """A model without tool support still answers on the text ladder, which shares the breaker."""
+    scripted()
+    for error in ("Error code: 404 - No endpoints found that support tool use.", "Error code: 503 - overloaded"):
+        inference._bench_if_gone("nvidia|nim", "openrouter", RuntimeError(error))
+        assert not inference._is_hung("nvidia|nim", "openrouter")
+    inference._bench_if_gone("nvidia|nim", "openrouter", WITHDREW)
+    assert inference._is_hung("nvidia|nim", "openrouter")
