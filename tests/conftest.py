@@ -1,8 +1,25 @@
+import signal
 from unittest.mock import Mock
 
 import pytest
 
 from bot.commands.image_upgrade_commands import ImageUpgradeManager
+
+TEST_LIMIT_S = 120  # all tests together take about 70 s
+
+
+@pytest.fixture(autouse=True)
+def _fail_a_hung_test_by_name():
+    """A hung test fails, and the rest still run. It used to hold CI without a hint which test it was. [REH]"""
+
+    def give_up(_signum, _frame) -> None:
+        pytest.fail(f"still running after {TEST_LIMIT_S} s")
+
+    previous = signal.signal(signal.SIGALRM, give_up)
+    signal.alarm(TEST_LIMIT_S)
+    yield
+    signal.alarm(0)
+    signal.signal(signal.SIGALRM, previous)
 
 
 @pytest.fixture

@@ -35,8 +35,10 @@ def mock_intents():
 
 
 @pytest.fixture
-def test_bot(mock_config, mock_intents):
+def test_bot(mock_config, mock_intents, monkeypatch):
     """Create a test bot instance with mocked dependencies."""
+    # The real cogs are loaded; the RAG one would download its model in the background. [REH]
+    monkeypatch.setattr("bot.commands.rag_commands.get_hybrid_search", AsyncMock())
     with (
         patch("bot.core.bot.load_system_prompts", return_value={}),
         patch("bot.core.bot.ContextManager"),
