@@ -350,12 +350,13 @@ def _make_openai_async_client(
     warm instead of a new TLS handshake per request. Cached clients must NOT be
     closed per request; see _safe_aclose_openai_client / aclose_all_clients.
 
-    The AsyncOpenAI factory identity is part of the key: in production it is the
-    stable class (so clients are reused), while a patched factory (e.g. tests)
-    yields a distinct key and thus a freshly built client.
+    The AsyncOpenAI factory itself is part of the key: in production it is always
+    the same class (so clients are reused), while a patched one (tests) gets a
+    client of its own. Not its id(): Python gives that to a new object once the
+    old one is gone, and then a test got the client of an earlier test.
     """
     factory = getattr(_openai, "AsyncOpenAI", None) if _openai is not None else None
-    cache_key = (id(factory), base_url or "", api_key or "", _timeout_cache_key(timeout), max_retries)
+    cache_key = (factory, base_url or "", api_key or "", _timeout_cache_key(timeout), max_retries)
     client = _OPENAI_CLIENT_CACHE.get(cache_key)
     if client is None:
         client = _build_openai_async_client(

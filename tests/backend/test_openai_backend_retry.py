@@ -12,7 +12,7 @@ from bot.enhanced_retry import (
 )
 from bot.exceptions import APIError
 from bot.nvidia_backend import generate_nvidia_response
-from bot.openai_backend import generate_openai_response
+from bot.openai_backend import _make_openai_async_client, generate_openai_response
 
 
 def make_httpx_429(retry_after: float) -> httpx.HTTPStatusError:
@@ -186,6 +186,19 @@ async def test_retry_after_affects_backoff_delay(monkeypatch) -> None:
     # Ensure delay respected Retry-After (max(delay, retry_after))
     assert len(delays) == 1
     assert abs(delays[0] - 4.0) < 0.01
+
+
+def test_a_client_is_made_once_per_factory(monkeypatch) -> None:
+    def client() -> object:
+        return _make_openai_async_client(api_key="key", base_url="https://example.com", timeout=httpx.Timeout(1))
+
+    seen = []
+    for _ in range(20):
+        with monkeypatch.context() as patched:  # the factory is gone after this, and its id() free for the next one
+            patched.setattr("bot.openai_backend.openai.AsyncOpenAI", lambda **_kwargs: object())
+            assert client() is client()
+            seen.append(client())
+    assert len({id(each) for each in seen}) == 20
 
 
 @pytest.mark.asyncio
