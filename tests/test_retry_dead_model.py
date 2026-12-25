@@ -109,6 +109,28 @@ class TestDeadModelBenching:
         mgr.bench_after_timeout("p:m")
         assert mgr.circuit_breakers["p:m"].cooldown_duration == 1800
 
+    def test_a_model_that_stays_gone_is_asked_less_and_less(self, monkeypatch) -> None:
+        monkeypatch.setenv("DEAD_MODEL_COOLDOWN_S", "1800")
+        mgr = EnhancedRetryManager()
+        breaker = mgr._get_circuit_breaker("p:m")
+        hours = []
+        for _ in range(8):
+            mgr.bench_gone("p:m", RuntimeError(NVIDIA_WITHDREW))
+            hours.append(breaker.cooldown_duration / 3600)
+            breaker.last_failure_time -= breaker.cooldown_duration
+            assert not mgr.is_benched("p:m")
+        assert hours == [0.5, 1, 2, 4, 8, 16, 24, 24]
+
+        mgr._record_success("p:m")
+        mgr.bench_gone("p:m", RuntimeError(NVIDIA_WITHDREW))
+        assert breaker.cooldown_duration == 1800
+
+    def test_a_longer_bench_than_a_day_is_kept(self, monkeypatch) -> None:
+        monkeypatch.setenv("DEAD_MODEL_COOLDOWN_S", "172800")
+        mgr = EnhancedRetryManager()
+        mgr.bench_gone("p:m", RuntimeError(NVIDIA_WITHDREW))
+        assert mgr.circuit_breakers["p:m"].cooldown_duration == 172800
+
     async def test_legacy_cooldown_env_still_honoured(self, monkeypatch) -> None:
         monkeypatch.delenv("DEAD_MODEL_COOLDOWN_S", raising=False)
         monkeypatch.setenv("OPENROUTER_DEAD_MODEL_COOLDOWN_S", "900")

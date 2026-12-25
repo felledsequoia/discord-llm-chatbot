@@ -76,7 +76,7 @@
 | `DDG_API_ENDPOINT` | `https://duckduckgo.com/html/` | API setting for ddg endpoint. |
 | `DDG_FORCE_HTML` | `true` | Configuration for ddg force html. |
 | `DDG_TIMEOUT_MS` | `5000` | Timeout for ddg in ms. |
-| `DEAD_MODEL_COOLDOWN_S` | `—` | Configuration for dead model cooldown s. |
+| `DEAD_MODEL_COOLDOWN_S` | `1800` | How long a model that its provider withdrew is skipped (seconds). Doubles each time it is still gone, up to a day. |
 | `DEBUG` | `—` | Configuration for debug. |
 | `DISCORD_LINK_MAX_CHARS` | `4000` | Cap linked-message text injected into a prompt |
 | `DISCORD_LINK_TIMEOUT_S` | `10.0` | Per-fetch timeout (channel/member/message) |

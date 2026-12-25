@@ -365,6 +365,9 @@ _DEAD_MODEL_MARKERS: tuple[str, ...] = (
 )
 
 
+_LONGEST_DEAD_MODEL_BENCH_S = 86400.0
+
+
 def is_dead_model_error(error: Exception | str) -> bool:
     """Is this error a permanently retired/unknown model rather than a blip? [REH]
 
@@ -382,7 +385,7 @@ def is_dead_model_error(error: Exception | str) -> bool:
 
 
 def _dead_model_cooldown_s() -> float:
-    """Bench duration for a retired model. Env: DEAD_MODEL_COOLDOWN_S. [CMV]
+    """First bench of a retired model, see ``bench_gone``. Env: DEAD_MODEL_COOLDOWN_S. [CMV]
 
     Legacy alias ``OPENROUTER_DEAD_MODEL_COOLDOWN_S`` still honoured — the rule
     now applies to every provider (NVIDIA retires models too), not just OpenRouter.
@@ -452,6 +455,7 @@ class CircuitBreakerState:
     last_failure_time: float = 0.0
     cooldown_duration: float = field(default_factory=_default_circuit_cooldown_s)
     failure_threshold: int = 2  # Trigger circuit breaker faster
+    times_gone: int = 0  # how often in a row the provider said that it withdrew the model
 
 
 @dataclass
@@ -919,6 +923,7 @@ class EnhancedRetryManager:
         breaker = self._get_circuit_breaker(provider_key)
         breaker.status = ProviderStatus.HEALTHY
         breaker.failure_count = 0
+        breaker.times_gone = 0
 
     def _record_failure(self, provider_key: str) -> None:
         """Record failed operation for provider."""
@@ -942,9 +947,13 @@ class EnhancedRetryManager:
     def bench_gone(self, provider_key: str, error: Exception) -> None:
         """Open the circuit of a model its provider withdrew. [REH][PA]
 
-        Without this every request asks it again, until someone edits the .env.
+        Without this every request asks it again, until someone edits the .env. Each time it is still gone the bench
+        doubles, up to a day: one such answer took 0.85 s of a 6.6 s reply.
         """
-        seconds = self._bench(provider_key, max(60.0, _dead_model_cooldown_s()))
+        breaker = self._get_circuit_breaker(provider_key)
+        first = max(60.0, _dead_model_cooldown_s())
+        seconds = self._bench(provider_key, max(first, min(first * 2**breaker.times_gone, _LONGEST_DEAD_MODEL_BENCH_S)))
+        breaker.times_gone += 1
         logger.warning(f"⛔ Model retired/unavailable, benching {provider_key} for {seconds:.0f}s: {type(error).__name__}: {error}")
 
     def _bench(self, provider_key: str, at_least_s: float) -> float:
