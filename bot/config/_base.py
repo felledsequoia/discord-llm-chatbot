@@ -1,6 +1,7 @@
 """Configuration loading and environment setup."""
 
 import contextlib
+import logging
 import os
 import sys
 import time
@@ -969,7 +970,7 @@ def load_config() -> dict[str, Any]:
         _ve = _parse_bool_str(_ve_raw, True)
         _t2i = _parse_bool_str(_t2i_raw, True)
         flags = f"VISION_FLAGS raw={{VISION_ENABLED:{_ve_raw}, VISION_T2I_ENABLED:{_t2i_raw}}} parsed={{vision_enabled:{_ve}, t2i:{_t2i}}} source={{vision_enabled:{ve_src}, t2i:{t2i_src}}}"
-        if flags != _logged_flags:
+        if flags != _logged_flags and logger.isEnabledFor(logging.INFO):  # the first load comes before logging is set up
             _logged_flags = flags
             logger.info(flags)
     except (AttributeError, TypeError, ValueError) as e:
