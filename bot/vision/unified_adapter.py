@@ -135,6 +135,8 @@ NOVITA_IMAGE_TO_IMAGE_ENDPOINT = "txt2img"
 DEFAULT_PROVIDER_TIMEOUT_S = 300.0
 # Placeholder key for the keyless Hugging Face Space provider (never sent: only hf_* tokens are).
 HFSPACE_ANONYMOUS_KEY = "anonymous-public-space"
+# The Space that makes pictures from words: 5 s each without a login (2026-12-25). [CMV]
+HF_PICTURE_SPACE = "black-forest-labs/FLUX.1-schnell"
 # Providers whose key must never fall back to VISION_API_KEY on hot reload. [SFT]
 _OWN_KEY_PROVIDERS = frozenset({"notsobot", "cloudflare", "hfspace"})
 MIN_PROVIDER_TIMEOUT_S = 10.0
@@ -177,6 +179,10 @@ def _resolve_openrouter_api_key(config: dict[str, Any]) -> str:
 
 class ProviderPlugin(ABC):
     """Abstract base class for provider plugins."""
+
+    # An empty paid account stays empty until someone pays, so it is left out for a while.
+    # A free allowance comes back by itself and says no within a second: ask it every time. [PA]
+    rests_when_empty = True
 
     def __init__(self, name: str, config: dict[str, Any], api_key: str) -> None:
         self.name = name
@@ -1201,7 +1207,8 @@ class NvidiaPlugin(OpenRouterPlugin):
         self.base_url = config.get("base_url", "https://integrate.api.nvidia.com/v1")
         self.genai_base_url = (config.get("genai_base_url") or os.getenv("NVIDIA_IMAGE_API_BASE") or "https://ai.api.nvidia.com/v1").rstrip("/")
         self.model_map = {
-            VisionTask.TEXT_TO_IMAGE: "black-forest-labs/flux.1-dev",
+            # The last one NVIDIA hosts: flux.1-dev and flux.1-schnell ended on 2026-12-06 (410).
+            VisionTask.TEXT_TO_IMAGE: "black-forest-labs/flux.2-klein-4b",
         }
         # NOTE: FLUX.1 Kontext [dev] (black-forest-labs/flux.1-kontext-dev) was
         # tried here for IMAGE_TO_IMAGE and reverted - confirmed via a live 422
@@ -1254,8 +1261,7 @@ class NvidiaPlugin(OpenRouterPlugin):
                 error_type=VisionErrorType.VALIDATION_ERROR,
                 user_message="A prompt is required.",
             )
-        if request.seed is not None:
-            payload["seed"] = int(request.seed)
+        # No seed: flux.2-klein-4b answers 422 "Extra inputs are not permitted" to it.
 
         headers = {
             "Authorization": f"Bearer {self.api_key}",
@@ -1312,8 +1318,14 @@ class NvidiaPlugin(OpenRouterPlugin):
 
                 result = await response.json()
                 assets: list[str] = []
+                blacked_out = False
                 for artifact in result.get("artifacts") or []:
                     if not isinstance(artifact, dict):
+                        continue
+                    # Status 200, but the picture is a black square. Seen for every prompt, oranges
+                    # and lighthouses too (2026-12-25), so it is a fault, not a refusal. [REH]
+                    if artifact.get("finishReason") == "CONTENT_FILTERED":
+                        blacked_out = True
                         continue
                     b64 = artifact.get("base64")
                     if isinstance(b64, str) and b64:
@@ -1324,7 +1336,7 @@ class NvidiaPlugin(OpenRouterPlugin):
 
                 if not assets:
                     raise VisionError(
-                        message="No images returned from NVIDIA GenAI endpoint",
+                        message=f"NVIDIA {model} returned {'a black square' if blacked_out else 'no picture'}",
                         error_type=VisionErrorType.PROVIDER_ERROR,
                         user_message="No images were returned by the provider.",
                     )
@@ -1829,8 +1841,7 @@ class UnifiedVisionAdapter:
                     # live catalogue (2026-08-27) that no free model can serve
                     # IMAGE_TO_IMAGE (every image-output-capable model is paid).
                     # See OpenRouterPlugin.capabilities() for the full note.
-                    # cloudflare/hfspace are free and edit-only (IMAGE_TO_IMAGE), so
-                    # they only change the order for edits. [CA][PA]
+                    # cloudflare and hfspace are free, so they go first. [CA][PA]
                     "provider_order": [
                         "cloudflare",
                         "hfspace",
@@ -2091,10 +2102,10 @@ class UnifiedVisionAdapter:
 
     def _bench_provider_for_quota(self, provider_name: str) -> None:
         """Bench a provider that just reported an empty account. [REH][PA]"""
-        cooldown = self._quota_cooldown_s()
-        if cooldown <= 0:
-            return
         base = provider_name.split(":", maxsplit=1)[0].lower()
+        cooldown = self._quota_cooldown_s()
+        if cooldown <= 0 or not getattr(self.providers.get(base), "rests_when_empty", True):
+            return
         self._quota_cooldowns[base] = time.monotonic() + cooldown
         self.logger.warning(
             "vision.provider.benched provider=%s reason=quota_exceeded cooldown_s=%.0f",
@@ -2291,19 +2302,7 @@ class UnifiedVisionAdapter:
             aliases[alias] = ModelSelection(
                 provider="openrouter",
                 endpoint="chat/completions",
-                model_hint="black-forest-labs/flux-pro",
-                supports_advanced=False,
-            )
-
-        # Gemini image models via OpenRouter
-        for alias in [
-            "openrouter:gemini-2.0-flash-exp",
-            "openrouter:google/gemini-2.0-flash-exp:free",
-        ]:
-            aliases[alias] = ModelSelection(
-                provider="openrouter",
-                endpoint="chat/completions",
-                model_hint="google/gemini-2.0-flash-exp:free",
+                model_hint="black-forest-labs/flux.2-pro",
                 supports_advanced=False,
             )
 
@@ -2311,29 +2310,18 @@ class UnifiedVisionAdapter:
         aliases["openrouter"] = ModelSelection(
             provider="openrouter",
             endpoint="chat/completions",
-            model_hint="black-forest-labs/flux-pro",
+            model_hint="black-forest-labs/flux.2-pro",
             supports_advanced=False,
         )
 
         # NVIDIA Build/NIM aliases [CA]
-        for alias, model in {
-            "nvidia:black-forest-labs/flux_2-klein-4b": "black-forest-labs/flux_2-klein-4b",
-            "nvidia:flux_2-klein-4b": "black-forest-labs/flux_2-klein-4b",
-            "nvidia:qwen/qwen-image": "qwen/qwen-image",
-            "nvidia:qwen-image": "qwen/qwen-image",
-        }.items():
+        for alias in ("nvidia", "nvidia:flux.2-klein-4b", "nvidia:flux_2-klein-4b"):
             aliases[alias] = ModelSelection(
                 provider="nvidia",
-                endpoint="chat/completions",
-                model_hint=model,
+                endpoint="genai",
+                model_hint="black-forest-labs/flux.2-klein-4b",
                 supports_advanced=False,
             )
-        aliases["nvidia"] = ModelSelection(
-            provider="nvidia",
-            endpoint="chat/completions",
-            model_hint="black-forest-labs/flux_2-klein-4b",
-            supports_advanced=False,
-        )
 
         return aliases
 
@@ -2372,7 +2360,7 @@ class UnifiedVisionAdapter:
                     )
                 if provider_name == "openrouter":
                     # OpenRouter: use the model part as-is if provided [CA]
-                    model_hint = model_part or "black-forest-labs/flux-pro"
+                    model_hint = model_part or "black-forest-labs/flux.2-pro"
                     self.logger.info(f"Resolved VISION_MODEL '{self.vision_model_override}' → openrouter with model={model_hint}")
                     return ModelSelection(
                         provider="openrouter",
@@ -2381,7 +2369,7 @@ class UnifiedVisionAdapter:
                         supports_advanced=False,
                     )
                 if provider_name == "nvidia":
-                    model_hint = model_part or "black-forest-labs/flux.1-dev"
+                    model_hint = model_part or "black-forest-labs/flux.2-klein-4b"
                     self.logger.info(f"Resolved VISION_MODEL '{self.vision_model_override}' → nvidia with model={model_hint}")
                     return ModelSelection(
                         provider="nvidia",
@@ -2509,8 +2497,14 @@ class UnifiedVisionAdapter:
         return entries
 
     async def _submit_text_to_image_ladder(self, normalized_request: NormalizedRequest, raw_ladder: str) -> VisionResponse:
-        last_error: VisionError | None = None
-        for provider_name, model_name in self._parse_provider_model_ladder(raw_ladder):
+        """Try each configured model in turn, then the free Space. A refusal by a safety filter
+        ends it: the Space has no filter of its own. [SFT] When all fail, the first error is
+        told: the best model's reason, not the last stand-in's. [REH]"""
+        first_error: VisionError | None = None
+        ladder = self._parse_provider_model_ladder(raw_ladder)
+        if all(provider != "hfspace" for provider, _ in ladder):
+            ladder.append(("hfspace", HF_PICTURE_SPACE))
+        for provider_name, model_name in ladder:
             if self.allowed_providers and provider_name not in self.allowed_providers:
                 continue
             if provider_name not in self.providers:
@@ -2535,11 +2529,13 @@ class UnifiedVisionAdapter:
                     provider_job_id=task_id,
                 )
             except VisionError as exc:
-                last_error = exc
                 self.logger.warning(f"image.ladder.fail provider={provider_name} model={model_name} error={exc.message}")
+                if exc.error_type == VisionErrorType.CONTENT_FILTERED:
+                    raise
+                first_error = first_error or exc
                 continue
             except Exception as exc:  # noqa: BLE001
-                last_error = VisionError(
+                first_error = first_error or VisionError(
                     message=f"Unexpected error from {provider_name}: {exc}",
                     error_type=VisionErrorType.PROVIDER_ERROR,
                     user_message="Image generation is temporarily unavailable. Please try again later.",
@@ -2547,7 +2543,7 @@ class UnifiedVisionAdapter:
                 self.logger.warning(f"image.ladder.fail provider={provider_name} model={model_name} error={exc}")
                 continue
 
-        raise last_error or VisionError(
+        raise first_error or VisionError(
             message="All image generation providers exhausted",
             error_type=VisionErrorType.PROVIDER_ERROR,
             user_message="Image generation is temporarily unavailable. Please try again later.",
@@ -2642,6 +2638,10 @@ class UnifiedVisionAdapter:
         # has credentials, otherwise it just falls through. [REH]
         if "notsobot" in self.providers and self._has_valid_credentials("notsobot"):
             provider_order = ["notsobot"] + [p for p in provider_order if p != "notsobot"]
+
+        # From words alone the free Space is the plainest maker and has the smallest allowance.
+        if normalized_request.task == VisionTask.TEXT_TO_IMAGE and "hfspace" in provider_order:
+            provider_order = [p for p in provider_order if p != "hfspace"] + ["hfspace"]
 
         # Filter by configured/healthy providers, preserving order [SFT]
         filtered_order, dropped = self._filter_provider_order(provider_order)

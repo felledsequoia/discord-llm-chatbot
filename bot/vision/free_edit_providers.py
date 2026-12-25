@@ -1,6 +1,6 @@
-"""Free image-to-image providers: Cloudflare Workers AI and a Hugging Face Space. [CA][REH]
+"""Free picture providers: Cloudflare Workers AI and Hugging Face Spaces. [CA][REH]
 
-Both run the whole edit inside ``submit`` (like OpenRouterPlugin), so a quota
+Both run the whole job inside ``submit`` (like OpenRouterPlugin), so a quota
 or outage error raises there and the adapter falls through to the next
 provider -- an async job that failed later in ``poll`` could not fall through.
 
@@ -8,9 +8,10 @@ provider -- an async job that failed later in ``poll`` could not fall through.
   Cloudflare account: 10,000 neurons/day (~80 1024px edits), reset 00:00 UTC; on
   the free plan an empty allocation fails instead of charging. Needs
   CLOUDFLARE_ACCOUNT_ID + CLOUDFLARE_API_TOKEN (Workers AI permission).
-- ``hfspace``: a public gradio Space (default FLUX.1-Kontext-dev) on Hugging
-  Face's shared ZeroGPU. No key; HF_TOKEN raises the small anonymous GPU quota.
-  Queues and outages happen, so it is the fallback, not the primary.
+- ``hfspace``: public gradio Spaces on Hugging Face's shared ZeroGPU: one edits
+  (default FLUX.1-Kontext-dev), one makes pictures from words (FLUX.1-schnell).
+  No key: 2 GPU minutes per 24 hours, 5 with HF_TOKEN. Queues and outages happen,
+  so it is the fallback, not the primary.
 """
 
 from __future__ import annotations
@@ -27,7 +28,7 @@ from bot.utils import picture
 from bot.utils.logging import get_logger
 
 from .types import VisionError, VisionErrorType, VisionTask
-from .unified_adapter import NormalizedRequest, ProviderPlugin, UnifiedJobStatus, UnifiedResult, UnifiedStatus
+from .unified_adapter import HF_PICTURE_SPACE, NormalizedRequest, ProviderPlugin, UnifiedJobStatus, UnifiedResult, UnifiedStatus
 
 logger = get_logger(__name__)
 
@@ -56,6 +57,8 @@ HF_DEFAULT_TIMEOUT_S = 120.0
 HF_INPUT_MAX_SIDE = 1024
 HF_KONTEXT_GUIDANCE = 2.5
 HF_KONTEXT_STEPS = 28
+HF_PICTURE_STEPS = 4
+HF_PICTURE_SIDE_STEP = 32  # the Space's size sliders move in steps of 32
 _ERROR_SNIPPET_CHARS = 300
 _CF_QUOTA_MARKERS = ("4006", "daily free allocation", "neurons")
 _CF_FILTER_MARKERS = ("nsfw", "flagged", "safety", "moderat")
@@ -148,6 +151,11 @@ async def prepare_input_image(request: NormalizedRequest, max_side: int) -> tupl
         ) from exc
 
 
+def _seed_fields(seed: Any) -> list[Any]:
+    """[seed, pick one at random], as the Spaces want it."""
+    return [int(seed or 0), seed is None]
+
+
 def _data_url(png_or_b64: bytes | str, mime: str = "image/png") -> str:
     b64 = png_or_b64 if isinstance(png_or_b64, str) else base64.b64encode(png_or_b64).decode()
     return f"data:{mime};base64,{b64}"
@@ -155,6 +163,10 @@ def _data_url(png_or_b64: bytes | str, mime: str = "image/png") -> str:
 
 class _InlineResultPlugin(ProviderPlugin):
     """Shared poll/fetch for providers that finish inside ``submit``."""
+
+    # Both allowances come back by themselves, and a refusal takes 0.3 to 1 s against 30 s for a
+    # slower stand-in. Cloudflare: refused at 16:54, making pictures again by 20:40 (2026-12-25).
+    rests_when_empty = False
 
     def __init__(self, name: str, config: dict[str, Any], api_key: str) -> None:
         super().__init__(name, config, api_key)
@@ -168,7 +180,7 @@ class _InlineResultPlugin(ProviderPlugin):
     async def poll(self, job_id: str) -> UnifiedJobStatus:
         if job_id not in self._results:
             return UnifiedJobStatus(status=UnifiedStatus.FAILED, progress_percentage=0, phase="Job not found")
-        return UnifiedJobStatus(status=UnifiedStatus.COMPLETED, progress_percentage=100, phase="Edit complete", actual_cost=0.0)
+        return UnifiedJobStatus(status=UnifiedStatus.COMPLETED, progress_percentage=100, phase="Picture ready", actual_cost=0.0)
 
     async def fetch_result(self, job_id: str) -> UnifiedResult:
         job = self._results.pop(job_id, {})
@@ -178,23 +190,20 @@ class _InlineResultPlugin(ProviderPlugin):
         return VisionError(
             message=f"{self.name} does not support task {request.task}",
             error_type=VisionErrorType.UNSUPPORTED_TASK,
-            user_message=f"{self.name} only edits images.",
+            user_message=f"{self.name} only makes and edits pictures.",
         )
 
 
 class CloudflareWorkersAIPlugin(_InlineResultPlugin):
     """Cloudflare Workers AI FLUX.2 klein: image edits (``input_image_0``) and generation.
 
-    Both tasks share the model ladder, the daily-exhaustion skip and the one
-    10k-neuron daily pool.
+    Both tasks share the model ladder and the one 10k-neuron daily pool.
     """
 
     def __init__(self, name: str, config: dict[str, Any], api_key: str) -> None:
         super().__init__(name, config, api_key)
         self.base_url = str(config.get("base_url") or CLOUDFLARE_API_BASE).rstrip("/")
         self.model_map = {VisionTask.IMAGE_TO_IMAGE: self.model, VisionTask.TEXT_TO_IMAGE: self.model}
-        # model -> UTC day its daily allocation ran out (skip it until the reset)
-        self._exhausted_on: dict[str, str] = {}
 
     @property
     def models(self) -> list[str]:
@@ -206,17 +215,6 @@ class CloudflareWorkersAIPlugin(_InlineResultPlugin):
     @property
     def model(self) -> str:
         return self.models[0]
-
-    @staticmethod
-    def _utc_day() -> str:
-        return time.strftime("%Y-%m-%d", time.gmtime())
-
-    def _available_models(self, preferred: str | None = None) -> list[str]:
-        """Ladder minus models exhausted today. A ``@cf/`` preferred model (one rung
-        of VISION_IMAGE_FALLBACK_MODELS) narrows it to that single model."""
-        today = self._utc_day()
-        ladder = [preferred] if preferred and preferred.startswith("@cf/") else self.models
-        return [m for m in ladder if self._exhausted_on.get(m) != today]
 
     @property
     def account_id(self) -> str:
@@ -263,11 +261,9 @@ class CloudflareWorkersAIPlugin(_InlineResultPlugin):
         else:
             png, orig_w, orig_h = None, int(request.width or 1024), int(request.height or 1024)
         await self.startup()
-        models = self._available_models(request.preferred_model)
-        if not models:
-            raise VisionError(
-                message="cloudflare: every model's daily allocation is used", error_type=VisionErrorType.QUOTA_EXCEEDED, user_message="Today's free Cloudflare image allowance is used up (resets 00:00 UTC)."
-            )
+        # A "@cf/" preferred model is one rung of VISION_IMAGE_FALLBACK_MODELS: only that one.
+        preferred = request.preferred_model or ""
+        models = [preferred] if preferred.startswith("@cf/") else self.models
         last_error: VisionError | None = None
         for model in models:
             try:
@@ -277,8 +273,6 @@ class CloudflareWorkersAIPlugin(_InlineResultPlugin):
             except VisionError as exc:
                 if exc.error_type not in _CF_FALLTHROUGH_ERRORS:
                     raise
-                if exc.error_type == VisionErrorType.QUOTA_EXCEEDED:
-                    self._exhausted_on[model] = self._utc_day()
                 logger.warning(f"cloudflare.model_failed model={model} error_type={exc.error_type.value} trying_next={model != models[-1]}")
                 last_error = exc
                 continue
@@ -323,16 +317,16 @@ class CloudflareWorkersAIPlugin(_InlineResultPlugin):
         lowered = (text or "").lower()
         detail = f"cloudflare {status}: {_snippet(text)}"
         if any(marker in lowered for marker in _CF_QUOTA_MARKERS) or status == 402:
-            raise VisionError(message=detail, error_type=VisionErrorType.QUOTA_EXCEEDED, user_message="Today's free Cloudflare image allowance is used up (resets 00:00 UTC).")
+            raise VisionError(message=detail, error_type=VisionErrorType.QUOTA_EXCEEDED, user_message="The free Cloudflare picture allowance is used up for now. It is back by 00:00 UTC at the latest.")
         if status in (401, 403):
             raise VisionError(message=detail, error_type=VisionErrorType.AUTHENTICATION_ERROR, user_message="Cloudflare rejected the API token. Check CLOUDFLARE_API_TOKEN (needs Workers AI).")
         if status == 429:
             raise VisionError(message=detail, error_type=VisionErrorType.RATE_LIMITED, user_message="Cloudflare is rate limiting edits. Wait a moment.")
         if any(marker in lowered for marker in _CF_FILTER_MARKERS):
-            raise VisionError(message=detail, error_type=VisionErrorType.CONTENT_FILTERED, user_message="Cloudflare's safety filter blocked that edit.")
+            raise VisionError(message=detail, error_type=VisionErrorType.CONTENT_FILTERED, user_message="Cloudflare's safety filter blocked that one.")
         if status >= 500:
             raise VisionError(message=detail, error_type=VisionErrorType.SERVER_ERROR, user_message="Cloudflare is having trouble. Please try again.")
-        raise VisionError(message=detail, error_type=VisionErrorType.VALIDATION_ERROR, user_message="Cloudflare rejected that edit request.")
+        raise VisionError(message=detail, error_type=VisionErrorType.VALIDATION_ERROR, user_message="Cloudflare rejected that request.")
 
 
 def space_base_url(space: str) -> str:
@@ -342,24 +336,16 @@ def space_base_url(space: str) -> str:
 
 
 class HuggingFaceSpacePlugin(_InlineResultPlugin):
-    """FLUX.1 Kontext edit through a public gradio Space's REST API (upload -> call -> SSE)."""
+    """Pictures through public gradio Spaces' REST API: (upload ->) call -> SSE -> download."""
 
     def __init__(self, name: str, config: dict[str, Any], api_key: str) -> None:
         super().__init__(name, config, api_key)
-        self.model_map = {VisionTask.IMAGE_TO_IMAGE: self.space}
+        self.model_map = {VisionTask.IMAGE_TO_IMAGE: self.space, VisionTask.TEXT_TO_IMAGE: HF_PICTURE_SPACE}
 
     @property
     def space(self) -> str:
+        """The Space that edits; it must take FLUX.1 Kontext's inputs."""
         return str(self.config.get("space") or HF_DEFAULT_SPACE)
-
-    @property
-    def base_url(self) -> str:
-        return str(self.config.get("base_url") or space_base_url(self.space)).rstrip("/")
-
-    @base_url.setter
-    def base_url(self, value: str) -> None:  # the adapter's hot-reload assigns base_url
-        if value:
-            self.config["base_url"] = value
 
     def session_timeout_s(self) -> float:
         """Shared GPU queues: allow the whole run, not VISION_PROVIDER_TIMEOUT_MS. [REH]"""
@@ -370,7 +356,7 @@ class HuggingFaceSpacePlugin(_InlineResultPlugin):
 
     def capabilities(self) -> dict[str, Any]:
         return {
-            "modes": [VisionTask.IMAGE_TO_IMAGE],
+            "modes": [VisionTask.IMAGE_TO_IMAGE, VisionTask.TEXT_TO_IMAGE],
             "max_size": (2048, 2048),
             "max_steps": HF_KONTEXT_STEPS,
             "supports_negative_prompt": False,
@@ -383,95 +369,109 @@ class HuggingFaceSpacePlugin(_InlineResultPlugin):
         return {"Authorization": f"Bearer {token}"} if token.startswith("hf_") else {}
 
     async def submit(self, request: NormalizedRequest) -> str:
-        if request.task != VisionTask.IMAGE_TO_IMAGE:
+        if request.task == VisionTask.IMAGE_TO_IMAGE:
+            space, (png, _, _) = self.space, await prepare_input_image(request, HF_INPUT_MAX_SIDE)
+            work = self._edit(space, png, request)
+        elif request.task == VisionTask.TEXT_TO_IMAGE:
+            space, work = HF_PICTURE_SPACE, self._make(HF_PICTURE_SPACE, request)
+        else:
             raise self._unsupported(request)
-        png, _, _ = await prepare_input_image(request, HF_INPUT_MAX_SIDE)
-        await self.startup()
         try:
-            path = await self._upload(png)
-            mime, data = await self._edit(path, request.prompt, request.seed)
-            if await edit_is_unchanged(png, data):
-                logger.warning(f"hfspace.unchanged space={self.space} retrying_firmer=True")
-                mime, data = await self._edit(path, request.prompt.rstrip(" .") + FIRMER_EDIT_SUFFIX, None)
-                if await edit_is_unchanged(png, data):
-                    raise _unchanged_error(f"hfspace {self.space}")
+            mime, data = await work
         except VisionError:
             raise
         except Exception as exc:  # noqa: BLE001 - network/timeout/bad JSON
             raise VisionError(
-                message=f"hfspace {self.space} error: {exc!s}",
+                message=f"hfspace {space} error: {exc!s}",
                 error_type=VisionErrorType.CONNECTION_ERROR,
-                user_message="The free Hugging Face editor didn't answer. Please try again.",
+                user_message="The free Hugging Face service didn't answer. Please try again.",
             ) from exc
-        return self._store([_data_url(data, mime)], self.space)
+        return self._store([_data_url(data, mime)], space)
 
-    async def _upload(self, png: bytes) -> str:
+    async def _make(self, space: str, request: NormalizedRequest) -> tuple[str, bytes]:
+        """A picture from words alone."""
+        await self.startup()
+        size = [side // HF_PICTURE_SIDE_STEP * HF_PICTURE_SIDE_STEP for side in output_dims(request.width or 1024, request.height or 1024)]
+        return await self._run(space, [request.prompt, *_seed_fields(request.seed), *size, HF_PICTURE_STEPS])
+
+    async def _edit(self, space: str, png: bytes, request: NormalizedRequest) -> tuple[str, bytes]:
+        """The picture edited; asked once more, firmer, when it comes back unchanged."""
+        await self.startup()
+        image = {"path": await self._upload(space, png), "meta": {"_type": "gradio.FileData"}}
+        settings = [HF_KONTEXT_GUIDANCE, HF_KONTEXT_STEPS]
+        mime, data = await self._run(space, [image, request.prompt, *_seed_fields(request.seed), *settings])
+        if await edit_is_unchanged(png, data):
+            logger.warning(f"hfspace.unchanged space={space} retrying_firmer=True")
+            mime, data = await self._run(space, [image, request.prompt.rstrip(" .") + FIRMER_EDIT_SUFFIX, *_seed_fields(None), *settings])
+            if await edit_is_unchanged(png, data):
+                raise _unchanged_error(f"hfspace {space}")
+        return mime, data
+
+    async def _upload(self, space: str, png: bytes) -> str:
         import aiohttp
 
         form = aiohttp.FormData()
         form.add_field("files", png, filename="input.jpg", content_type="image/jpeg")
-        async with self.session.post(f"{self.base_url}/gradio_api/upload", data=form, headers=self._headers()) as response:
+        async with self.session.post(f"{space_base_url(space)}/gradio_api/upload", data=form, headers=self._headers()) as response:
             text = await response.text()
-            self._check_http(response.status, text, "upload")
+            self._check_http(space, response.status, text, "upload")
         return json.loads(text)[0]
 
-    async def _edit(self, path: str, prompt: str, seed: Any) -> tuple[str, bytes]:
-        event_id = await self._call(path, prompt, seed)
-        return await self._download(await self._await_result(event_id))
-
-    async def _call(self, path: str, prompt: str, seed_value: Any) -> str:
-        image = {"path": path, "meta": {"_type": "gradio.FileData"}}
-        seed = int(seed_value) if seed_value is not None else 0
-        payload = {"data": [image, prompt, seed, seed_value is None, HF_KONTEXT_GUIDANCE, HF_KONTEXT_STEPS]}
-        async with self.session.post(f"{self.base_url}/gradio_api/call/infer", json=payload, headers=self._headers()) as response:
+    async def _run(self, space: str, inputs: list[Any]) -> tuple[str, bytes]:
+        """Start the Space's ``infer`` with ``inputs``, wait for the picture and fetch it."""
+        call = f"{space_base_url(space)}/gradio_api/call/infer"
+        async with self.session.post(call, json={"data": inputs}, headers=self._headers()) as response:
             text = await response.text()
-            self._check_http(response.status, text, "call")
-        return json.loads(text)["event_id"]
+            self._check_http(space, response.status, text, "call")
+        return await self._download(space, await self._await_result(space, f"{call}/{json.loads(text)['event_id']}"))
 
-    async def _await_result(self, event_id: str) -> str:
+    async def _await_result(self, space: str, stream_url: str) -> str:
         event = None
-        async with self.session.get(f"{self.base_url}/gradio_api/call/infer/{event_id}", headers=self._headers()) as response:
-            self._check_http(response.status, "", "result")
+        async with self.session.get(stream_url, headers=self._headers()) as response:
+            self._check_http(space, response.status, "", "result")
             async for raw in response.content:
                 line = raw.decode("utf-8", "replace").strip()
                 if line.startswith("event:"):
                     event = line[len("event:") :].strip()
                 elif line.startswith("data:") and event == "complete":
-                    return self._result_url(line[len("data:") :])
+                    return self._result_url(space, line[len("data:") :])
                 elif line.startswith("data:") and event == "error":
-                    self._raise_space_error(line[len("data:") :])
-        raise VisionError(message=f"hfspace {self.space} stream ended without a result", error_type=VisionErrorType.PROVIDER_ERROR, user_message="The free Hugging Face editor returned nothing.")
+                    self._raise_space_error(space, line[len("data:") :])
+        raise VisionError(message=f"hfspace {space} stream ended without a result", error_type=VisionErrorType.PROVIDER_ERROR, user_message="The free Hugging Face service returned nothing.")
 
-    def _result_url(self, payload: str) -> str:
+    @staticmethod
+    def _result_url(space: str, payload: str) -> str:
         try:
             first = json.loads(payload)[0]
             url = first.get("url") if isinstance(first, dict) else None
         except (ValueError, IndexError, TypeError):
             url = None
         if not url or not str(url).startswith("https://"):
-            raise VisionError(message=f"hfspace {self.space} bad result: {_snippet(payload)}", error_type=VisionErrorType.PROVIDER_ERROR, user_message="The free Hugging Face editor returned nothing.")
+            raise VisionError(message=f"hfspace {space} bad result: {_snippet(payload)}", error_type=VisionErrorType.PROVIDER_ERROR, user_message="The free Hugging Face service returned nothing.")
         return str(url)
 
-    async def _download(self, url: str) -> tuple[str, bytes]:
+    async def _download(self, space: str, url: str) -> tuple[str, bytes]:
         async with self.session.get(url, headers=self._headers()) as response:
-            self._check_http(response.status, "", "download")
+            self._check_http(space, response.status, "", "download")
             mime = (response.headers.get("Content-Type") or "image/webp").split(";")[0].strip()
             return (mime if mime.startswith("image/") else "image/webp"), await response.read()
 
-    def _raise_space_error(self, payload: str) -> None:
+    @staticmethod
+    def _raise_space_error(space: str, payload: str) -> None:
         lowered = payload.lower()
-        detail = f"hfspace {self.space} error: {_snippet(payload)}"
+        detail = f"hfspace {space} error: {_snippet(payload)}"
         if any(marker in lowered for marker in _HF_QUOTA_MARKERS):
             raise VisionError(message=detail, error_type=VisionErrorType.QUOTA_EXCEEDED, user_message="The free Hugging Face GPU quota is used up for now.")
-        raise VisionError(message=detail, error_type=VisionErrorType.PROVIDER_ERROR, user_message="The free Hugging Face editor failed on that one.")
+        raise VisionError(message=detail, error_type=VisionErrorType.PROVIDER_ERROR, user_message="The free Hugging Face service failed on that one.")
 
-    def _check_http(self, status: int, text: str, stage: str) -> None:
+    @staticmethod
+    def _check_http(space: str, status: int, text: str, stage: str) -> None:
         if status == 200:
             return
-        detail = f"hfspace {self.space} {stage} {status}: {_snippet(text)}"
+        detail = f"hfspace {space} {stage} {status}: {_snippet(text)}"
         if status == 429:
-            raise VisionError(message=detail, error_type=VisionErrorType.RATE_LIMITED, user_message="The free Hugging Face editor is busy. Wait a moment.")
+            raise VisionError(message=detail, error_type=VisionErrorType.RATE_LIMITED, user_message="The free Hugging Face service is busy. Wait a moment.")
         if status in (401, 403):
             raise VisionError(message=detail, error_type=VisionErrorType.AUTHENTICATION_ERROR, user_message="Hugging Face rejected the request. Check HF_TOKEN.")
         error_type = VisionErrorType.SERVER_ERROR if status >= 500 else VisionErrorType.PROVIDER_ERROR
-        raise VisionError(message=detail, error_type=error_type, user_message="The free Hugging Face editor is unavailable right now.")
+        raise VisionError(message=detail, error_type=error_type, user_message="The free Hugging Face service is unavailable right now.")

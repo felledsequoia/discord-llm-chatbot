@@ -1,4 +1,4 @@
-"""Free image-edit providers: Cloudflare Workers AI + Hugging Face Space [CA][REH][SFT]."""
+"""Free picture providers: Cloudflare Workers AI + Hugging Face Spaces [CA][REH][SFT]."""
 
 from __future__ import annotations
 
@@ -18,8 +18,8 @@ from bot.vision.free_edit_providers import (
     output_dims,
     space_base_url,
 )
-from bot.vision.types import VisionError, VisionErrorType, VisionTask
-from bot.vision.unified_adapter import HFSPACE_ANONYMOUS_KEY, NormalizedRequest, UnifiedStatus, UnifiedVisionAdapter
+from bot.vision.types import VisionError, VisionErrorType, VisionRequest, VisionTask
+from bot.vision.unified_adapter import HF_PICTURE_SPACE, HFSPACE_ANONYMOUS_KEY, NormalizedRequest, UnifiedStatus, UnifiedVisionAdapter
 
 
 def _png(w=800, h=600) -> bytes:
@@ -211,6 +211,19 @@ async def test_hfspace_busy_and_stream_without_result():
     assert err.value.error_type == VisionErrorType.PROVIDER_ERROR
 
 
+async def test_hfspace_makes_a_picture_from_words():
+    url = "https://black-forest-labs-flux-1-schnell.hf.space/gradio_api/file=/tmp/out.webp"
+    session = _Session(_hf_ok(["event: complete", f'data: [{{"url": "{url}"}}, 42]'])[1:])  # nothing to upload
+    plugin = _hf(session)
+    job = await plugin.submit(_request(task=VisionTask.TEXT_TO_IMAGE, input_image_data=None, width=1344, height=776))
+    assert [c[1].split("/gradio_api/")[1] for c in session.calls] == ["call/infer", "call/infer/ev1", "file=/tmp/out.webp"]
+    prompt, seed, random_seed, width, height, steps = session.calls[0][2]["json"]["data"]
+    assert (prompt, seed, random_seed, steps) == ("make it blue", 0, True, 4)
+    assert width % 32 == 0 and height % 32 == 0 and width > height  # the Space refuses other sizes
+    result = await plugin.fetch_result(job)
+    assert result.metadata["model"] == HF_PICTURE_SPACE and result.assets[0].startswith("data:image/webp;base64,")
+
+
 def test_hfspace_timeout_ignores_short_global_timeout():
     plugin = HuggingFaceSpacePlugin("hfspace", {"timeout_ms": 45000, "timeout_s": 120}, HFSPACE_ANONYMOUS_KEY)
     assert plugin.session_timeout_s() == 120
@@ -231,7 +244,7 @@ def test_adapter_edit_coverage_and_order():
     order, _ = adapter._filter_provider_order(["cloudflare", "hfspace", "novita"])
     assert order == ["cloudflare", "hfspace", "novita"]
     assert adapter.providers["cloudflare"].account_id == "acct123"
-    assert adapter.audit_task_coverage()["text_to_image"] == ["cloudflare", "novita"]  # hfspace is edit-only
+    assert adapter.audit_task_coverage()["text_to_image"] == ["cloudflare", "hfspace", "novita"]
 
 
 def test_adapter_without_cloudflare_keys_still_has_hfspace():
@@ -253,12 +266,14 @@ def test_hot_reload_never_hands_novita_key_to_free_providers():
     assert adapter.providers["novita"].api_key == "novita-key-1234567890"
 
 
-async def test_adapter_falls_through_cloudflare_quota_to_hfspace(monkeypatch):
-    from bot.vision.types import VisionRequest
-
+async def test_adapter_asks_cloudflare_again_after_a_quota_refusal(monkeypatch):
+    """It says no in 0.3 s and may be back within hours; the stand-in takes 30 s."""
     adapter = _adapter(CLOUDFLARE_ACCOUNT_ID="acct123", CLOUDFLARE_API_TOKEN="cf-token-abcdefghij")
 
+    asked = []
+
     async def cf_quota(request):
+        asked.append(request.task)
         raise VisionError(message="4006", error_type=VisionErrorType.QUOTA_EXCEEDED, user_message="used up")
 
     async def hf_ok(request):
@@ -266,9 +281,10 @@ async def test_adapter_falls_through_cloudflare_quota_to_hfspace(monkeypatch):
 
     monkeypatch.setattr(adapter.providers["cloudflare"], "submit", cf_quota)
     monkeypatch.setattr(adapter.providers["hfspace"], "submit", hf_ok)
-    response = await adapter.submit(VisionRequest(task=VisionTask.IMAGE_TO_IMAGE, prompt="make it blue", user_id="1", input_image_data=_png()))
-    assert response.job_id == "hfspace:hfspace_1"
-    assert adapter._quota_cooldown_remaining("cloudflare") > 0  # benched for the rest of the cooldown
+    for _ in range(2):
+        response = await adapter.submit(VisionRequest(task=VisionTask.IMAGE_TO_IMAGE, prompt="make it blue", user_id="1", input_image_data=_png()))
+        assert response.job_id == "hfspace:hfspace_1"
+    assert len(asked) == 2 and adapter._quota_cooldown_remaining("cloudflare") == 0
 
 
 def test_quota_cooldown_reaches_config():
@@ -324,16 +340,14 @@ async def test_9b_used_first():
     assert len(session.calls) == 1 and job
 
 
-async def test_9b_quota_falls_to_4b_and_skips_9b_rest_of_day():
+async def test_9b_quota_falls_to_4b_and_9b_is_asked_again():
     session = _Session([_Resp(429, _QUOTA), _Resp(200, _OK), _Resp(200, _OK)])
     plugin = _cf(session, _LADDER)
     job = await plugin.submit(_request())
     assert [c[1].rsplit("/", 1)[-1] for c in session.calls] == ["flux-2-klein-9b", "flux-2-klein-4b"]
     assert (await plugin.fetch_result(job)).metadata["model"].endswith("klein-4b")
     await plugin.submit(_request())
-    assert session.calls[2][1].endswith("flux-2-klein-4b")  # 9b skipped until 00:00 UTC
-    plugin._utc_day = lambda: "2099-01-01"
-    assert plugin._available_models()[0].endswith("klein-9b")  # back after the reset
+    assert session.calls[2][1].endswith("flux-2-klein-9b")
 
 
 async def test_all_models_out_raises_quota():
@@ -341,9 +355,8 @@ async def test_all_models_out_raises_quota():
     with pytest.raises(VisionError) as err:
         await plugin.submit(_request())
     assert err.value.error_type == VisionErrorType.QUOTA_EXCEEDED
-    with pytest.raises(VisionError) as err:  # no calls at all once both are exhausted
-        await plugin.submit(_request())
-    assert err.value.error_type == VisionErrorType.QUOTA_EXCEEDED
+    plugin.session.responses.append(_Resp(200, _OK))  # the allowance came back
+    assert await plugin.submit(_request())
 
 
 async def test_9b_outage_falls_through_but_auth_and_filter_do_not():
@@ -383,12 +396,73 @@ async def test_ladder_rung_preferred_model_narrows_to_that_model():
     assert err.value.error_type == VisionErrorType.QUOTA_EXCEEDED and len(session.calls) == 1
     session.responses.append(_Resp(200, _OK))
     await plugin.submit(_request(task=VisionTask.TEXT_TO_IMAGE, input_image_data=None, preferred_model="black-forest-labs/flux.1-dev"))
-    assert session.calls[1][1].endswith("flux-2-klein-4b")  # non-@cf model ignored; 9b skipped for the day
+    assert session.calls[1][1].endswith("flux-2-klein-9b")  # another provider's model name is ignored
+
+
+def _picture_ladder(monkeypatch, answers: dict, **cfg):
+    """An adapter whose providers answer as told ("name": VisionErrorType or None), and who got asked."""
+    asked = []
+    adapter = _adapter(
+        CLOUDFLARE_ACCOUNT_ID="acct123",
+        CLOUDFLARE_API_TOKEN="made-up-" + "0123456789",
+        **{"VISION_ALLOWED_PROVIDERS": "cloudflare,hfspace", "VISION_IMAGE_FALLBACK_MODELS": "cloudflare|@cf/x/one,cloudflare|@cf/x/two", **cfg},
+    )
+
+    def answer(name):
+        async def submit(request, *_):
+            asked.append((name, request.preferred_model))
+            if answers[name]:
+                raise VisionError(message=name, error_type=answers[name], user_message=f"{name} said no")
+            return "1"
+
+        return submit
+
+    for name in answers:
+        monkeypatch.setattr(adapter.providers[name], "submit", answer(name))
+    return adapter, asked
+
+
+_WORDS = VisionRequest(task=VisionTask.TEXT_TO_IMAGE, prompt="a lighthouse", user_id="1")
+
+
+async def test_free_space_is_the_last_rung_for_pictures(monkeypatch):
+    adapter, asked = _picture_ladder(monkeypatch, {"cloudflare": VisionErrorType.QUOTA_EXCEEDED, "hfspace": None})
+    response = await adapter.submit(_WORDS)
+    assert response.job_id == "hfspace:1"
+    assert asked == [("cloudflare", "@cf/x/one"), ("cloudflare", "@cf/x/two"), ("hfspace", HF_PICTURE_SPACE)]
+
+
+async def test_a_prompt_refused_by_a_filter_goes_no_further(monkeypatch):
+    adapter, asked = _picture_ladder(monkeypatch, {"cloudflare": VisionErrorType.CONTENT_FILTERED, "hfspace": None})
+    with pytest.raises(VisionError) as err:
+        await adapter.submit(_WORDS)
+    assert err.value.error_type == VisionErrorType.CONTENT_FILTERED
+    assert asked == [("cloudflare", "@cf/x/one")]
+
+
+async def test_when_every_rung_fails_the_first_reason_is_told(monkeypatch):
+    adapter, _ = _picture_ladder(monkeypatch, {"cloudflare": VisionErrorType.QUOTA_EXCEEDED, "hfspace": VisionErrorType.PROVIDER_ERROR})
+    with pytest.raises(VisionError) as err:
+        await adapter.submit(_WORDS)
+    assert err.value.user_message == "cloudflare said no"
+
+
+@pytest.mark.parametrize("off", [{"HF_SPACE_EDIT_ENABLED": False}, {"VISION_ALLOWED_PROVIDERS": "cloudflare"}])
+async def test_free_space_stays_out_when_switched_off(monkeypatch, off):
+    adapter, asked = _picture_ladder(monkeypatch, {"cloudflare": VisionErrorType.QUOTA_EXCEEDED}, **off)
+    with pytest.raises(VisionError):
+        await adapter.submit(_WORDS)
+    assert {name for name, _ in asked} == {"cloudflare"}
+
+
+async def test_without_a_ladder_the_space_comes_after_the_paid_ones(monkeypatch):
+    no = VisionErrorType.PROVIDER_ERROR
+    adapter, asked = _picture_ladder(monkeypatch, {"cloudflare": no, "novita": no, "hfspace": None}, VISION_ALLOWED_PROVIDERS="cloudflare,hfspace,novita", VISION_IMAGE_FALLBACK_MODELS="")
+    assert (await adapter.submit(_WORDS)).job_id == "hfspace:1"
+    assert list(dict.fromkeys(name for name, _ in asked)) == ["cloudflare", "novita", "hfspace"]
 
 
 async def test_adapter_t2i_ladder_cloudflare_then_nvidia(monkeypatch):
-    from bot.vision.types import VisionRequest
-
     ladder = "cloudflare|@cf/black-forest-labs/flux-2-klein-9b,cloudflare|@cf/black-forest-labs/flux-2-klein-4b,nvidia|black-forest-labs/flux.1-dev"
     adapter = _adapter(
         CLOUDFLARE_ACCOUNT_ID="acct123",

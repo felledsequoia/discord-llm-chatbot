@@ -26,7 +26,7 @@ def test_nvidia_only_advertises_text_to_image() -> None:
 def test_nvidia_model_map_has_no_image_to_image_entry() -> None:
     plugin = NvidiaPlugin("nvidia", {}, "test-nvidia-key-0123456789")
     assert VisionTask.IMAGE_TO_IMAGE not in plugin.model_map
-    assert plugin.model_map[VisionTask.TEXT_TO_IMAGE] == "black-forest-labs/flux.1-dev"
+    assert plugin.model_map[VisionTask.TEXT_TO_IMAGE] == "black-forest-labs/flux.2-klein-4b"
 
 
 @pytest.mark.asyncio
@@ -46,3 +46,50 @@ async def test_image_to_image_request_rejected_before_any_network_call() -> None
         assert excinfo.value.error_type == VisionErrorType.UNSUPPORTED_TASK
     finally:
         await plugin.shutdown()
+
+
+class _Answer:
+    status = 200
+
+    def __init__(self, artifacts: list[dict]) -> None:
+        self.artifacts = artifacts
+
+    async def json(self) -> dict:
+        return {"artifacts": self.artifacts}
+
+    async def text(self) -> str:
+        return ""
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc):
+        return False
+
+
+class _Session:
+    def __init__(self, artifacts: list[dict]) -> None:
+        self.artifacts, self.sent = artifacts, []
+
+    def post(self, _url, json, headers):
+        self.sent.append(json)
+        return _Answer(self.artifacts)
+
+
+@pytest.mark.asyncio
+async def test_a_black_square_is_not_a_picture() -> None:
+    """NVIDIA answers 200 with a black JPEG marked CONTENT_FILTERED; users would get that square."""
+    plugin = NvidiaPlugin("nvidia", {}, "k")
+    plugin.session = _Session([{"base64": "AAAA", "finishReason": "CONTENT_FILTERED"}])
+    with pytest.raises(VisionError) as err:
+        await plugin.submit(NormalizedRequest(task=VisionTask.TEXT_TO_IMAGE, prompt="a bowl of oranges"))
+    assert err.value.error_type == VisionErrorType.PROVIDER_ERROR and "black square" in err.value.message
+
+
+@pytest.mark.asyncio
+async def test_no_seed_is_sent() -> None:
+    """flux.2-klein-4b refuses the whole request (422) when it carries one."""
+    plugin = NvidiaPlugin("nvidia", {}, "k")
+    plugin.session = _Session([{"base64": "AAAA", "finishReason": "SUCCESS"}])
+    assert await plugin.submit(NormalizedRequest(task=VisionTask.TEXT_TO_IMAGE, prompt="a bowl of oranges", seed=5))
+    assert plugin.session.sent == [{"prompt": "a bowl of oranges"}]
