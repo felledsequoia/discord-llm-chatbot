@@ -7,7 +7,6 @@
 | ------- | ----- | --- |
 | Bot stays offline | Invalid token | Regenerate token and update `DISCORD_TOKEN` |
 | `Privileged intent required` | Missing intent in portal | Enable Message Content/Guild Members in developer portal |
-| Slash commands missing | Bot not invited with `applications.commands` | Re-invite using OAuth2 URL with proper scopes |
 | `This command is on cooldown` | Command used too quickly | Wait for cooldown to expire |
 | `429 Too Many Requests` | Rate limited by Discord | Exponential backoff or reduce request frequency |
 | `GatewayTimeoutError` | Network issue | Check connectivity and retry |
@@ -15,7 +14,6 @@
 | Docker container can't reach Discord | Host firewall/DNS issue | Verify network access and DNS resolution |
 | STT/TTS errors | Missing system deps (ffmpeg, whisper) | Install required system packages |
 | OCR fails | Tesseract not installed | Install `tesseract` and language packs |
-| Slash commands not updating | Global sync delay | Wait up to an hour or sync per guild |
 | `ModuleNotFoundError` | Missing Python dependency | Reinstall requirements |
 | `PlaywrightError` | Browser not installed | `python -m playwright install chromium` |
 | `PermissionError` writing logs | Insufficient file perms | Ensure bot has write access to `logs/` |

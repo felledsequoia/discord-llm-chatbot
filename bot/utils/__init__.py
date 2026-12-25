@@ -14,10 +14,6 @@ _EXPORTS = {
     "download_robust_image": "file_utils",
     "is_text_file": "file_utils",
     "external_screenshot": "external_api",
-    "format_mentions": "mention_utils",
-    "extract_user_ids_from_mentions": "mention_utils",
-    "deduplicate_mentions_in_text": "mention_utils",
-    "ensure_single_mention": "mention_utils",
 }
 
 __all__ = ["download_file", "is_text_file"]

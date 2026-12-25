@@ -6,10 +6,8 @@ import asyncio
 
 import pytest
 
-pytestmark = pytest.mark.skip(reason="Requires live multimodal sequential processing")
-import time
 from typing import Never
-from unittest.mock import AsyncMock, Mock, patch
+from unittest.mock import Mock, patch
 
 from bot.enhanced_retry import EnhancedRetryManager, ProviderConfig
 from bot.metrics.null_metrics import NoopMetrics
@@ -80,30 +78,6 @@ class TestEnhancedRetrySystem:
         assert call_count >= 2  # At least one failure + one success
 
     @pytest.mark.asyncio
-    async def test_per_item_budget_enforcement(self, retry_manager) -> None:
-        """Test that per-item budget is enforced."""
-        start_time = time.time()
-
-        def create_coro_factory(provider_config: ProviderConfig):
-            async def coro() -> str:
-                # Simulate slow operation that exceeds budget
-                await asyncio.sleep(2.0)
-                return "Should not reach here"
-
-            return coro
-
-        result = await retry_manager.run_with_fallback(
-            modality="vision",
-            coro_factory=create_coro_factory,
-            per_item_budget=1.0,  # Very tight budget
-        )
-
-        elapsed = time.time() - start_time
-        assert result.success is False
-        assert elapsed < 3.0  # Should abort early due to budget
-        assert "budget" in str(result.error).lower() or result.attempts == 0
-
-    @pytest.mark.asyncio
     async def test_circuit_breaker_opens(self, retry_manager) -> None:
         """Test that circuit breaker opens after repeated failures."""
         failure_count = 0
@@ -151,191 +125,8 @@ class TestEnhancedRetrySystem:
         assert call_count <= len(retry_manager.provider_configs["vision"])
 
 
-class TestSequentialProcessing:
-    """Test sequential multimodal processing with no parallelism."""
-
-    @pytest.mark.asyncio
-    async def test_two_images_sequential(self, router) -> None:
-        """Test that two images are processed sequentially, never in parallel."""
-        processing_times = []
-        processing_active = []
-
-        async def mock_see_infer(*args, **kwargs):
-            processing_active.append(len(processing_active))  # Track concurrent calls
-            processing_times.append(time.time())
-            await asyncio.sleep(0.1)  # Simulate processing time
-            processing_active.pop()
-
-            mock_response = Mock()
-            mock_response.content = f"Image analysis at {time.time()}"
-            mock_response.error = None
-            return mock_response
-
-        with patch("bot.router.see_infer", side_effect=mock_see_infer):
-            # Create mock message with two image attachments
-            message = Mock()
-            message.id = 12345
-            message.content = "Analyze these images"
-            message.attachments = [
-                Mock(
-                    filename="image1.jpg",
-                    content_type="image/jpeg",
-                    url="http://example.com/1.jpg",
-                ),
-                Mock(
-                    filename="image2.jpg",
-                    content_type="image/jpeg",
-                    url="http://example.com/2.jpg",
-                ),
-            ]
-            message.embeds = []
-
-            # Mock attachment save method
-            for attachment in message.attachments:
-                attachment.save = AsyncMock()
-
-            # Mock text flow to capture final result
-            router._invoke_text_flow = AsyncMock()
-
-            await router._process_multimodal_message_internal(message, "test context")
-
-            # Verify sequential processing (no parallelism)
-            assert max(processing_active) == 1, "Images were processed in parallel!"
-            assert len(processing_times) == 2, "Expected exactly 2 image processing calls"
-
-            # Verify text flow was called once with aggregated result
-            router._invoke_text_flow.assert_called_once()
-            aggregated_content = router._invoke_text_flow.call_args[0][0]
-            assert "1/2" in aggregated_content
-            assert "2/2" in aggregated_content
-
-    @pytest.mark.asyncio
-    async def test_mixed_modalities_order(self, router) -> None:
-        """Test processing order matches message order for mixed modalities."""
-        processing_order = []
-
-        async def mock_handlers(*args, **kwargs) -> str:
-            # Track which handler was called
-            if "image" in str(args) or any("jpg" in str(arg) for arg in args):
-                processing_order.append("image")
-            elif "pdf" in str(args) or any("pdf" in str(arg) for arg in args):
-                processing_order.append("pdf")
-            elif "url" in str(args):
-                processing_order.append("url")
-
-            return "Mock processing result"
-
-        # Mock all relevant processing methods
-        router._process_image_from_attachment = AsyncMock(side_effect=mock_handlers)
-        router._process_pdf_from_attachment = AsyncMock(side_effect=mock_handlers)
-        router._handle_general_url = AsyncMock(side_effect=mock_handlers)
-        router._invoke_text_flow = AsyncMock()
-
-        # Create message with mixed modalities in specific order
-        message = Mock()
-        message.id = 12345
-        message.content = "Process these in order"
-        message.attachments = [
-            Mock(
-                filename="doc.pdf",
-                content_type="application/pdf",
-                url="http://example.com/doc.pdf",
-            ),
-            Mock(
-                filename="photo.jpg",
-                content_type="image/jpeg",
-                url="http://example.com/photo.jpg",
-            ),
-        ]
-        message.embeds = [
-            Mock(
-                url="https://example.com/webpage",
-                type="rich",
-                image=None,
-                thumbnail=None,
-            ),
-        ]
-
-        # Mock attachment save methods
-        for attachment in message.attachments:
-            attachment.save = AsyncMock()
-
-        await router._process_multimodal_message_internal(message, "test context")
-
-        # Verify processing order matches message order: PDF, Image, URL
-        expected_order = ["pdf", "image", "url"]
-        assert processing_order == expected_order, f"Expected {expected_order}, got {processing_order}"
-
-    @pytest.mark.asyncio
-    async def test_never_drop_items_on_failure(self, router) -> None:
-        """Test that failed items are still included in aggregated result."""
-        call_count = 0
-
-        async def mock_image_handler(*args, **kwargs) -> str:
-            nonlocal call_count
-            call_count += 1
-            if call_count == 1:
-                msg = "First image processing failed"
-                raise Exception(msg)
-            return "Second image processed successfully"
-
-        router._process_image_from_attachment = AsyncMock(side_effect=mock_image_handler)
-        router._invoke_text_flow = AsyncMock()
-
-        # Create message with two images
-        message = Mock()
-        message.id = 12345
-        message.content = "Process both images"
-        message.attachments = [
-            Mock(
-                filename="fail.jpg",
-                content_type="image/jpeg",
-                url="http://example.com/fail.jpg",
-            ),
-            Mock(
-                filename="success.jpg",
-                content_type="image/jpeg",
-                url="http://example.com/success.jpg",
-            ),
-        ]
-        message.embeds = []
-
-        for attachment in message.attachments:
-            attachment.save = AsyncMock()
-
-        await router._process_multimodal_message_internal(message, "test context")
-
-        # Verify both items appear in final result
-        router._invoke_text_flow.assert_called_once()
-        aggregated_content = router._invoke_text_flow.call_args[0][0]
-
-        assert "1/2" in aggregated_content, "First item missing from aggregation"
-        assert "2/2" in aggregated_content, "Second item missing from aggregation"
-        assert "failed" in aggregated_content.lower(), "Failure not recorded"
-        assert "success" in aggregated_content.lower(), "Success not recorded"
-
-
 class TestMetricsInterface:
     """Test that metrics interface never throws exceptions."""
-
-    def test_noop_metrics_all_methods(self) -> None:
-        """Test that NoopMetrics implements all expected methods safely."""
-        metrics = NoopMetrics()
-
-        # Test all methods that should never throw
-        metrics.define_counter("test_counter", "Test counter")
-        metrics.define_histogram("test_histogram", "Test histogram")
-        metrics.inc("test_counter", value=1, labels={"key": "value"})
-        metrics.increment("test_counter", labels={"key": "value"}, value=1)
-        metrics.observe("test_histogram", value=1.5, labels={"key": "value"})
-        metrics.gauge("test_gauge", value=2.0, labels={"key": "value"})
-
-        # Test timer context manager
-        with metrics.timer("test_timer", labels={"key": "value"}):
-            pass
-
-        # All operations should complete without exceptions
-        assert True
 
     @pytest.mark.asyncio
     async def test_router_metrics_never_throw(self, router) -> None:

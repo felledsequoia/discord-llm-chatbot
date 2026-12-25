@@ -200,9 +200,7 @@ def parse_dot_edit_command(text: str | None, prefix: str = ".") -> ExplicitEditI
 
 # --- Flag parsing for the explicit "edit:" trigger -------------------------
 #
-# Mirrors /imgedit's option set (bot/commands/vision_commands.py:216-222) so
-# the mention-triggered route isn't a stripped-down version of the slash
-# command. Bounds are identical to /imgedit's app_commands.Range validators. [IV][CMV]
+# Out-of-range values are clamped or refused here, before a provider sees them. [IV][CMV]
 
 STEPS_RANGE = (10, 50)
 STRENGTH_RANGE = (0.1, 1.0)
@@ -245,7 +243,7 @@ class ParsedEditFlags:
 
 
 def _parse_flag_value(flag: str, raw: str, errors: list[str]) -> tuple[str, object | None]:
-    """Validate one flag's value against /imgedit's bounds. Returns (field_name, value)."""
+    """Validate one flag's value against the ranges above. Returns (field_name, value)."""
     if flag == "-seed":
         try:
             return "seed", int(raw)

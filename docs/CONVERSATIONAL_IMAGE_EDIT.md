@@ -2,18 +2,15 @@
 
 Mention or reply to the bot with an image and an edit instruction — e.g.
 "@bot give this man a beard" — and it edits the image (img2img) and replies
-with the result. No slash command required. `/imgedit` remains the explicit,
-always-reliable path and is unchanged in behavior (aside from the bug fix
-below, which makes it actually work).
+with the result. This is the only way to edit a picture: the bot has no slash commands.
 
 ## Why this exists
 
 Previously, any addressed message with an image was routed unconditionally to
 VL analysis (`Router._run_perception_notes`). An edit instruction like "give
 this man a beard" would be sent to the vision-language model for *captioning*,
-which can't edit pixels — the router had no img2img route outside the
-`/imgedit` slash command, and no way to resolve an image from a **replied-to**
-message for editing purposes.
+which can't edit pixels — the router had no img2img route, and no way to resolve
+an image from a **replied-to** message for editing purposes.
 
 ## Routing decision
 
@@ -77,14 +74,13 @@ Every candidate is downloaded via the existing `download_robust_image()`
 (SSRF-validated, `max_size_mb` enforced both via `Content-Length` and a
 streamed size guard) — no new download/validation code was written.
 
-## Execution: same gates, same provider path as `/imgedit`
+## Execution: safety filter, budget, then the provider
 
 `Router._run_conversational_edit_job()` builds a
 `VisionRequest(task=IMAGE_TO_IMAGE, input_image_data=<bytes>, ...)` and calls
 the **existing** `VisionOrchestrator.submit_job()` — the same safety filter
 (`VisionSafetyFilter.validate_request`) and budget ledger
-(`VisionBudgetManager.check_budget`/`reserve_budget`) that gate `/imgedit`, no
-new pool or provider integration. `_await_conversational_edit_job()` polls
+(`VisionBudgetManager.check_budget`/`reserve_budget`) as every other picture job. `_await_conversational_edit_job()` polls
 `orchestrator.get_job_status()` on a bounded timeout
 (`VISION_CONVERSATIONAL_EDIT_TIMEOUT_S`, default 90s; poll interval
 `VISION_CONVERSATIONAL_EDIT_POLL_INTERVAL_S`, default 2s) and best-effort
@@ -93,8 +89,8 @@ cancels the job on timeout — no unbounded waits.
 On success, `_finish_conversational_edit()` returns
 `BotAction(content="", files=[discord.File(...), ...])`. On safety
 block / budget exhaustion / provider error / timeout, it returns a short
-`BotAction(error=True, content=<user_message>)` — same error surface
-convention as `/imgedit` (safety/budget/provider string-mapped messages).
+`BotAction(error=True, content=<user_message>)` with a message for each kind of
+failure (safety, budget, provider).
 
 ## Reply delivery
 
@@ -129,35 +125,8 @@ duplicate-message hack.
 | `VISION_EDIT_INTENT_KEYWORDS` | `""` | Extra comma-separated edit-intent phrases |
 | `!feature image_editing on\|off` | enabled | Per-guild toggle (`bot/server_features.py`) |
 
-## Bugs found and fixed while wiring this up
+## Known gap in the safety policy file
 
-Two pre-existing bugs in the reused vision pipeline would have made this
-feature (and `/imgedit` itself) non-functional; both are fixed as part of this
-change since the conversational route depends on them:
-
-1. **`/imgedit` never actually edited an image.** `VisionRequest.input_image`
-   (a `Path`) was the only field `/imgedit` populated, but every provider
-   plugin in `bot/vision/unified_adapter.py` and `VisionSafetyFilter` only
-   read `input_image_data` (raw bytes) / `input_image_url`. Every `/imgedit`
-   call was therefore blocked at the safety-filter stage with
-   `"missing_input_image"` before ever reaching a provider. Fixed by reading
-   the downloaded attachment's bytes and setting `input_image_data` in
-   `bot/commands/vision_commands.py::imgedit_command`. The new conversational
-   route populates `input_image_data` directly from the start.
-   See `tests/commands/test_vision_commands_imgedit.py`.
-
-2. **Safety-filter severity escalation was silently broken.**
-   `VisionSafetyFilter.validate_request()` escalated its overall safety level
-   by comparing `SafetyLevel.value` *strings* (`"blocked" < "safe" <
-   "warning"` alphabetically) instead of severity rank — so a sub-check
-   returning `BLOCKED` (e.g. the `missing_input_image` check above, or a
-   blocked prompt keyword) never actually escalated the aggregate result past
-   `SAFE`, meaning `approved` could be `True` even with a blocked issue
-   recorded in `detected_issues`. Fixed with an explicit `_more_severe()`
-   helper ranked `SAFE < WARNING < BLOCKED`. See
-   `tests/vision/test_safety_filter_severity.py`.
-
-**Known follow-up (not fixed here, out of scope for this feature):**
 `VisionSafetyFilter._load_safety_policy()` reads `policy_data.get("safety_filter",
 {})` from `configs/vision_policy.json`, but the file's actual schema nests
 content-filter keywords/patterns under `safety.content_filter.*` — so

@@ -9,8 +9,8 @@ the core components, data flows, and important design decisions.
 
 Discord events (messages, interactions) flow through the following layers:
 
-1. **Gate** (`bot/core/startup_orchestrator.py`): Filters and validates incoming events (feature flags, degraded mode).
-2. **Queue** (`bot/router.py`): Manages backpressure and task prioritization via `ConcurrencyManager`.
+1. **Gate** (`bot/router_components/gating.py`): Decides whether a message is for the bot at all.
+2. **Queue** (`bot/core/message_processor.py`): One queue per person, so one slow answer never blocks other people.
 3. **Router** (`bot/router.py`): Routes events to appropriate handlers (commands, vision, text, media, URLs).
 4. **Backend** (`bot/openai_backend.py`, `bot/vision/`, `bot/hear.py`, `bot/tts/`): Executes logic (LLM, TTS, STT, vision).
 5. **Response**: Sends response back to Discord with output sanitization (`bot/public_output.py`).
@@ -20,7 +20,6 @@ Discord events (messages, interactions) flow through the following layers:
 | Component | Owner | Responsibilities |
 |-----------|-------|------------------|
 | `bot/core/bot.py` | Core bot | Discord event loop, command registration, bot lifecycle |
-| `bot/core/startup_orchestrator.py` | Startup | Feature flags, degraded mode tracking, component health |
 | `bot/router.py` | Router | Event routing to handlers (URL, media, vision, text) |
 | `bot/commands/` | Command cogs | Admin, archive, config, memory, TTS, RAG, context operators |
 | `bot/openai_backend.py` | Text backend | OpenRouter/OpenAI-compatible text generation, fallback ladder |
@@ -68,16 +67,13 @@ Discord events (messages, interactions) flow through the following layers:
 When components fail, the bot should:
 - Continue operating with available components (graceful degradation)
 - Disable unavailable features (vision, TTS, STT, RAG) per-server via feature flags
-- Report degraded status via `/status` command (includes `is_degraded_mode()` + `get_degraded_reasons()`)
+- Report degraded status via the `!status` command (includes `is_degraded_mode()` + `get_degraded_reasons()`)
 - Retry with fallback providers when possible
-- Track degraded reasons via `bot/core/startup_orchestrator.py` component state
 
 ## Admin Permission Model
 
 Centralized permission checks in `bot/core/permissions.py`:
 - `is_admin_user(user, bot)` — single async check for bot owners + configured admin IDs + guild admin
-- `admin_only_prefix()` — decorator for prefix commands (normal reply on denial, NEVER ephemeral)
-- `admin_only_slash()` — decorator for slash commands (ephemeral denial on interaction)
 - Owner resolution: `bot.owner_ids`, config `OWNER_IDS`, `ALERT_ADMIN_USER_IDS`
 - DM context: only allows configured owners/admins
 - Guild context: `guild_permissions.administrator`
@@ -111,9 +107,9 @@ Centralized permission checks in `bot/core/permissions.py`:
 
 1. Create new file in `bot/commands/`
 2. Define cog class inheriting from `commands.Cog`
-3. Implement command methods with `@commands.command()` (prefix) or `@app_commands.command()` (slash)
-4. Use `@admin_only_prefix()`/`@admin_only_slash()` from `bot/core/permissions.py` for admin commands
-5. Register in `bot/commands/__init__.py` or via bot.add_cog()
+3. Implement command methods with `@commands.command()`
+4. For admin commands, ask `is_admin_user(ctx.author, bot)` from `bot/core/permissions.py`
+5. Add the module to `COMMAND_COGS` in `bot/core/bot.py`, the one list of what gets loaded
 
 ## How to Add a Media Route
 
@@ -241,7 +237,7 @@ Do not route X/Twitter URLs through the generic `process_url` or `web_extractor`
 
 An addressed message (mention/DM/reply) that includes an image and reads as an
 edit *instruction* ("give him a beard", "remove the background") is routed to
-img2img instead of VL analysis or `/imgedit`. See `docs/CONVERSATIONAL_IMAGE_EDIT.md`
+img2img instead of VL analysis. See `docs/CONVERSATIONAL_IMAGE_EDIT.md`
 for the full design; summary:
 
 - Decision point: `Router._maybe_route_conversational_edit()`, called from
@@ -255,7 +251,7 @@ for the full design; summary:
   then the replied-to message's attachment/embed, then a bare image URL in the
   triggering text; enforces `MAX_ATTACHMENT_SIZE_MB` via `download_robust_image()`.
 - Execution: reuses `VisionOrchestrator.submit_job()` unchanged — same safety
-  filter and budget ledger as `/imgedit`, no new provider/pool. Result files are
+  filter and budget ledger as every other picture job, no new provider/pool. Result files are
   attached to `BotAction.files`, which `LLMBot._execute_action()` now forwards
   into the standard reply-with-reference send path (previously a dead field).
 - Feature gate: `!feature image_editing on|off` (`bot/server_features.py`), plus

@@ -10,7 +10,6 @@
 
 ## Nice-to-haves
 - [ ] Voice recognition improvements
-- [ ] Localization for slash commands
 - [ ] Web UI for logs and metrics
 
 ## Deprecations

@@ -1,6 +1,6 @@
 """Unit tests for Router's conversational image-edit job lifecycle helpers:
-submit -> poll (bounded) -> reply-with-attachment or friendly error. Mirrors
-/imgedit's error surface (safety/budget/provider) without a live provider.
+submit -> poll (bounded) -> reply-with-attachment or friendly error. Covers the
+safety, budget and provider errors without a live provider.
 """
 
 from pathlib import Path

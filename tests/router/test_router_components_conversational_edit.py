@@ -200,7 +200,7 @@ class TestEditPhraseWordBoundaries:
 
 class TestParseEditFlags:
     """parse_edit_flags: -seed/-steps/-strength/-guidance/-negative/-provider/
-    -use/-h extraction, bounds-checked against /imgedit's own ranges. [IV]
+    -use/-h extraction, bounds-checked. [IV]
     """
 
     def test_no_flags_returns_prompt_unchanged(self) -> None:

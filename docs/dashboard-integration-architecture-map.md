@@ -323,7 +323,6 @@ bot/main.py
 ├── bot/config_reload.py
 ├── bot/core/bot.py (LLMBot)
 │   ├── bot/core/message_processor.py
-│   ├── bot/core/fast_path_router.py
 │   ├── bot/metrics/__init__.py → null_metrics.py, prometheus_metrics.py
 │   ├── bot/memory/__init__.py → service.py, profiles.py, enhanced_context_manager.py,
 │   │   enhanced_context_manager.py, persistent_store.py, scoring.py, curator.py,
@@ -345,7 +344,6 @@ External HTTP clients (aiohttp):
 ├── bot/openai_backend.py
 ├── bot/nvidia_backend.py
 ├── bot/web_extraction_service.py
-├── bot/core/openrouter_client.py
 └── bot/rag/chroma_backend.py
 
 Flask (NOT in bot):

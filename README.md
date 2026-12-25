@@ -154,11 +154,10 @@ flowchart TD
         YTF["YouTube transcript-first (fast path)"]
         YTDLP["yt-dlp download"]
         FFMPEG["ffmpeg preprocess (speedup, trim)"]
-        STT_ORCH["stt_orchestrator (single / cascade)"]
         LWHISPER["LocalWhisper (faster-whisper)"]
         CACHED_STT["single-flight cache (TTL)"]
         YTF -->|hit| CACHED_STT
-        YTF -->|miss| YTDLP --> FFMPEG --> STT_ORCH --> LWHISPER --> CACHED_STT
+        YTF -->|miss| YTDLP --> FFMPEG --> LWHISPER --> CACHED_STT
         CACHED_STT --> EVID
     end
 
@@ -170,7 +169,7 @@ flowchart TD
         IH["input_harvest.py: item extraction + normalization"]
         PA["prompt_access.py: prompt loading"]
         RT["runtime.py: compat/runtime access"]
-        CE["conversational_edit.py: 'edit:' trigger + /imgedit-style flag parsing"]
+        CE["conversational_edit.py: 'edit:' trigger + flag parsing"]
     end
 
     %% ── Text Flow ──────────────────────────────────────────────
@@ -307,16 +306,12 @@ flowchart TD
         RICH["Rich console (pretty)"]
         JSONL["JSONL file logs (structured, secret-scrubbed)"]
         PROM["Prometheus /metrics endpoint"]
-        SLO["SLO monitor (latency percentiles)"]
-        RES_MON["resource_monitor (CPU/RAM/low-resource)"]
         DIAG["maintenance diagnostics"]
     end
 
     SH --> RICH
     SH --> JSONL
     METRICS --> PROM
-    BOT --> SLO
-    BOT --> RES_MON
     BOT --> DIAG
 
     %% ── Storage ────────────────────────────────────────────────
@@ -543,7 +538,6 @@ Python port of [SaucyBot](https://github.com/Sn0wCrack/saucybot-discord)'s link 
 
 ## 🧪 Troubleshooting (quick)
 
-* **Slash commands not visible** → Re-invite with `applications.commands` scope; give it a few minutes or test in a specific guild.
 * **"Missing intents"** → Enable **Message Content Intent** in the Developer Portal.
 * **Playwright errors** → `uv run playwright install chromium`; install system deps if prompted.
 * **OCR errors** → Ensure `tesseract` + language packs are installed.

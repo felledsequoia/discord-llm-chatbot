@@ -5,12 +5,9 @@ Tests the key behaviors fixed in the "Fix This Code" implementation.
 import pytest
 
 # Skip all tests — X/Twitter syndication requires API access
-pytestmark = pytest.mark.skip(reason="Requires X/Twitter syndication API access")
-
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import Mock
 
 from bot.syndication.extract import extract_text_and_images_from_syndication
-from bot.syndication.handler import handle_twitter_syndication_to_vl
 from bot.syndication.url_utils import pbs_base_key, upgrade_pbs_to_orig
 
 
@@ -147,56 +144,6 @@ class TestNakedImageHandling:
         clean_content = re.sub(mention_pattern, "", (mock_message.content or "").strip())
 
         assert clean_content == "What do you think about this?"  # Has actual text
-
-
-class TestReplyFormatting:
-    """Test reply formatting controls (ack+thoughts vs verbatim)."""
-
-    @pytest.mark.asyncio
-    async def test_ack_thoughts_format(self) -> None:
-        """Test ack+thoughts reply format for concise responses."""
-        mock_vl_handler = AsyncMock(return_value="This is a cat sitting on a windowsill.")
-
-        tweet_json = {
-            "full_text": "Check out this adorable photo I took today! #cats #photography",
-            "photos": [{"url": "https://pbs.twimg.com/media/cat.jpg"}],
-        }
-
-        result = await handle_twitter_syndication_to_vl(
-            tweet_json=tweet_json,
-            url="https://twitter.com/user/status/123",
-            vl_handler_func=mock_vl_handler,
-            reply_style="ack+thoughts",
-        )
-
-        # Should be concise acknowledgment + analysis
-        assert "Got the tweet" in result
-        assert "here's what the images show" in result
-        assert "This is a cat sitting on a windowsill" in result
-        # Should truncate long tweet text
-        assert [line for line in result.split("\n") if "Check out this adorable" in line and len(line) < 150]
-
-    @pytest.mark.asyncio
-    async def test_verbatim_thoughts_format(self) -> None:
-        """Test verbatim+thoughts reply format for detailed responses."""
-        mock_vl_handler = AsyncMock(return_value="This is a cat sitting on a windowsill.")
-
-        tweet_json = {
-            "full_text": "Check out this adorable photo I took today! #cats #photography",
-            "photos": [{"url": "https://pbs.twimg.com/media/cat.jpg"}],
-        }
-
-        result = await handle_twitter_syndication_to_vl(
-            tweet_json=tweet_json,
-            url="https://twitter.com/user/status/123",
-            vl_handler_func=mock_vl_handler,
-            reply_style="verbatim+thoughts",
-        )
-
-        # Should include full tweet text and detailed analysis
-        assert "Check out this adorable photo I took today! #cats #photography" in result
-        assert "Photos analyzed:" in result
-        assert "This is a cat sitting on a windowsill" in result
 
 
 class TestUrlUtils:

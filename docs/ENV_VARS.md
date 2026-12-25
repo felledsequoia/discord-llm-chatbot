@@ -24,17 +24,12 @@
 | `AMBIENT_REPLY_MIN_CHARS` | `—` | Configuration for ambient reply min chars. |
 | `AMBIENT_REPLY_PROBABILITY` | `0.002` | Configuration for ambient reply probability. |
 | `AMBIENT_REPLY_QUIET_HOURS` | `—` | Configuration for ambient reply quiet hours. |
-| `ANTHROPIC_API_KEY` | `—` | API setting for anthropic key. |
 | `BOT_PREFIX` | `!` | What stands before a command's name. Commas between more than one: !,? |
 | `BOT_REPLY_ALLOWLIST` | `—` | Configuration for bot reply allowlist. |
 | `BOT_REPLY_ALLOWLIST_ENABLED` | `—` | Enable or disable bot reply allowlist. |
 | `BOT_REPLY_MAX_PER_WINDOW` | `—` | Configuration for bot reply max per window. |
 | `BOT_REPLY_WINDOW_S` | `—` | Configuration for bot reply window s. |
 | `BOT_SPEAKS_ONLY_WHEN_SPOKEN_TO` | `—` | Configuration for bot speaks only when spoken to. |
-| `CACHE_BACKEND` | `memory` | Configuration for cache backend. |
-| `CACHE_DIR` | `.cache/router` | Directory for cache. |
-| `CACHE_READABILITY_TTL_S` | `14400` | Configuration for cache readability ttl s. |
-| `CACHE_SINGLE_FLIGHT_ENABLE` | `true` | Enable or disable cache single flight. |
 | `CAMOFOX_ACCESS_KEY` | `—` | Configuration for camofox access key. |
 | `CAMOFOX_URL` | `http://127.0.0.1:9377` | Self-hosted camofox browser (optional; Bearer key from its container env): |
 | `CHANGE_NICKNAME` | `False` | Should the bot auto-update its nickname? |
@@ -192,9 +187,6 @@
 | `NVIDIA_NIM_API_BASE` | `https://integrate.api.nvidia.com/v1` | API setting for nvidia nim base. |
 | `NVIDIA_NIM_API_KEY` | `—` | Optional: NVIDIA-specific overrides (only needed if different from OPENAI_* vars) |
 | `NVIDIA_NIM_TEXT_MODEL` | `meta/llama3-70b-instruct` | Configuration for nvidia nim text model. |
-| `OBS_ENABLE_PROMETHEUS` | `false` | Enable or disable obs prometheus. |
-| `OBS_ENABLE_RESOURCE_METRICS` | `true` | Enable or disable obs resource metrics. |
-| `OBS_PARALLEL_STARTUP` | `false` | Configuration for obs parallel startup. |
 | `OLLAMA_BASE_URL` | `http://localhost:11434` | URL for ollama base. |
 | `OLLAMA_HOST` | `—` | Configuration for ollama host. |
 | `OLLAMA_MODEL` | `llama3` | Configuration for ollama model. |
@@ -270,11 +262,6 @@
 | `REMINDERS_MAX_PER_USER` | `—` | Configuration for reminders max per user. |
 | `REPLY_TRIGGERS` | `dm,mention,reply,bot_threads,owner,command_prefix` | Configuration for reply triggers. |
 | `REQUIRE_MENTION_IN_GUILDS` | `—` | Configuration for require mention in guilds. |
-| `RESOURCE_CHECK_INTERVAL` | `DEFAULT_RESOURCE_CHECK_INTERVAL` | Configuration for resource check interval. |
-| `RESOURCE_CPU_CRITICAL_PERCENT` | `DEFAULT_CPU_CRITICAL_PERCENT` | Configuration for resource cpu critical percent. |
-| `RESOURCE_CPU_WARNING_PERCENT` | `DEFAULT_CPU_WARNING_PERCENT` | Configuration for resource cpu warning percent. |
-| `RESOURCE_RSS_CRITICAL_MB` | `DEFAULT_RSS_CRITICAL_MB` | Configuration for resource rss critical mb. |
-| `RESOURCE_RSS_WARNING_MB` | `DEFAULT_RSS_WARNING_MB` | Configuration for resource rss warning mb. |
 | `RSS_FEEDS_ENABLED` | `—` | Enable or disable rss feeds. |
 | `RSS_FEEDS_FILE` | `—` | Configuration for rss feeds file. |
 | `RSS_MAX_POSTS_PER_POLL` | `—` | Configuration for rss max posts per poll. |
@@ -327,7 +314,6 @@
 | `STT_ACTIVE_PROVIDERS` | `local_whisper` | Comma-separated list of active providers. Currently supported: local_whisper |
 | `STT_CACHE_DIR` | `stt/cache` | Directory for stt cache. |
 | `STT_CACHE_TTL` | `600` | Configuration for stt cache ttl. |
-| `STT_CACHE_TTL_S` | `604800` | Configuration for stt cache ttl s. |
 | `STT_CLIP_LONG_MEDIA` | `true` | Configuration for stt clip long media. |
 | `STT_COMPUTE_TYPE` | `int8` | Configuration for stt compute type. |
 | `STT_CONFIDENCE_MIN` | `0.0` | Acceptance threshold for providers that emit confidence (0.0-1.0) |
@@ -366,7 +352,7 @@
 | `TEXT_FALLBACK_MAX_ATTEMPTS` | `—` | Configuration for text fallback max attempts. |
 | `TEXT_FALLBACK_MODELS` | `deepseek/deepseek-r1-0528:free,z-ai/glm-4.5-air:free,nvidia|nvidia/nemotron-3-ultra-550b-a55b,nvidia|nvidia/nemotron-3.5-lightning-30b-a3b` | The tool loop also falls back to the first two non-OpenRouter entries here. |
 | `TEXT_FALLBACK_TIMEOUTS` | `20.0,25.0,30.0` | TEXT MODEL TIMEOUTS (seconds for each model above) |
-| `TEXT_FINAL_MAX_CHARS` | `—` | Configuration for text final max chars. |
+| `TEXT_FINAL_MAX_CHARS` | `0` | Longest reply, in characters. 0 = no limit: a long answer goes out as several messages. |
 | `TEXT_MODEL` | `—` | Configuration for text model. |
 | `TEXT_PER_ITEM_BUDGET` | `—` | Configuration for text per item budget. |
 | `TEXT_PROMPT_PATH` | `—` | Path to text prompt. |
@@ -384,7 +370,6 @@
 | `TOP_P` | `—` | Configuration for top p. |
 | `TRANSFORMERS_CACHE` | `—` | Configuration for transformers cache. |
 | `TTS_BACKEND` | `pocket` | Configuration for tts backend. |
-| `TTS_ENABLED` | `false` | Enable or disable tts. |
 | `TTS_ENGINE` | `pocket` | pocket | stub |
 | `TTS_GLOBAL_DEFAULT` | `false` | true = every reply is a voice message (users opt out with !tts off) |
 | `TTS_INCLUDE_TRANSCRIPT` | `true` | Configuration for tts include transcript. |
@@ -393,8 +378,6 @@
 | `TTS_TIMEOUT_S` | `—` | Timeout for tts in seconds. |
 | `TTS_TIMEOUT_WARM_S` | `—` | Timeout for tts warm in seconds. |
 | `TTS_VOICE` | `alba` | Configuration for tts voice. |
-| `TWEET_CACHE_TTL_S` | `86400` | Configuration for tweet cache ttl s. |
-| `TWEET_NEGATIVE_TTL_S` | `900` | Configuration for tweet negative ttl s. |
 | `TWITTER_UNROLL_ENABLED` | `true` | api.fxtwitter.com reply as the post, so it costs no extra request or API key. |
 | `TWITTER_UNROLL_MAX_CHARS` | `20000` | Configuration for twitter unroll max chars. |
 | `TWITTER_UNROLL_MAX_TWEETS` | `100` | Limits to avoid blowing prompt budget |
@@ -443,7 +426,6 @@
 | `VISION_EDIT_INTENT_KEYWORDS` | `—` | defaults (edit/remove/change/... plus "give him"/"make it"/... imperatives). |
 | `VISION_ENABLED` | `false` | Enable Vision generation features (text-to-image, image editing, video generation) |
 | `VISION_EPHEMERAL_RESPONSES` | `false` | Use ephemeral responses for slash commands (true/false) |
-| `VISION_FALBACK_TIMEOUTS` | `—` | Configuration for vision falback timeouts. |
 | `VISION_FALLBACK_MODELS` | `moonshotai/kimi-vl-a3b-thinking:free,nvidia|nvidia/nemotron-3.5-super-vl-120b-a12b,nvidia|nvidia/nemotron-3-nano-omni-30b-a3b-reasoning` | Configuration for vision fallback models. |
 | `VISION_FALLBACK_TIMEOUTS` | `12.0,15.0,18.0` | VISION MODEL TIMEOUTS (seconds for each model above) |
 | `VISION_FORCE_OPENROUTER_THRESHOLD` | `—` | Configuration for vision force openrouter threshold. |
@@ -468,7 +450,6 @@
 | `VISION_PROVIDER_RETRY_DELAY_MS` | `1000` | Base delay between retries in milliseconds |
 | `VISION_PROVIDER_TIMEOUT_MS` | `30000` | Provider API timeout in milliseconds |
 | `VISION_REPLY_IMAGE_FORCE_VL` | `—` | Configuration for vision reply image force vl. |
-| `VISION_REPLY_IMAGE_SILENT` | `—` | Configuration for vision reply image silent. |
 | `VISION_T2I_ENABLED` | `—` | Enable or disable vision t2i. |
 | `VISION_TRIGGER_DEBUG` | `0` | Configuration for vision trigger debug. |
 | `VL_CONCURRENCY_LIMIT` | `4` | Configuration for vl concurrency limit. |
@@ -480,9 +461,7 @@
 | `VL_NOTES_TIMEOUT_S` | `—` | Timeout for vl notes in seconds. |
 | `VL_PROMPT_FILE` | `—` | Configuration for vl prompt file. |
 | `VL_PROMPT_PATH` | `—` | Path to vl prompt. |
-| `VL_REPLY_MAX_CHARS` | `420` | Configuration for vl reply max chars. |
 | `VL_REQUEST_TIMEOUT` | `—` | Timeout for vl request in seconds. |
-| `VL_STRIP_REASONING` | `1` | Configuration for vl strip reasoning. |
 | `VOICE_ENABLE_NATIVE` | `true` | TTS replies as native Discord voice messages |
 | `VOICE_PUBLISHER_ATTACHMENTS_CREATE_TIMEOUT_S` | `—` | Timeout for voice publisher attachments create in seconds. |
 | `VOICE_PUBLISHER_MESSAGE_POST_TIMEOUT_S` | `—` | Timeout for voice publisher message post in seconds. |

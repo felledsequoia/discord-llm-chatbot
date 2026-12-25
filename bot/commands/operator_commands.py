@@ -9,7 +9,6 @@ from discord.ext import commands
 from bot.capability_card import build_help_embed
 from bot.maintenance.diagnostics import get_storage_status
 from bot.memory.service import get_memory_service
-from bot.metrics import get_degraded_reasons, is_degraded_mode
 from bot.server_features import FEATURE_DEFAULTS, feature_status_emoji, feature_status_label, get_server_feature_toggles, normalize_feature_name, set_server_feature_toggle
 from bot.stt import stt_manager
 from bot.utils.logging import get_logger
@@ -112,18 +111,15 @@ class OperatorCommands(commands.Cog):
         guild_id = getattr(ctx.guild, "id", None)
         toggles = get_server_feature_toggles(guild_id) if guild_id else dict(FEATURE_DEFAULTS)
         config = getattr(self.bot, "config", None) or {}
-        degraded = "; ".join(get_degraded_reasons()) or "yes" if is_degraded_mode() else ""
 
         embed = discord.Embed(
             title="🩺 Bot Status",
-            color=discord.Color.red() if degraded else discord.Color.green(),
+            color=discord.Color.green(),
             timestamp=discord.utils.utcnow(),
         )
         embed.add_field(name="Uptime", value=format_uptime(uptime_seconds()))
         embed.add_field(name="Text backend", value=f"{config.get('TEXT_BACKEND')} ({config.get('OPENAI_TEXT_MODEL')})")
         embed.add_field(name="RAM", value=f"{psutil.Process().memory_info().rss / 2**20:.0f} MB")
-        if degraded:
-            embed.add_field(name="Degraded", value=f"⚠️ {degraded}"[:1024], inline=False)
 
         def line(name: str, enabled: bool, detail: str) -> None:
             embed.add_field(name=name, value=f"{feature_status_emoji(enabled)} {feature_status_label(enabled)}; {detail}"[:1024], inline=False)

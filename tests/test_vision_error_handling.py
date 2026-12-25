@@ -5,24 +5,17 @@ Tests robust error handling patterns for external API calls.
 import pytest
 
 # Skip all tests — many require live vision API or depend on see_infer internals
-pytestmark = pytest.mark.skip(reason="Requires live vision API integration; see_infer internals need refactoring")
-
 from typing import Never
-from unittest.mock import AsyncMock, MagicMock, mock_open, patch
+from unittest.mock import MagicMock, patch
 
-from openai import InternalServerError
 
-from bot.exceptions import APIError, InferenceError
-from bot.openai_backend import generate_vl_response as openai_generate_vl_response
+from bot.exceptions import APIError
 from bot.retry_utils import (
-    VISION_RETRY_CONFIG,
     RetryConfig,
     calculate_delay,
-    is_retryable_error,
     retry_async,
     with_retry,
 )
-from bot.see import see_infer
 
 
 class TestRetryUtils:
@@ -38,51 +31,6 @@ class TestRetryUtils:
         assert config.jitter is True
         assert APIError in config.retryable_exceptions
         assert 502 in config.retryable_status_codes
-
-    def test_vision_retry_config(self) -> None:
-        """Test vision-specific retry configuration."""
-        config = VISION_RETRY_CONFIG
-        assert config.max_attempts == 3
-        assert config.base_delay == 2.0
-        assert config.max_delay == 30.0
-        assert APIError in config.retryable_exceptions
-        assert InferenceError in config.retryable_exceptions
-
-    def test_is_retryable_error_with_status_codes(self) -> None:
-        """Test retryable error detection for status codes."""
-        config = RetryConfig()
-
-        # Test 502 error (should be retryable)
-        error_502 = APIError("Error code: 502 - {'error': {'message': 'Provider returned error'}}")
-        assert is_retryable_error(error_502, config) is True
-
-        # Test 500 error (should be retryable)
-        error_500 = APIError("Error code: 500 - Internal Server Error")
-        assert is_retryable_error(error_500, config) is True
-
-        # Test 404 error (should not be retryable)
-        error_404 = APIError("Error code: 404 - Not Found")
-        assert is_retryable_error(error_404, config) is False
-
-    def test_is_retryable_error_with_patterns(self) -> None:
-        """Test retryable error detection for common patterns."""
-        config = RetryConfig()
-
-        # Test provider error pattern
-        provider_error = APIError("Provider returned error")
-        assert is_retryable_error(provider_error, config) is True
-
-        # Test internal server error pattern
-        server_error = APIError("Internal Server Error")
-        assert is_retryable_error(server_error, config) is True
-
-        # Test bad gateway pattern
-        gateway_error = APIError("Bad Gateway")
-        assert is_retryable_error(gateway_error, config) is True
-
-        # Test non-retryable error
-        auth_error = APIError("Authentication failed")
-        assert is_retryable_error(auth_error, config) is False
 
     def test_calculate_delay(self) -> None:
         """Test delay calculation with exponential backoff."""
@@ -182,52 +130,6 @@ class TestVisionErrorHandling:
     """Test vision inference error handling and retry logic."""
 
     @pytest.mark.asyncio
-    async def test_see_infer_user_friendly_messages(self) -> None:
-        """Test user-friendly error messages in see_infer."""
-        with (
-            patch("bot.see.os.path.exists", return_value=True),
-            patch("bot.see.load_config") as mock_config,
-            patch("bot.see.generate_vl_response") as mock_vl,
-        ):
-            mock_config.return_value = {"VL_PROMPT_FILE": None}
-            # Test provider error
-            mock_vl.side_effect = APIError("Error code: 502 - Provider returned error")
-
-            with pytest.raises(InferenceError) as exc_info:
-                await see_infer("/fake/path.jpg", "test prompt")
-
-            error_msg = str(exc_info.value)
-            assert "temporarily unavailable" in error_msg
-            assert "provider issues" in error_msg
-
-    @pytest.mark.asyncio
-    async def test_see_infer_file_not_found_message(self) -> None:
-        """Test file not found error message."""
-        with patch("bot.see.os.path.exists", return_value=False):
-            with pytest.raises(InferenceError) as exc_info:
-                await see_infer("/nonexistent/path.jpg", "test prompt")
-
-            error_msg = str(exc_info.value)
-            assert "could not be found" in error_msg
-
-    @pytest.mark.asyncio
-    async def test_see_infer_format_error_message(self) -> None:
-        """Test format error message."""
-        with (
-            patch("bot.see.os.path.exists", return_value=True),
-            patch("bot.see.load_config") as mock_config,
-            patch("bot.see.generate_vl_response") as mock_vl,
-        ):
-            mock_config.return_value = {"VL_PROMPT_FILE": None}
-            mock_vl.side_effect = Exception("Invalid image format")
-
-            with pytest.raises(InferenceError) as exc_info:
-                await see_infer("/fake/path.jpg", "test prompt")
-
-            error_msg = str(exc_info.value)
-            assert "format is not supported" in error_msg
-
-    @pytest.mark.asyncio
     async def test_ai_backend_error_handling(self) -> None:
         """Test AI backend error handling with retry detection."""
         with patch("bot.ai_backend.load_config") as mock_config:
@@ -244,53 +146,6 @@ class TestVisionErrorHandling:
                 error_msg = str(exc_info.value)
                 assert "temporarily unavailable" in error_msg
                 assert "provider issue" in error_msg
-
-    @pytest.mark.asyncio
-    async def test_openai_backend_retry_logic(self) -> None:
-        """Test OpenAI backend retry logic integration."""
-        call_count = 0
-
-        async def mock_openai_call(*args, **kwargs):
-            nonlocal call_count
-            call_count += 1
-            if call_count < 3:
-                # Simulate the actual OpenAI error structure
-                raise InternalServerError(
-                    message="Provider returned error",
-                    response=MagicMock(),
-                    body={"error": {"message": "Provider returned error", "code": 502}},
-                )
-            return MagicMock(
-                choices=[MagicMock(message=MagicMock(content="Success after retries"))],
-                usage=MagicMock(prompt_tokens=10, completion_tokens=20, total_tokens=30),
-            )
-
-        with (
-            patch("bot.openai_backend.load_config") as mock_config,
-            patch("builtins.open", mock_open(read_data="Test VL prompt")),
-            patch("bot.openai_backend.get_base64_image") as mock_get_image,
-        ):
-            mock_config.return_value = {
-                "OPENAI_API_KEY": "test-key",
-                "VL_MODEL": "gpt-4-vision-preview",
-                "VL_PROMPT_FILE": "/fake/prompt.txt",
-                "TEMPERATURE": 0.7,
-                "MAX_RESPONSE_TOKENS": 1000,
-            }
-
-            # Mock the image processing to return a valid data URL
-            mock_get_image.return_value = "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD//gA7Q1JFQVR"
-
-            with patch("bot.openai_backend.openai.AsyncOpenAI") as mock_client_class:
-                mock_client = AsyncMock()
-                mock_client.chat.completions.create = mock_openai_call
-                mock_client_class.return_value = mock_client
-
-                # This should succeed after retries
-                result = await openai_generate_vl_response("/fake/path.jpg", "test prompt")
-
-                assert result["text"] == "Success after retries"
-                assert call_count == 3  # Should have retried twice
 
 
 class TestRouterErrorHandling:

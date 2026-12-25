@@ -1,5 +1,5 @@
 """Verify the conversational image-edit route runs through the REAL vision
-orchestrator's safety filter + budget gates - same gates as /imgedit, no
+orchestrator's safety filter + budget gates - no
 bypass. [SFT][REH]
 """
 

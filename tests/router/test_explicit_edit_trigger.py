@@ -102,7 +102,7 @@ def _make_message(content, *, attachments=True, reference=None, mentions_bot=Tru
 async def test_explicit_edit_trigger_routes_to_edit_job(monkeypatch) -> None:
     """@Bot edit: <prompt> must fire the edit route even without a keyword match.
 
-    ``-steps 10`` is now a recognised /imgedit-parity flag (parse_edit_flags),
+    ``-steps 10`` is now a recognised flag (parse_edit_flags),
     so it's stripped out of the prompt and threaded through as a ParsedEditFlags
     instead of surviving as literal prompt text.
     """

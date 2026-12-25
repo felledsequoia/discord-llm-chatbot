@@ -19,6 +19,7 @@ from __future__ import annotations
 from typing import Any
 from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
+from bot.single_flight_cache import SingleFlightCache
 from bot.utils.logging import get_logger
 
 from ..types import ToolContext, ToolResult, ToolSpec
@@ -204,6 +205,16 @@ async def _run_vl(url: str, question: str) -> str:
     return cleaned
 
 
+_seen: SingleFlightCache | None = None
+
+
+def _descriptions(cfg: dict[str, Any]) -> SingleFlightCache:
+    global _seen
+    if _seen is None:
+        _seen = SingleFlightCache(ttl_s=float(cfg.get("VL_DESCRIPTION_TTL_S", 86400)))
+    return _seen
+
+
 async def _describe(url: str, question: str, cfg: dict[str, Any], identity: str | None = None) -> str | None:
     """Describe an image, reusing a cached description when possible. [PA][REH]
 
@@ -211,8 +222,7 @@ async def _describe(url: str, question: str, cfg: dict[str, Any], identity: str 
     attachment_id)`` from :func:`cache_identity`, which survives a host
     rotating the URL entirely. Falls back to the normalised URL when absent.
 
-    Returns None on any failure, and failures are never cached -- the compute
-    raises so get_or_compute stores nothing, with negative caching off.
+    Returns None on any failure, and failures are never cached.
     """
     from bot.url_safety import UrlSafetyError, validate_url_with_dns
 
@@ -226,31 +236,12 @@ async def _describe(url: str, question: str, cfg: dict[str, Any], identity: str 
         logger.debug("tool.view_image.validate_failed error=%s", exc)
         return None
 
-    try:
-        from bot.single_flight_cache import CacheFamily, get_cache
-
-        cache = get_cache(cfg)
-    except Exception as exc:  # [REH] cache must never be load-bearing  # noqa: BLE001
-        logger.debug("tool.view_image.cache_unavailable error=%s", exc)
-        try:
-            return await _run_vl(url, question)
-        except _VisionUnavailable:
-            return None
-
     # The question is part of the key: a cached "describe this" is the wrong
     # answer to "what colour is the car?". [CMV]
-    key_parts = [identity or f"u:{normalize_url(url)}", question.strip().lower()]
+    key = (identity or f"u:{normalize_url(url)}", question.strip().lower())
     try:
-        description, was_hit = await cache.get_or_compute(
-            CacheFamily.VL_DESCRIPTION,
-            key_parts,
-            lambda: _run_vl(url, question),
-            negative_on_exception=False,
-        )
+        description, was_hit = await _descriptions(cfg).get_or_compute(key, lambda: _run_vl(url, question))
     except _VisionUnavailable:
-        return None
-    except Exception as exc:  # [REH]  # noqa: BLE001
-        logger.warning("tool.view_image.cache_failed error=%s", exc)
         return None
 
     logger.info("tool.view_image.described cache_hit=%s", was_hit)

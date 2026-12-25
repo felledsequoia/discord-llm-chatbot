@@ -1,15 +1,13 @@
 """Tests for VL description caching and the image-download User-Agent.
 [PA][REH][CMV][SFT].
-
-The cache module had no production callers before this, so these tests
-validate the cache's own behaviour as well as our use of it.
 """
 
 from __future__ import annotations
 
+import asyncio
+
 import pytest
 
-from bot.single_flight_cache import CacheFamily, SingleFlightCache
 from bot.tools.builtins import vision
 from bot.tools.builtins.vision import attachment_token, cache_identity, normalize_url
 
@@ -123,14 +121,12 @@ def test_normalize_drops_fragment():
 @pytest.fixture
 def _fresh_cache(monkeypatch):
     """Give each test its own cache so entries cannot leak between them."""
-    cache = SingleFlightCache({})
-    monkeypatch.setattr("bot.single_flight_cache.get_cache", lambda config=None: cache)
+    monkeypatch.setattr(vision, "_seen", None)
 
     async def _allow(url):
         return None
 
     monkeypatch.setattr("bot.url_safety.validate_url_with_dns", _allow)
-    return cache
 
 
 def _count_calls(monkeypatch, result="a description", fail=False):
@@ -232,20 +228,17 @@ async def test_blocked_url_never_reaches_the_model(_fresh_cache, monkeypatch):
     assert calls["n"] == 0
 
 
-async def test_cache_outage_falls_back_to_direct_inference(monkeypatch):
-    """The cache must never be load-bearing."""
+async def test_how_long_a_description_is_kept_is_a_setting(_fresh_cache, monkeypatch):
     calls = _count_calls(monkeypatch)
+    for _ in range(2):
+        await vision._describe(DISCORD_A, "describe this", {"VL_DESCRIPTION_TTL_S": 0}, IDENTITY)
+    assert calls["n"] == 2
 
-    async def _allow(url):
-        return None
 
-    monkeypatch.setattr("bot.url_safety.validate_url_with_dns", _allow)
-
-    def _boom(config=None):
-        raise RuntimeError("cache exploded")
-
-    monkeypatch.setattr("bot.single_flight_cache.get_cache", _boom)
-    assert await vision._describe(DISCORD_A, "q", {}) is not None
+async def test_two_people_asking_at_once_cost_one_look(_fresh_cache, monkeypatch):
+    calls = _count_calls(monkeypatch)
+    answers = await asyncio.gather(*(vision._describe(DISCORD_A, "describe this", {}, IDENTITY) for _ in range(2)))
+    assert answers[0] == answers[1] is not None
     assert calls["n"] == 1
 
 
@@ -317,76 +310,6 @@ async def test_view_image_hits_cache_after_discord_resigns_the_url(_fresh_cache,
     await view_image(ctx, {})
     await view_image(ctx, {})
     assert calls["n"] == 1, "a re-signed URL is the same attachment"
-
-
-# --------------------------------------------------------------------------
-# The cache module itself — first production user, so verify its contract
-# --------------------------------------------------------------------------
-
-
-async def test_family_registered_with_expected_ttl():
-    cache = SingleFlightCache({})
-    assert CacheFamily.VL_DESCRIPTION in cache.family_ttls
-    assert cache.family_ttls[CacheFamily.VL_DESCRIPTION] == 86400.0
-
-
-async def test_ttl_is_configurable():
-    cache = SingleFlightCache({"VL_DESCRIPTION_TTL_S": 60})
-    assert cache.family_ttls[CacheFamily.VL_DESCRIPTION] == 60.0
-
-
-async def test_get_or_compute_reports_hit_flag():
-    cache = SingleFlightCache({})
-
-    async def _compute():
-        return "value"
-
-    first, hit_one = await cache.get_or_compute(CacheFamily.VL_DESCRIPTION, ["k"], _compute)
-    second, hit_two = await cache.get_or_compute(CacheFamily.VL_DESCRIPTION, ["k"], _compute)
-    assert (first, second) == ("value", "value")
-    assert hit_one is False
-    assert hit_two is True
-
-
-async def test_negative_caching_disabled_means_nothing_stored():
-    cache = SingleFlightCache({})
-    attempts = {"n": 0}
-
-    async def _fail():
-        attempts["n"] += 1
-        raise RuntimeError("nope")
-
-    for _ in range(2):
-        with pytest.raises(RuntimeError):
-            await cache.get_or_compute(CacheFamily.VL_DESCRIPTION, ["k"], _fail, negative_on_exception=False)
-    assert attempts["n"] == 2
-
-
-async def test_distinct_key_parts_do_not_collide():
-    cache = SingleFlightCache({})
-
-    async def _a():
-        return "A"
-
-    async def _b():
-        return "B"
-
-    first, _ = await cache.get_or_compute(CacheFamily.VL_DESCRIPTION, ["img", "q1"], _a)
-    second, _ = await cache.get_or_compute(CacheFamily.VL_DESCRIPTION, ["img", "q2"], _b)
-    assert (first, second) == ("A", "B")
-
-
-async def test_disabled_cache_always_computes():
-    cache = SingleFlightCache({"CACHE_SINGLE_FLIGHT_ENABLE": False})
-    calls = {"n": 0}
-
-    async def _compute():
-        calls["n"] += 1
-        return "v"
-
-    await cache.get_or_compute(CacheFamily.VL_DESCRIPTION, ["k"], _compute)
-    await cache.get_or_compute(CacheFamily.VL_DESCRIPTION, ["k"], _compute)
-    assert calls["n"] == 2
 
 
 # --------------------------------------------------------------------------

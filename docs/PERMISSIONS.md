@@ -13,9 +13,6 @@ The bot requires a set of gateway permissions to operate. Use the [Discord Permi
 ## Per-command Requirements
 | Command | Required Permissions |
 | ------- | ------------------- |
-| `/image` | Send Messages, Attach Files |
-| `/imgedit` | Send Messages, Attach Files |
-| `/video` | Send Messages, Attach Files |
 | `!search` | Send Messages |
 | `!rag` | Send Messages |
 | `!tts` | Send Messages, Attach Files |

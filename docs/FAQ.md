@@ -3,9 +3,6 @@
 > **Fill me in**
 > - [ ] Collect common user questions from issues.
 
-### Why don't slash commands show up?
-Discord can take up to an hour to propagate global commands. Verify the bot has `applications.commands` scope and correct intents.
-
 ### What permissions does the bot need?
 At minimum: Send Messages, Attach Files, Embed Links, Read Message History.
 

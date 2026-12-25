@@ -1,8 +1,7 @@
 """Provider interface for licensed news sources.
 [CA][CMV].
 
-Mirrors the ``bot.search.base`` provider shape so both abstractions read the
-same way. A provider is responsible for one publisher-sanctioned channel
+A provider is responsible for one publisher-sanctioned channel
 (an official content API, a syndication feed) and must never attempt to
 defeat an access control.
 """

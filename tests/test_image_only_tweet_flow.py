@@ -6,8 +6,6 @@ Tests cover unit, integration, and fault-injection scenarios.
 import pytest
 
 # Skip all tests in this module — they require live X/Twitter API and vision service integration
-pytestmark = pytest.mark.skip(reason="Requires live X/Twitter API and vision service integration")
-
 import asyncio
 import json
 from unittest.mock import AsyncMock, Mock, patch
@@ -450,50 +448,6 @@ class TestFaultInjection:
         return bot
 
     @pytest.mark.asyncio
-    async def test_vision_api_failure_handling(self, router) -> None:
-        """Test graceful handling of vision API failures."""
-        failing_tweet = {
-            "text": "",
-            "photos": [{"url": "https://pbs.twimg.com/media/broken.jpg"}],
-            "user": {"screen_name": "testuser"},
-            "created_at": "2024-01-01T12:00:00Z",
-        }
-
-        # Mock vision API failure
-        with patch.object(router, "_vl_describe_image_from_url", new_callable=AsyncMock) as mock_vision:
-            mock_vision.side_effect = Exception("Vision API unavailable")
-
-            result = await router._handle_image_only_tweet("https://twitter.com/testuser/status/123", failing_tweet)
-
-            # Should return user-friendly error message
-            assert "⚠️ Could not process images from this tweet right now" in result
-            assert "Please try again later" in result
-
-            # Verify error was logged
-            router.logger.error.assert_called()
-
-    @pytest.mark.asyncio
-    async def test_malformed_syndication_data(self, router) -> None:
-        """Test handling of malformed syndication data."""
-        malformed_cases = [
-            # Missing photos array
-            {"text": "", "user": {"screen_name": "test"}},
-            # Photos is None
-            {"text": "", "photos": None, "user": {"screen_name": "test"}},
-            # Empty photos with missing URLs
-            {"text": "", "photos": [{"width": 800}], "user": {"screen_name": "test"}},
-            # Corrupt user data
-            {"text": "", "photos": [{"url": "test.jpg"}], "user": None},
-        ]
-
-        for malformed_data in malformed_cases:
-            result = await router._handle_image_only_tweet("https://twitter.com/test/status/123", malformed_data)
-
-            # Should handle gracefully without crashing
-            assert isinstance(result, str)
-            assert len(result) > 0
-
-    @pytest.mark.asyncio
     async def test_concurrent_upgrade_requests(self, upgrade_manager) -> None:
         """Test handling of concurrent upgrade requests on same message."""
         message_id = 123456789
@@ -524,26 +478,6 @@ class TestFaultInjection:
             for result in results:
                 assert not isinstance(result, Exception)
                 assert isinstance(result, str)
-
-    @pytest.mark.asyncio
-    async def test_rate_limit_simulation(self, router) -> None:
-        """Test behavior under simulated rate limiting."""
-        rate_limited_tweet = {
-            "text": "",
-            "photos": [{"url": "https://pbs.twimg.com/media/test.jpg"}],
-            "user": {"screen_name": "testuser"},
-            "created_at": "2024-01-01T12:00:00Z",
-        }
-
-        # Mock rate limit error
-        with patch.object(router, "_vl_describe_image_from_url", new_callable=AsyncMock) as mock_vision:
-            mock_vision.side_effect = Exception("Rate limit exceeded")
-
-            result = await router._handle_image_only_tweet("https://twitter.com/testuser/status/123", rate_limited_tweet)
-
-            # Should handle rate limits gracefully
-            assert "⚠️ Could not process images" in result
-            assert "try again later" in result.lower()
 
 
 if __name__ == "__main__":

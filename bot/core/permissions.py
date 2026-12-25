@@ -1,41 +1,12 @@
-"""Centralized admin permission checks for the Discord bot.
-
-Provides a single source of truth for admin/gating logic that supports:
-- Prefix commands (ctx.author) with normal reply/DM for denials
-- Slash commands (interaction.user) with ephemeral=True for denials
-- Bot owner checks
-- Configured guild admin role checks
-- Configured admin user ID lists
-
-Usage:
-    # Prefix command decorator (replies normally on denial):
-    from bot.core.permissions import admin_only_prefix
-    @commands.command()
-    @admin_only_prefix()
-    async def my_admin_cmd(ctx): ...
-
-    # Slash command decorator (ephemeral denial):
-    from bot.core.permissions import admin_only_slash
-    @bot.tree.command(...)
-    @admin_only_slash()
-    async def my_admin_slash(interaction): ...
-
-    # Programmatic check (for message-based flows):
-    from bot.core.permissions import check_admin_async
-    if not await check_admin_async(message.author, bot):
-        return False
-"""
+"""Who is an admin: the one answer for every command. [SFT]"""
 
 from __future__ import annotations
 
 import contextlib
-import functools
 
 import discord
-from discord.ext import commands
 
 from bot.config import load_config
-from bot.exceptions import PermissionDeniedError
 from bot.utils.logging import get_logger
 
 logger = get_logger(__name__)
@@ -143,93 +114,5 @@ async def is_admin_user(
     if require_guild:
         # User passed owner/config check but not guild admin
         return False
-
-    return False
-
-
-# ------------------------------------------------------------------ #
-#  Prefix-command decorator (normal reply on denial)                    #
-# ------------------------------------------------------------------ #
-
-
-def admin_only_prefix(
-    *,
-    message: str = "You do not have permission to use this command.",
-) -> callable:
-    """Decorator for prefix commands.
-
-    Denial is sent as a normal channel reply (no ephemeral).
-    """
-
-    def decorator(fn):
-        @commands.check
-        @functools.wraps(fn)
-        async def wrapper(ctx: commands.Context, *args, **kwargs):
-            if not await is_admin_user(ctx.author, ctx.bot):
-                await ctx.send(message)
-                raise commands.CheckFailure(message)
-            return await fn(ctx, *args, **kwargs)
-
-        return wrapper
-
-    return decorator
-
-
-# ------------------------------------------------------------------ #
-#  Slash-command decorator (ephemeral denial)                            #
-# ------------------------------------------------------------------ #
-
-
-def admin_only_slash(
-    *,
-    message: str = "You do not have permission to use this command.",
-) -> callable:
-    """Decorator for slash commands / interactions.
-
-    Denial is sent as an ephemeral reply.
-    """
-
-    def decorator(fn):
-        @functools.wraps(fn)
-        async def wrapper(interaction: discord.Interaction, *args, **kwargs):
-            if not await is_admin_user(interaction.user, interaction.client):
-                await interaction.response.send_message(message, ephemeral=True)
-                raise PermissionDeniedError(message)
-            return await fn(interaction, *args, **kwargs)
-
-        return wrapper
-
-    return decorator
-
-
-# ------------------------------------------------------------------ #
-#  Low-level helpers                                                    #
-# ------------------------------------------------------------------ #
-
-
-async def check_admin_async(
-    author: discord.abc.User | discord.Member,
-    bot,
-    *,
-    reply_channel=None,
-    ephemeral: bool = False,
-) -> bool:
-    """Inline admin check for use inside command bodies.
-
-    If *reply_channel* is given and the check fails, a denial message
-    is sent.  For :class:`discord.Interaction` use ephemeral=True.
-    For prefix :class:`commands.Context`, use ephemeral=False (default).
-
-    Returns True if authorized, False otherwise.
-    """
-    if await is_admin_user(author, bot):
-        return True
-
-    if reply_channel is not None:
-        if ephemeral and isinstance(reply_channel, discord.Interaction):
-            with contextlib.suppress(discord.InteractionResponded):
-                await reply_channel.response.send_message("Permission denied.", ephemeral=True)
-        else:
-            await reply_channel.send("Permission denied.")
 
     return False
