@@ -38,6 +38,8 @@ def test_bot(mock_config, mock_intents, monkeypatch):
     """Create a test bot instance with mocked dependencies."""
     # The real cogs are loaded; the RAG one would download its model in the background. [REH]
     monkeypatch.setattr("bot.commands.rag_commands.get_hybrid_search", AsyncMock())
+    # The reminders would wait for a login that never comes, and report that later, in the middle of another test.
+    monkeypatch.setattr("bot.reminders.scheduler.ReminderScheduler.start", MagicMock())
     with (
         patch("bot.core.bot.load_system_prompts", return_value={}),
         patch("bot.core.bot.EnhancedContextManager"),

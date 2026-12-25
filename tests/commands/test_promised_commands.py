@@ -24,7 +24,8 @@ PROMISES = ("bot/capability_card.py", "docs/COMMANDS.md", "README.md")
 async def _bot_with_every_cog() -> commands.Bot:
     bot = commands.Bot(command_prefix="!", intents=discord.Intents.none(), help_command=None)
     bot.config, bot.router, bot.tts_manager = {}, MagicMock(), MagicMock()
-    with patch("bot.commands.rag_commands.get_hybrid_search", AsyncMock()):
+    # Without a login the reminders fail at once, which is only reported later, in the middle of another test.
+    with patch("bot.commands.rag_commands.get_hybrid_search", AsyncMock()), patch("bot.reminders.scheduler.ReminderScheduler.start"):
         for module, _cog in COMMAND_COGS:
             await importlib.import_module(f"bot.commands.{module}").setup(bot)
     return bot
