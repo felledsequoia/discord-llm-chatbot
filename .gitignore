@@ -120,6 +120,8 @@ local_settings.py
 context.json
 enhanced_context.json
 enhanced_context.json.key
+# Left behind when a save is killed half-way (bot/atomic_json.py); holds user data
+.*.json.tmp*
 QWEN.md
 # Test/mock artifacts
 MagicMock/
