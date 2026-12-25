@@ -105,6 +105,7 @@ from .router_components import (
     existing_url_payloads,
     ParsedEditFlags,
     extract_fxtwitter_tweet_node,
+    fx_media,
     syndication_payload_from_fxtwitter,
     extract_oembed_payload_from_response,
     extract_primary_tweet_id,
@@ -660,9 +661,14 @@ class Router:
         return None
 
     async def _hear_x_video(self, url: str) -> dict[str, Any]:
-        """The transcript of a post's video. A silent one is an answer, not a failure. [REH]"""
+        """The transcript of a post's video. A silent one is an answer, not a failure. [REH]
+
+        The post gives the video's address, so yt-dlp need not look for it on the page.
+        Fetching took 3 to 34 s that way. [PA]
+        """
+        media = await self._x_media_from_post([url]) or {}
         try:
-            return await hear_infer_from_url(url)
+            return await hear_infer_from_url(media["url"] if media.get("kind") == "video" else url)
         except NoAudioStreamError:
             return {"transcription": "", "error": "no_audio"}
 
@@ -1180,19 +1186,15 @@ class Router:
             resp = await http_client.get(f"https://api.fxtwitter.com/status/{tweet_id}", config=cfg)
             if resp.status_code != 200:
                 return syn
-            tnode = self._extract_fxtwitter_tweet_node(resp.json())
-            media = (tnode or {}).get("media") or {}
-            photos = [{"url": p.get("url")} for p in (media.get("photos") or []) if p.get("url")]
-            videos = [v for v in (media.get("videos") or []) if v.get("url")]
-            if not (photos or videos):
+            tnode = self._extract_fxtwitter_tweet_node(resp.json()) or {}
+            media = fx_media(tnode)
+            if not media:
                 return syn
-            out = dict(syn) if isinstance(syn, dict) else {}
-            if photos and not out.get("photos"):
-                out["photos"] = photos
-            if videos and not out.get("video"):
-                out["video"] = {"variants": [{"src": v["url"], "type": v.get("format") or "video/mp4"} for v in videos]}
+            photos = media.get("photos") or []
+            videos = (media.get("video") or {}).get("variants") or []
+            out = {**media, **{k: v for k, v in (syn if isinstance(syn, dict) else {}).items() if v or k not in media}}
             if not out.get("text"):
-                out["text"] = str((tnode or {}).get("text") or "")
+                out["text"] = str(tnode.get("text") or "")
             self.logger.info(
                 "x.syndication.fx_media_hydrated | photos=%d videos=%d tweet_id=%s",
                 len(photos),
@@ -7305,7 +7307,7 @@ class Router:
                         if {"video", "animated_gif"} & media_types:
                             try:
                                 stt_res, _ = await _bounded(
-                                    hear_infer_from_url(url),
+                                    self._hear_x_video(url),
                                     x_stt_probe_timeout,
                                     "x.api.stt",
                                     {"url": url},

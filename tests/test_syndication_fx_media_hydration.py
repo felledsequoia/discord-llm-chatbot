@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 
+import pytest
 
 from bot.router import Router
 from bot.router_components.x_routing import syndication_media_hint_keys
@@ -105,6 +106,20 @@ class TestFxMediaHydration:
         out = await Router._hydrate_media_from_fxtwitter(_StubRouter(), "9", {"text": "clip", "user": {}})
 
         assert syndication_has_video(out)
+
+    @pytest.mark.parametrize(
+        ("bitrates", "picked"),
+        [((256_000, 832_000, 2_176_000, 25_128_000), "2176000"), ((256_000, 832_000), "largest"), ((), "largest")],
+    )
+    async def test_the_smallest_file_with_full_sound_is_picked(self, monkeypatch, bitrates, picked) -> None:
+        """The largest file has the same sound, byte for byte, and took 5 times as long to fetch. [PA]"""
+        sizes = [{"url": "https://video.twimg.com/list.m3u8", "container": "m3u8"}, *({"url": f"https://video.twimg.com/{b}.mp4", "bitrate": b, "container": "mp4"} for b in bitrates)]
+        video = {"url": "https://video.twimg.com/largest.mp4", "format": "video/mp4", "formats": sizes}
+        _patch_client(monkeypatch, _FakeResp(200, {"code": 200, "tweet": {"text": "clip", "media": {"videos": [video]}}}))
+
+        out = await Router._hydrate_media_from_fxtwitter(_StubRouter(), "9", {"text": "clip", "user": {}})
+
+        assert out["video"] == {"variants": [{"src": f"https://video.twimg.com/{picked}.mp4", "type": "video/mp4"}]}
 
     async def test_fx_error_returns_original(self, monkeypatch) -> None:
         _patch_client(monkeypatch, _FakeResp(404, {}))

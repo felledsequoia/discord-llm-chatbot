@@ -752,7 +752,22 @@ def _fx_author(node: Any) -> dict[str, str]:
     return {k: str(author.get(k) or "") for k in ("name", "screen_name") if author.get(k)}
 
 
-def _fx_media(node: dict[str, Any]) -> dict[str, Any]:
+# X keeps every video in several sizes. From 1 Mb/s up they all carry the same 128 kb/s
+# sound, byte for byte in 11 live clips, so the smallest of those is enough to transcribe
+# and to take a still from. Fetching the 11 took 16 s instead of 90 s. The next size down
+# has half the sound, and word errors went from 22% to 26%. [PA]
+X_VIDEO_FULL_SOUND_BITRATE = 1_000_000
+
+
+def _fx_video_url(video: dict[str, Any]) -> str:
+    """The smallest file of a video that still has its full sound."""
+    sizes = [f for f in video.get("formats") or [] if isinstance(f, dict) and f.get("url") and f.get("container") == "mp4"]
+    full = [f for f in sizes if (f.get("bitrate") or 0) >= X_VIDEO_FULL_SOUND_BITRATE]
+    return min(full, key=lambda f: f["bitrate"])["url"] if full else video["url"]
+
+
+def fx_media(node: dict[str, Any]) -> dict[str, Any]:
+    """The photos and videos of an fxtwitter post, in the syndication shape."""
     media = node.get("media") if isinstance(node.get("media"), dict) else {}
     out: dict[str, Any] = {}
     photos = [{"url": p["url"]} for p in (media.get("photos") or []) if isinstance(p, dict) and p.get("url")]
@@ -760,7 +775,7 @@ def _fx_media(node: dict[str, Any]) -> dict[str, Any]:
     if photos:
         out["photos"] = photos
     if videos:
-        out["video"] = {"variants": [{"src": v["url"], "type": v.get("format") or "video/mp4"} for v in videos]}
+        out["video"] = {"variants": [{"src": _fx_video_url(v), "type": v.get("format") or "video/mp4"} for v in videos]}
     return out
 
 
@@ -800,7 +815,7 @@ def _fx_content(node: Any) -> dict[str, Any]:
     if not isinstance(node, dict):
         return {}
     text, article = str(node.get("text") or "").strip(), normalize_x_article(node.get("article"))
-    found = {**_fx_media(node), **({"article": article} if article else {})}
+    found = {**fx_media(node), **({"article": article} if article else {})}
     return {"text": text, **found} if text or found else {}
 
 

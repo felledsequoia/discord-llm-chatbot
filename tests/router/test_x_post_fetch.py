@@ -196,8 +196,7 @@ async def test_video_of_a_quoted_post_is_heard(share) -> None:
     got = await share({V2: _reply(_status(quote=_status("the quoted words", "2135074344657170002", media=VIDEO)))}, stt=stt)
     for part in ("spoken words", "the linked words", "the quoted words"):
         assert part in got.prompt
-    if not got.in_dm:
-        assert "video.twimg.com/v.mp4" in stt.await_args.args[0]
+    assert "video.twimg.com/v.mp4" in stt.await_args.args[0]
 
 
 async def test_shared_video_post_and_its_note_hold_the_thread(share) -> None:
