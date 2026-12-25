@@ -594,42 +594,23 @@ class TestIntegrationAndSoak:
         assert all(p.total_duration_ms is not None for p in pipelines)
 
     @pytest.mark.asyncio
-    async def test_fault_injection_resilience(self) -> None:
-        """Test system resilience under fault injection [REH]."""
+    async def test_a_phase_that_fails_is_timed_and_passed_on(self) -> None:
+        """The caller must see the error, and the next pipeline must still work. [REH]"""
         timing_manager = get_timing_manager()
+        broken = timing_manager.create_pipeline_tracker("fault", "user")
+        with pytest.raises(RuntimeError, match="out of memory"):
+            async with timing_manager.track_phase(broken, PC.PHASE_LLM_CALL):
+                msg = "out of memory"
+                raise RuntimeError(msg)
+        timing_manager.complete_tracker(broken)
+        phase = broken.phases[PC.PHASE_LLM_CALL]
+        assert (phase.success, phase.error) == (False, "out of memory")
+        assert phase.duration_ms is not None
+        assert "fault" not in timing_manager.active_trackers
 
-        # Simulate failures in different components
-        failure_scenarios = [
-            "template_cache_miss",
-            "circuit_breaker_open",
-            "rate_limit_hit",
-            "timeout_exceeded",
-            "memory_pressure",
-        ]
-
-        successful_completions = 0
-
-        for i, scenario in enumerate(failure_scenarios * 5):  # 25 total tests
-            tracker = timing_manager.create_pipeline_tracker(f"fault_{i}", f"user_{i}")
-
-            try:
-                # Simulate phase with potential failure
-                async with timing_manager.track_phase(tracker, PC.PHASE_LLM_CALL):
-                    if random.random() < 0.3:  # 30% failure rate
-                        msg = f"Simulated {scenario} failure"
-                        raise Exception(msg)
-                    await asyncio.sleep(0.05)  # 50ms work
-
-                timing_manager.complete_tracker(tracker)
-                successful_completions += 1
-
-            except Exception:  # noqa: BLE001
-                # Failure is expected, system should handle gracefully
-                timing_manager.complete_tracker(tracker)
-
-        # Should have some successful completions despite failures
-        success_rate = successful_completions / (len(failure_scenarios) * 5)
-        assert success_rate > 0.5  # At least 50% success rate under fault injection
+        async with timing_manager.track_phase(healthy := timing_manager.create_pipeline_tracker("next", "user"), PC.PHASE_LLM_CALL):
+            pass
+        assert healthy.phases[PC.PHASE_LLM_CALL].success
 
 
 class TestRegressionPrevention:
