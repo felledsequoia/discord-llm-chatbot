@@ -245,7 +245,7 @@ class ExtendedMemoryCommands(commands.Cog):
                 return
 
             if self._set_memory_enabled(str(ctx.author.id), enabled=False):
-                await ctx.send("✅ Memory is off for you: I won't learn or save anything new about you. `!memory-enable` turns it back on; `!memory-wipe` deletes what is already saved.")
+                await ctx.send("✅ Memory is off for you: I won't learn, save or use anything about you. `!memory-enable` turns it back on; `!memory-wipe` deletes what is already saved.")
             else:
                 await ctx.send("❌ Failed to save memory preference.")
 

@@ -3,15 +3,15 @@
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import logging
+import sys
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 from bot.config import load_config
 
-from .curator import CuratedMemoryCurator, MemoryCandidate
+from .curator import CuratedMemoryCurator, MemoryCandidate, is_public_safe
 from .ingestion_queue import CuratedMemoryIngestionQueue
 from .persistent_store import MemoryRecord, PersistentMemoryStore
 from .scoring import combined_score
@@ -29,10 +29,10 @@ INSTRUCTION_CONTEXT = "recurring_instruction"
 PROFILE_READ_LIMIT = 60
 
 
-def _memory_line(item: dict[str, Any]) -> str:
+def _memory_text(item: dict[str, Any]) -> str:
     record = item.get("record") or {}
     # Curated summary only, never the raw message text (no transcripts in prompts).
-    return f"- {str(record.get('summary') or item.get('document') or '').strip()}"
+    return str(record.get("summary") or item.get("document") or "").strip()
 
 
 def render_memory_block(items: list[dict[str, Any]], *, max_chars: int) -> str:
@@ -48,9 +48,9 @@ def render_memory_block(items: list[dict[str, Any]], *, max_chars: int) -> str:
     seen: set[str] = set()
     for section, group in ((sections[0], instructions), (sections[1], facts)):
         for item in group:
-            line = _memory_line(item)
+            line = f"- {_memory_text(item)}"
             key = line.casefold()
-            if not line[2:].strip() or key in seen:
+            if key == "- " or key in seen:
                 continue
             cost = len(line) + 1 + (len(section[0]) + 1 if len(section) == 1 else 0)
             if used + cost > max_chars:
@@ -398,7 +398,19 @@ class CuratedMemoryService:
             return ""
 
         requester = str(user_id)
-        results = await self.semantic_search(
+        limit = int(max_chars or self.max_prompt_chars)
+        # The user's whole profile, from every server: facts about a person
+        # rarely resemble the message they are sending right now.
+        profile = self._disclosable(await self._profile_items(requester), requester, allow_sensitive=allow_sensitive)
+        if profile and not self.user_allows_memory(requester):
+            return ""  # turned off means not used either, not only not saved [SFT]
+        block = render_memory_block(profile, max_chars=sys.maxsize)
+        if len(block) < limit:
+            # Everything fits, so there is nothing to rank: no embedding search. [PA]
+            # Without memories this is "", never a canned sentence: the model repeats prompt text.
+            return block
+
+        found = await self.semantic_search(
             query,
             user_id=requester,
             guild_id=guild_id,
@@ -406,73 +418,39 @@ class CuratedMemoryService:
             thread_id=thread_id,
             top_k=top_k,
         )
-        # Then the user's whole profile, from every server: facts about a person
-        # rarely resemble the message they are sending right now.
-        results += await self._profile_items(requester, {str(i.get("memory_id")) for i in results})
-        if not results:
-            return ""
+        found = self._disclosable(found, requester, allow_sensitive=allow_sensitive)
+        ranked = {str(item.get("memory_id")) for item in found}
+        return render_memory_block(found + [item for item in profile if item["memory_id"] not in ranked], max_chars=limit)
 
-        # --- hard owner-scope filter (Python-side post-filter) ---
-        candidates_before = len(results)
-        filtered: list[dict] = []
-        sensitive_count = 0
-        for item in results:
-            record = item.get("record") or {}
-            mem_user_id = str(record.get("user_id") or "")
-            # Drop records with missing user_id
-            if not mem_user_id:
-                continue
-            # Drop records not owned by the requester
-            if mem_user_id != requester:
-                continue
-            # Safe-disclosure filter
-            summary = str(record.get("summary") or item.get("document") or "")
-            if not allow_sensitive:
-                # Import here to avoid circular import in module init
-                from .curator import is_public_safe
+    @staticmethod
+    def _disclosable(items: list[dict[str, Any]], requester: str, *, allow_sensitive: bool) -> list[dict[str, Any]]:
+        """``requester``'s own memories (one without an owner is dropped), minus sensitive ones unless allowed. [SFT]"""
+        if not items:
+            return []
+        own = [item for item in items if str((item.get("record") or {}).get("user_id") or "") == requester]
+        safe = [item for item in own if allow_sensitive or is_public_safe(_memory_text(item))]
+        logger.info(
+            "memory.recall_scope user_id=%s candidates_before=%d candidates_after=%d",
+            requester,
+            len(items),
+            len(safe),
+            extra={
+                "subsys": "memory",
+                "event": "recall_scope",
+                "user_id": requester,
+                "detail": {"before": len(items), "after": len(safe), "sensitive_filtered": len(own) - len(safe)},
+            },
+        )
+        return safe
 
-                if not is_public_safe(summary):
-                    sensitive_count += 1
-                    continue
-            filtered.append(item)
-
-        candidates_after = len(filtered)
-
-        # Logging (no memory bodies)
-        with contextlib.suppress(Exception):
-            logger.info(
-                "memory.recall_scope user_id=%s candidates_before=%d candidates_after=%d",
-                requester,
-                candidates_before,
-                candidates_after,
-                extra={
-                    "subsys": "memory",
-                    "event": "recall_scope",
-                    "user_id": requester,
-                    "detail": {
-                        "before": candidates_before,
-                        "after": candidates_after,
-                        "sensitive_filtered": sensitive_count,
-                    },
-                },
-            )
-
-        if not filtered:
-            # Never inject a canned sentence here: the model repeats prompt
-            # text, so "I have some personal memories saved for you..." used
-            # to show up in replies that had nothing to do with memory.
-            return ""
-
-        return render_memory_block(filtered, max_chars=int(max_chars or self.max_prompt_chars))
-
-    async def _profile_items(self, user_id: str, exclude: set[str]) -> list[dict[str, Any]]:
+    async def _profile_items(self, user_id: str) -> list[dict[str, Any]]:
         """Active memories owned by user_id in any server, best first, as prompt items."""
         try:
             records = await self.store.list_memories(user_id=user_id, limit=PROFILE_READ_LIMIT)
         except (OSError, RuntimeError, ValueError) as exc:
             logger.debug("memory.profile_read_failed user_id=%s err=%s", user_id, exc)
             return []
-        records = [r for r in records if r.memory_id not in exclude and float(r.confidence) >= 0.45]
+        records = [r for r in records if float(r.confidence) >= 0.45]
         records.sort(key=lambda r: float(r.importance), reverse=True)  # stable: newest first within a tier
         return [{"memory_id": r.memory_id, "document": r.summary, "record": r.to_dict(), "scope": "profile"} for r in records]
 

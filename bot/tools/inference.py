@@ -322,11 +322,13 @@ FINAL_ANSWER_DIRECTIVE = (
 )
 
 
-def _build_messages(prompt: str, system_prompt: str | None, context: str | None, looked_up: str | None = None) -> list[dict[str, Any]]:
+def _build_messages(prompt: str, system_prompt: str | None, context: str | None, looked_up: str | None = None, memories: str | None = None) -> list[dict[str, Any]]:
     messages: list[dict[str, Any]] = []
     if system_prompt:
         messages.append({"role": "system", "content": render_prompt_vars(system_prompt)})
     messages.append({"role": "system", "content": _tool_directive(home_now(system_prompt))})
+    if memories:
+        messages.append({"role": "system", "content": memories})
     if context:
         messages.append({"role": "system", "content": f"PREVIOUS_CONVERSATION_HISTORY:\n{context}"})
     if looked_up:
@@ -646,6 +648,7 @@ async def run_tool_conversation(
     ctx: ToolContext,
     system_prompt: str | None = None,
     context: str | None = None,
+    memories: str | None = None,
     cfg: dict[str, Any] | None = None,
 ) -> str | None:
     """Run the model with tools available, resolving calls until it answers.
@@ -678,7 +681,7 @@ async def run_tool_conversation(
 
     persona = system_prompt or _default_system_prompt(config)
     clock = await asked_time(prompt, ctx)
-    messages = _build_messages(prompt, persona, context, clock)
+    messages = _build_messages(prompt, persona, context, clock, memories)
     base_size = _transcript_size(messages)
     max_tokens = config.get("MAX_RESPONSE_TOKENS", 1000)
     extra_body = _reasoning_extra_body(config)

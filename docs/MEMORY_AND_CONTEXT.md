@@ -30,7 +30,7 @@ This guide explains how the bot manages conversation context (ephemeral), user m
 
 - **Conversation Context (Ephemeral):**
   - The rolling window of most recent messages included when generating an AI response.
-  - Controlled by `MAX_CONTEXT_MESSAGES`.
+  - Controlled by `HISTORY_WINDOW` (turns); turns older than `MEM_MAX_AGE_MIN` (minutes) are left out.
   - Can be restricted to in-RAM only (no log files) with `IN_MEMORY_CONTEXT_ONLY`.
 
 - **User Memory (Persistent):**
@@ -149,7 +149,7 @@ MEMORY_SAVE_INTERVAL=30
 - Behavior: When users @mention the bot, the router builds a bounded context block before normal memory:
   - Inside a Thread/Forum post: recent thread messages (oldest→newest), includes the thread starter and the triggering message.
   - Reply in a regular channel: linear reply chain around the root (up/down via references), ending at the triggering message.
-  - Lone mention (no thread, no reply): unchanged.
+  - Lone mention (no thread, no reply): no block; the reply gets the rolling history instead.
 - Guardrails: other bots are excluded (except this bot), age/char/message caps enforced; timeouts fall back to current behavior.
 - Telemetry (JSONL):
   - `collect_ok` with `detail.case`, `detail.msgs`, `detail.chars`, `detail.ms`.
@@ -161,7 +161,7 @@ MEMORY_SAVE_INTERVAL=30
 
 - Mention inside a thread → context includes the thread’s recent messages in order (bounded by caps).
 - Reply-mention in a regular channel → context includes only the reply chain, not unrelated chatter.
-- Plain mention (no thread/reply) → unchanged behavior.
+- Plain mention (no thread/reply) → context is the rolling history of that channel.
 - Huge thread → verify truncation and clean answer.
 - Interleaved chat → only reply-chain messages are included.
 
@@ -204,6 +204,9 @@ not on long-term memory:
   notes by exact message ID) as history-suppressing, while RAG and
   curated-memory blocks ride along as `retrieved_context` and never suppress
   rolling history.
+- The tool loop, which answers nearly every plain text message, follows the
+  same rules through `bot/memory/reply_context.py`: the local block alone when
+  there is one, else the rolling history, plus the asker's saved memories.
 - Explicit replies resolve by exact Discord message ID: in-memory turn first,
   gateway fetch, then `ServerArchiveStore.get_message_by_id` (indexed PK
   lookup, never FTS). Provenance lands in `event=context_build`

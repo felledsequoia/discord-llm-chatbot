@@ -206,6 +206,29 @@ async def test_instructions_survive_a_tight_char_budget(svc):
     assert "- Wants short answers" in block and len(block) <= 200
 
 
+async def test_block_is_only_ranked_by_search_when_it_does_not_all_fit(svc, monkeypatch):
+    for text in ("i play chess", "i collect stamps", "i restore old radios"):
+        await svc.add_explicit_memory(user_id=USER, text=text, guild_id="A")
+    stamps = next(r for r in await svc.store.list_memories(user_id=USER, limit=10) if "stamps" in r.summary)
+    searches: list[str] = []
+
+    async def search(query, **kwargs):
+        searches.append(query)
+        return [{"memory_id": stamps.memory_id, "document": stamps.summary, "record": stamps.to_dict()}]
+
+    monkeypatch.setattr(svc, "semantic_search", search)
+    ask = {"user_id": USER, "guild_id": "A", "channel_id": "c", "thread_id": None, "query": "any hobbies"}
+    block = await svc.build_prompt_block(**ask)
+    assert all(word in block for word in ("chess", "stamps", "radios"))
+    assert searches == []  # loading the embedding model takes seconds and could not change this block
+
+    room_for_one = await svc.build_prompt_block(**ask, max_chars=len(MEMORY_BLOCK_HEADER) + len(stamps.summary) + 5)
+    assert searches == ["any hobbies"]
+    assert "stamps" in room_for_one and "chess" not in room_for_one  # best match first
+    everything = await svc.build_prompt_block(**ask, max_chars=len(block))  # one character short
+    assert len(everything) < len(block) and everything.count("stamps") == 1
+
+
 async def test_no_memory_expires_by_default(svc):
     rec = await svc.add_explicit_memory(user_id=USER, text="i support arsenal", guild_id="A")
     assert rec.expires_at is None

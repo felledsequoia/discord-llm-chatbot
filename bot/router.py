@@ -48,8 +48,8 @@ from .exceptions import APIError, DispatchEmptyError, NoAudioStreamError, Vision
 from .embed_fix.sites import is_embed_fix_post
 from .hear import hear_infer, hear_infer_from_url
 from .http_client import RequestConfig, get_http_client
-from .memory import build_memory_prompt_block
 from .memory.mention_context import maybe_build_mention_context
+from .memory.reply_context import chat_so_far, saved_memories
 from .memory.thread_tail import (
     _is_thread_channel,
     collect_implicit_anchor_context,
@@ -6437,10 +6437,18 @@ class Router:
         from bot.tools.inference import run_tool_conversation
 
         try:
+            ambient = message is not None and bool(self.get_dispatch_metadata(message.id).get("ambient"))
+            chat = chat_so_far(message, self.bot, context_str, ambient=ambient)
+            memories = await saved_memories(message, text, cfg)
+            self.logger.info(
+                f"tools.context chat={len(chat)} memories={len(memories)} local={bool(context_str)}",
+                extra={"subsys": "tools", "event": "tools.context", "msg_id": getattr(message, "id", None)},
+            )
             answer = await run_tool_conversation(
                 prompt=text,
                 ctx=ToolContext(message=message, bot=self.bot, config=cfg),
-                context=context_str,
+                context=chat,
+                memories=memories,
                 cfg=cfg,
             )
         except Exception as exc:  # noqa: BLE001 - tool sandbox; never swallows a turn [REH]
@@ -8755,22 +8763,10 @@ class Router:
             except Exception as e:
                 self.logger.exception(f"❌ RAG: Concurrent search failed: {e}")
 
-        if self.config.get("PERSISTENT_MEMORY_ENABLE", True):
-            try:
-                memory_block = await build_memory_prompt_block(
-                    user_id=str(message.author.id) if message else None,
-                    guild_id=str(message.guild.id) if getattr(message, "guild", None) else None,
-                    channel_id=str(message.channel.id) if getattr(message, "channel", None) else None,
-                    thread_id=str(message.channel.id) if isinstance(getattr(message, "channel", None), discord.Thread) else None,
-                    query=content_str or content,
-                    max_chars=int(self.config.get("PERSISTENT_MEMORY_MAX_PROMPT_CHARS", 1200)),
-                    top_k=int(self.config.get("PERSISTENT_MEMORY_TOP_K", 6)),
-                )
-                if memory_block:
-                    retrieved_parts.append(memory_block)
-                    enhanced_context = f"{enhanced_context}\n\n{memory_block}" if enhanced_context else memory_block
-            except Exception as e:  # noqa: BLE001
-                self.logger.debug(f"persistent memory retrieval skipped: {e}")
+        memory_block = await saved_memories(message, content_str, self.config)
+        if memory_block:
+            retrieved_parts.append(memory_block)
+            enhanced_context = f"{enhanced_context}\n\n{memory_block}" if enhanced_context else memory_block
 
         # 3. Use contextual brain inference if enhanced context manager is available and message is provided
         if message and hasattr(self.bot, "enhanced_context_manager") and self.bot.enhanced_context_manager and os.getenv("USE_ENHANCED_CONTEXT", "true").lower() == "true":

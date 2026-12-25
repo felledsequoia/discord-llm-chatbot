@@ -8,7 +8,8 @@ import json
 import os
 from collections import OrderedDict
 from dataclasses import asdict, dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
+from itertools import takewhile
 from pathlib import Path
 from typing import Any
 
@@ -131,6 +132,7 @@ class EnhancedContextManager:
         self.ignore_continuation_chunks = _load_bool_config("CONTEXT_IGNORE_BOT_CONTINUATION_CHUNKS", True)
         # Override message count cap with config if available
         self.max_messages = _load_int_config("CONTEXT_MAX_MESSAGES", self.history_window)
+        self.max_age = timedelta(minutes=_load_int_config("MEM_MAX_AGE_MIN", 240))
 
         # Initialize encryption
         if encryption_key:
@@ -176,18 +178,13 @@ class EnhancedContextManager:
     def _get_context_key(self, message: discord.Message) -> str:
         """Generate context key for message storage."""
         if isinstance(message.channel, discord.DMChannel):
-            return f"dm_{message.author.id}"
+            # By channel, not author: the bot's own replies belong to the same chat.
+            return f"dm_{message.channel.id}"
         if hasattr(message.channel, "parent") and message.channel.parent:
             # Thread in a channel
             return f"guild_{message.guild.id}_thread_{message.channel.id}"
         # Regular channel
         return f"guild_{message.guild.id}_channel_{message.channel.id}"
-
-    def _get_user_context_key(self, user_id: str, channel_id: str, guild_id: str | None = None) -> str:
-        """Generate user-specific context key."""
-        if guild_id:
-            return f"guild_{guild_id}_channel_{channel_id}_user_{user_id}"
-        return f"dm_{user_id}"
 
     def _encrypt_content(self, content: str) -> str:
         """Encrypt message content."""
@@ -560,6 +557,9 @@ class EnhancedContextManager:
     def get_context_for_user(self, message: discord.Message, include_cross_user: bool = True) -> list[MessageEntry]:
         """Get conversation context for a specific user, optionally including cross-user context.
 
+        Turns older than ``MEM_MAX_AGE_MIN`` are left out: a topic from days ago gets dragged
+        into a plain "what do you think", even when the model is told how old it is.
+
         Args:
             message: Discord message to get context for
             include_cross_user: Whether to include other users' messages in shared channels
@@ -573,8 +573,7 @@ class EnhancedContextManager:
         if context_key not in self.memory:
             return []
 
-        # Get all messages for this context
-        all_messages = self.memory[context_key]
+        all_messages = [entry for entry in self.memory[context_key] if self._is_recent(entry, message.created_at)]
 
         if not include_cross_user or isinstance(message.channel, discord.DMChannel):
             # DM or user requested no cross-user context
@@ -588,6 +587,32 @@ class EnhancedContextManager:
         relevant_messages = [entry for entry in all_messages if (entry.user_id in recent_participants or entry.role == "bot") and not self.is_privacy_opted_out(entry.user_id)]
 
         return relevant_messages[-self.history_window :]
+
+    def history_before(self, message: discord.Message) -> str:
+        """The stored chat leading up to ``message``, then who is asking now; "" when there is none.
+
+        ``message`` is stored before its reply is written, so reading stops there: what others
+        say meanwhile is not part of the question. Without the last line the model picks the
+        wrong person for "my" when several are talking.
+        """
+        earlier = takewhile(lambda entry: entry.message_id != str(message.id), self.get_context_for_user(message))
+        history = self.format_context_string(list(earlier))
+        return f"{history}\n(The message below is from {self._name_of(message.author.id)}.)" if history else ""
+
+    def _is_recent(self, entry: MessageEntry, now: datetime) -> bool:
+        """Whether a stored turn is young enough to belong to the running chat."""
+        try:
+            return now - datetime.fromisoformat(entry.timestamp) <= self.max_age
+        except (TypeError, ValueError):
+            return True  # unreadable time: keep it, as the other context collectors do
+
+    def _name_of(self, user_id: str | int) -> str:
+        """The name history lines use for a person."""
+        try:
+            user = self.bot.get_user(int(user_id))
+            return user.display_name if user else f"User({user_id})"
+        except (ValueError, AttributeError, TypeError):
+            return f"User({user_id})"
 
     def format_context_string(self, entries: list[MessageEntry], max_tokens: int | None = None) -> str:
         """Format context entries into a conversation string.
@@ -637,6 +662,8 @@ class EnhancedContextManager:
         # Filter continuation chunks
         filtered = []
         for idx, (entry, content) in enumerate(decrypted_entries):
+            if not content.strip() and idx not in derived_texts:
+                continue  # a picture or voice note without text: nothing to show
             if self.ignore_continuation_chunks:
                 stripped = content.strip()
                 if stripped in ("...", "…", "more", "**(continues)**", "(more)", "more..."):
@@ -652,14 +679,7 @@ class EnhancedContextManager:
                 if entry.role == "bot":
                     line = f"[bot]: {content}"
                 else:
-                    # Try to get username, fallback to user ID
-                    try:
-                        user = self.bot.get_user(int(entry.user_id))
-                        username = user.display_name if user else f"User({entry.user_id})"
-                    except (ValueError, AttributeError, TypeError):
-                        username = f"User({entry.user_id})"
-
-                    line = f"[{username}]: {content}"
+                    line = f"[{self._name_of(entry.user_id)}]: {content}"
 
                 # Append derived multimodal notes for this turn (transcripts,
                 # VL descriptions, extraction text) so later turns can refer

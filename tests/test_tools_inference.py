@@ -240,6 +240,15 @@ async def test_context_and_system_prompt_are_sent(monkeypatch):
     assert "do not think out loud" in system_text.lower()
 
 
+async def test_memories_are_kept_apart_from_the_chat(monkeypatch):
+    client = _install(monkeypatch, [_response(content="ok")])
+    await inference.run_tool_conversation(prompt="q", ctx=ToolContext(), context="earlier chat", memories="plays bass", cfg=CFG)
+    *_, memories, chat, question = client.chat.completions.calls[0]["messages"]
+    assert memories == {"role": "system", "content": "plays bass"}
+    assert "earlier chat" in chat["content"] and "plays bass" not in chat["content"]
+    assert question["role"] == "user"
+
+
 # --------------------------------------------------------------------------
 # Reasoning leakage
 #
