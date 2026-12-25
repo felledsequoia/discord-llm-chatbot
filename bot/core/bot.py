@@ -1166,17 +1166,7 @@ class LLMBot(commands.Bot):
                         gate_reason = self.router.pop_gate_denied_reason(message.id) if self.router else None
                         is_cmd = await self._message_is_command(message)
                         if gate_reason and not is_cmd:
-                            with suppress(Exception):
-                                self.logger.info(
-                                    f"gate.drop | reason={gate_reason} msg_id:{message.id}",
-                                    extra={
-                                        "event": "gate.drop",
-                                        "reason": gate_reason,
-                                        "msg_id": message.id,
-                                        "user_id": getattr(message.author, "id", None),
-                                    },
-                                )
-                            return
+                            return  # the router logged it as gate.block
                         if await self._message_is_command(message):
                             self.logger.info(f"Router returned no action for msg {message.id}; falling back to command processing.")
                             await self.process_commands(message)
@@ -2475,17 +2465,7 @@ class LLMBot(commands.Bot):
                     if gate_allowed:
                         self.router.record_gate_hint(message.id, True)
                     else:
-                        reason = self.router.pop_gate_denied_reason(message.id) or "blocked"
-                        with suppress(Exception):
-                            self.logger.info(
-                                f"gate.drop | reason={reason} msg_id:{message.id}",
-                                extra={
-                                    "event": "gate.drop",
-                                    "reason": reason,
-                                    "msg_id": message.id,
-                                    "user_id": getattr(message.author, "id", None),
-                                },
-                            )
+                        self.router.pop_gate_denied_reason(message.id)  # the router logged it as gate.block
                         return
         except (AttributeError, TypeError, ValueError, RuntimeError) as e:
             self.logger.warning(f"Gate check failed for msg_id:{message.id}: {e}")

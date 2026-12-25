@@ -22,13 +22,6 @@ LOG_ROTATION_BACKUPS = int(os.getenv("LOG_ROTATION_BACKUPS", "5"))
 _queue_listener: "logging.handlers.QueueListener | None" = None
 
 
-def _rich_tracebacks_supported() -> bool:
-    try:
-        return True
-    except Exception:  # noqa: BLE001
-        return False
-
-
 class LevelIconFilter(logging.Filter):
     """Adds a level icon to each record for console output."""
 
@@ -165,10 +158,9 @@ def init_logging() -> None:
         root.handlers.clear()
 
     # Pretty console sink
-    rich_tracebacks = _rich_tracebacks_supported()
+    # No Rich tracebacks: they can show local variables, and `config` holds every key. The queue
+    # below turns a traceback into plain text before it gets here anyway. [SFT]
     pretty = RichHandler(
-        rich_tracebacks=rich_tracebacks,
-        tracebacks_show_locals=rich_tracebacks,
         show_path=False,
         show_time=True,
         enable_link_path=False,

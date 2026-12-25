@@ -14,6 +14,7 @@ PIDFILE="bot.pid"
 LOGFILE="bot.log"
 START_WAIT_S=180   # uv run may sync/build the project before python starts
 STOP_WAIT_S=45     # graceful Discord/TTS/archive shutdown before SIGKILL
+LOG_MAX_BYTES=$((50 * 1024 * 1024))
 
 # PIDs of processes whose cwd is the repo and whose args match $1 (ERE).
 repo_pids() {
@@ -50,6 +51,11 @@ start() {
   if is_running; then
     echo "Already running: $(bot_all_pids | tr '\n' ' ')"
     return 0
+  fi
+
+  # logs/bot.jsonl rotates itself, this one only grew. One old copy is kept.
+  if [[ -f "$LOGFILE" ]] && (( $(stat -c %s "$LOGFILE") > LOG_MAX_BYTES )); then
+    mv -f "$LOGFILE" "$LOGFILE.1"
   fi
 
   # Login shell keeps the interactive PATH (uv, deno for yt-dlp, ffmpeg7).
