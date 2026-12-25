@@ -141,6 +141,7 @@ from .router_components import (
     is_twitter_url,
     load_router_runtime_compat,
     mentions_bot,
+    no_speech_note,
     fxtwitter_gone_reason,
     normalize_x_article,
     normalize_x_url,
@@ -6196,8 +6197,8 @@ class Router:
                     stt_res=result,
                 )
 
-            # Non-Twitter: keep existing concise output
-            return f"Could not transcribe audio from video: {url}"
+            # Nobody speaks in it, so the page's own words are the next best thing. [REH]
+            return await self._recover_video_url_as_article(url, reason="no_speech") or no_speech_note(url)
 
         except VideoIngestError as ve:
             error_str = str(ve).lower()
@@ -6324,7 +6325,7 @@ class Router:
         self.logger.info(f"🎵 Processing audio/video file: {attachment.filename}")
 
         try:
-            return await self._run_stt_job(hear_infer(attachment), message)
+            return await self._run_stt_job(hear_infer(attachment), message) or no_speech_note(attachment.filename)
         except VideoIngestError as ve:
             self.logger.exception(f"❌ Audio/video file ingestion failed: {ve}")
             return f"⚠️ {ve!s}"
@@ -7714,9 +7715,8 @@ class Router:
 
                 return f"[AUDIO TRANSCRIPT: {filename}]\n{transcription}"
 
-            # No transcription - fall through silently
-            self.logger.warning(f"audio.url.empty url={url[:80]}")
-            return ""
+            self.logger.info(f"audio.url.no_speech url={url[:80]}")
+            return no_speech_note(classified.filename or "this audio file")
 
         except Exception as e:
             self.logger.error(f"audio.url.exception url={url[:80]} error={e}", exc_info=True)
@@ -7769,9 +7769,10 @@ class Router:
 
                 return f"[VIDEO TRANSCRIPT: {filename}]\n{transcription}"
 
-            # No transcription - fall through silently
-            self.logger.warning(f"video.url.empty url={url[:80]}")
-            return ""
+            # Nobody speaks, so what it shows is all there is to go by. [REH]
+            self.logger.info(f"video.url.no_speech url={url[:80]}")
+            notes = await self._maybe_video_still_notes(result, message) if message is not None else None
+            return "\n".join(filter(None, (no_speech_note(classified.filename or "this video"), notes)))
 
         except NoAudioStreamError as e:
             # A silent video is an expected outcome, not a failure. Keep the
@@ -9594,12 +9595,16 @@ class Router:
                         evidence_parts.append(f"[TRANSCRIPT: {av_att.filename}]\n{transcript}")
                         self.logger.info(f"STT success: {av_att.filename} → {len(transcript)} chars")
                     else:
-                        self.logger.warning(f"STT returned empty transcript for {av_att.filename}")
+                        evidence_parts.append(no_speech_note(av_att.filename))
+                        self.logger.info(f"STT heard no speech in {av_att.filename}")
 
                 finally:
                     if tmp_path.exists():
                         tmp_path.unlink()
 
+            except NoAudioStreamError:
+                evidence_parts.append(f"[{av_att.filename} has no sound.]")
+                self.logger.info(f"STT found no sound in {av_att.filename}")
             except InferenceError as ie:
                 self.logger.warning(f"STT failed for {av_att.filename}: {ie}")
                 evidence_parts.append(f"[{av_att.filename}: Audio transcription is temporarily unavailable. Please try sending your message as text.]")

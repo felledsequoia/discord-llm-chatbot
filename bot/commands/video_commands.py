@@ -105,7 +105,7 @@ class VideoCommands(commands.Cog):
                 )
 
                 # Add transcription (truncated if too long)
-                transcription_preview = transcription
+                transcription_preview = transcription or "No speech was made out in this video."
                 if len(transcription) > 1000:
                     transcription_preview = transcription[:1000] + "..."
 

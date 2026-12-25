@@ -213,11 +213,12 @@ class MediaIngestionManager:
                 # Extract media with retry logic
                 success, result_data, error_msg = await self._extract_media_with_retry(url)
 
-                if not success:
+                # Nobody speaks in it: the page's own words are the next best thing. [REH]
+                if not success or not (result_data or {}).get("transcription"):
                     processing_time = (time.time() - start_time) * 1000
                     return MediaIngestionResult(
                         success=False,
-                        error_message=error_msg,
+                        error_message=error_msg or "No speech in this media",
                         source_type="media",
                         processing_time_ms=processing_time,
                     )

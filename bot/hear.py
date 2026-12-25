@@ -180,6 +180,9 @@ CHUNK_OVERLAP_S = 0.2
 MEMORY_THRESHOLD_BYTES = 64 * 1024 * 1024
 SLOW_DECODE_THRESHOLD_S = 8.0
 NO_SPEECH_PROB_THRESHOLD = 0.65
+LOOP_COMPRESSION_RATIO = 2.4  # Whisper's own limit: text that packs tighter repeats itself
+RUNNER_UP_LANGUAGE_MIN_PROB = 0.1
+MIN_NEW_AUDIO_S = 0.1  # a last window with less new sound holds no word, and cost 1.3 s live
 STREAM_FRAME_S = 0.25
 _JOB_SEMAPHORE = asyncio.Semaphore(1)
 # Long audio downgrades base -> tiny (stt_pipeline.spec_select); the model
@@ -1018,7 +1021,7 @@ def _reset_stream_from_cache(pre: PreprocessResult) -> None:
 
 # STT pipeline version - bump this when making breaking changes to STT processing
 # This ensures old cached transcripts are not reused after bug fixes
-STT_PIPELINE_VERSION = "stt-v2-lang-aware-stitch"
+STT_PIPELINE_VERSION = "stt-v3-seams-runner-up-language"
 
 
 def _transcript_cache_key(
@@ -1073,6 +1076,10 @@ def _load_transcript_cache(cache_key: str) -> TranscriptResult | None:
             model_spec=spec,
             cache_hit=True,
             first_chunk_runtime=float(data.get("first_chunk_runtime", 0.0)),
+            confidence=data.get("confidence"),
+            confidence_status=data.get("confidence_status") or "unknown",
+            language_detected=data.get("language"),
+            language_confidence=data.get("language_confidence"),
         )
     except (KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
         logger.warning("⚠️ Invalid transcript cache %s: %s", path, exc)
@@ -1087,6 +1094,10 @@ def _store_transcript_cache(cache_key: str, result: TranscriptResult) -> None:
         "chunks": result.chunks,
         "duration_out": result.duration_out,
         "first_chunk_runtime": result.first_chunk_runtime,
+        "confidence": result.confidence,
+        "confidence_status": result.confidence_status,
+        "language": result.language_detected,
+        "language_confidence": result.language_confidence,
         "model": {
             "size": result.model_spec.size,
             "compute_type": result.model_spec.compute_type,
@@ -2018,6 +2029,152 @@ def _should_retry_slow_decode(transcript: TranscriptResult) -> bool:
     return bool(transcript.aborted) and transcript.first_chunk_runtime > SLOW_DECODE_THRESHOLD_S
 
 
+def _is_looping(segments: list[Any]) -> bool:
+    """Whether Whisper got stuck and wrote one phrase over and over."""
+    return any((getattr(seg, "compression_ratio", None) or 0.0) > LOOP_COMPRESSION_RATIO for seg in segments)
+
+
+def _runner_up_language(info: Any) -> tuple[str, float] | None:
+    """The second most likely language, when Whisper gave it a real chance."""
+    for language, prob in getattr(info, "all_language_probs", None) or []:
+        if language != info.language:
+            return (language, prob) if prob >= RUNNER_UP_LANGUAGE_MIN_PROB else None
+    return None
+
+
+def _rss_mb(process: psutil.Process) -> float | None:
+    try:
+        return process.memory_info().rss / (1024 * 1024)
+    except (psutil.NoSuchProcess, psutil.AccessDenied, AttributeError, OSError):
+        return None
+
+
+class _WhisperRun:
+    """One model's run over the decoded sound, one window at a time."""
+
+    def __init__(self, *, model: WhisperModel, pre: PreprocessResult, ram_guard: STTRAMGuard, language: str | None) -> None:
+        self.segments: list[dict[str, Any]] = []
+        self.chunks: list[dict[str, Any]] = []
+        self.first_chunk_runtime = 0.0
+        self.language = language  # a hint, or None until a window with words settles it
+        self.language_prob: float | None = None
+        self.overlap = int(CHUNK_OVERLAP_S * pre.sample_rate)
+        self._model, self._pre, self._ram_guard = model, pre, ram_guard
+        self._start_sample = 0
+        self._max_chunks = _max_chunks_for(pre)
+        self._deadline = time.perf_counter() + min(180.0, max(20.0, pre.duration_in * 2.5 + 10.0))
+        self._process = psutil.Process()
+        # The guard counts only growth since the start, so other residents
+        # (models, caches) cannot end this job. [REH]
+        self._baseline_rss_mb = _rss_mb(self._process)
+
+    def refusal(self) -> str | None:
+        """Why the next window may not be decoded, if it may not."""
+        remaining_ms = int(max(0.0, self._deadline - time.perf_counter()) * 1000)
+        logger.info("stt.budget remaining_ms=%s next_chunk_idx=%s", remaining_ms, len(self.chunks))
+        if remaining_ms <= 0:
+            return "time_budget"
+        return "chunk_limit" if len(self.chunks) >= self._max_chunks else None
+
+    async def take(self, window: np.ndarray) -> None:
+        """Decode one window and keep its words."""
+        idx, rate = len(self.chunks), self._pre.sample_rate
+        began = time.perf_counter()
+        segments = await self._decode(window)
+        if idx == 0:
+            self.first_chunk_runtime = time.perf_counter() - began
+        start_s = self._start_sample / rate
+        end_s = start_s + window.shape[0] / rate
+        logger.info("whisper.chunk idx=%s len_s=%.2f", idx, end_s - start_s)
+        found = _segments_to_dict(segments, offset=start_s, chunk_idx=idx)
+        self.segments.extend(found)
+        self.chunks.append({"idx": idx, "start": start_s, "end": end_s, "segments": found})
+        self._start_sample += window.shape[0] - self.overlap
+        self._ram_guard.check("whisper-chunk")
+
+    async def overrun(self) -> str | None:
+        """Why the run has to stop with sound still waiting, if it has to."""
+        rss_mb = _rss_mb(self._process)
+        if rss_mb and await _resolve_memory_abort(rss_mb, confirm=self._pre.duration_in <= 90.0, process=self._process, baseline_rss_mb=self._baseline_rss_mb):
+            gc.collect()
+            return "memory_guard"
+        return "time_budget" if time.perf_counter() > self._deadline else None
+
+    async def _decode(self, window: np.ndarray) -> list[Any]:
+        if self.language:
+            return (await self._transcribe(window, self.language))[0]
+        segments, info = await self._transcribe(window, None)
+        language, prob = getattr(info, "language", None), getattr(info, "language_probability", None) or 0.0
+        logger.info("stt.language detected=%s prob=%.3f", language, prob)
+        # Whisper guesses from 30 s of sound, and a British speaker came out as one Welsh
+        # phrase over and over. The runner-up wins when it does not loop. [REH]
+        runner_up = _runner_up_language(info) if _is_looping(segments) else None
+        if runner_up:
+            again, _ = await self._transcribe(window, runner_up[0])
+            if again and not _is_looping(again):
+                segments, (language, prob) = again, runner_up
+        if segments and language:  # music and silence get a random language, so only words settle it
+            self.language, self.language_prob = language, float(prob)
+            logger.info("stt.language selected=%s source=%s prob=%.3f", language, "runner_up" if runner_up and language == runner_up[0] else "detect", prob)
+        return segments
+
+    async def _transcribe(self, window: np.ndarray, language: str | None) -> tuple[list[Any], Any]:
+        def _run() -> tuple[list[Any], Any]:
+            seg_iter, info = self._model.transcribe(
+                window,
+                beam_size=1,
+                best_of=1,
+                temperature=0.0,
+                vad_filter=True,
+                word_timestamps=False,
+                task="transcribe",  # Always transcribe, never translate
+                language=language,
+                compression_ratio_threshold=LOOP_COMPRESSION_RATIO,
+                log_prob_threshold=-1.0,
+                no_speech_threshold=NO_SPEECH_PROB_THRESHOLD,
+                condition_on_previous_text=False,
+                initial_prompt=None,
+            )
+            return list(seg_iter), info
+
+        return await asyncio.to_thread(_run)
+
+
+async def _run_over_stream(run: _WhisperRun, pre: PreprocessResult) -> str | None:
+    """Feed the decoded sound to the run. Returns why it stopped early, if it did."""
+    np_mod = _np()
+    window_samples = int(CHUNK_WINDOW_S * pre.sample_rate)
+    frames: deque[np.ndarray] = deque()
+    waiting = 0
+    async for frame_bytes in pre.stream.iter_frames():
+        frame = np_mod.frombuffer(frame_bytes, dtype="<i2").astype(np_mod.float32) / 32768.0
+        if frame.size == 0:
+            continue
+        frames.append(frame)
+        waiting += frame.shape[0]
+        while waiting >= window_samples:
+            if reason := run.refusal():
+                return reason
+            window = _pop_samples(frames, window_samples)
+            await run.take(window)
+            if reason := await run.overrun():
+                return reason
+            # The next window opens with the end of this one, ahead of what already
+            # waits. Behind it, every seam had up to 0.25 s of sound out of order. [REH]
+            frames.appendleft(window[window.shape[0] - run.overlap :].copy())
+            waiting += run.overlap - window.shape[0]
+            await asyncio.sleep(0)
+
+    rest = _drain_frames(frames)
+    unheard = rest.shape[0] - run.overlap if run.chunks else rest.shape[0]
+    if unheard <= 0 or (run.chunks and unheard < MIN_NEW_AUDIO_S * pre.sample_rate):
+        return None
+    if reason := run.refusal():
+        return reason
+    await run.take(rest)  # the last words are in, so a late finish is no reason to call it cut
+    return None
+
+
 async def _transcribe_with_model(
     model: WhisperModel,
     spec: ModelSpec,
@@ -2027,12 +2184,8 @@ async def _transcribe_with_model(
     job: STTJob | None = None,
     language: str | None = None,
 ) -> TranscriptResult:
-    # Detect language once for the whole job if not already set
-    stt_language: str | None = language  # Use hint if provided, else None (auto-detect)
-    stt_language_source: str = "hint" if language else "auto"  # "hint", "detect", "first_chunk"
-    stt_task: str = "transcribe"  # Only "transcribe" unless user explicitly requests translation
-
-    cache_key = _transcript_cache_key(pre.cache_key, spec, vad_enabled=True, task=stt_task, language=stt_language)
+    """The words in the decoded sound. No words is a result too: the text is empty then."""
+    cache_key = _transcript_cache_key(pre.cache_key, spec, vad_enabled=True, task="transcribe", language=language)
     cached = _load_transcript_cache(cache_key)
     if cached:
         spans.spans["whisper"] = 0
@@ -2041,269 +2194,9 @@ async def _transcribe_with_model(
         return cached
 
     spans.start("whisper")
-    chunk_records: list[dict[str, Any]] = []
-    segments_accum: list[dict[str, Any]] = []
-    first_chunk_runtime = 0.0
-    aborted_reason: str | None = None
-    sample_rate = pre.sample_rate
-    chunk_samples = int(CHUNK_WINDOW_S * sample_rate)
-    overlap_samples = int(CHUNK_OVERLAP_S * sample_rate)
-    frames: deque[np.ndarray] = deque()
-    tail: np.ndarray | None = None
-    samples_buffered = 0
-    chunk_idx = 0
-    start_sample = 0
-    whisper_budget = min(180.0, max(20.0, pre.duration_in * 2.5 + 10.0))
-    start_time = time.perf_counter()
-    max_chunks = _max_chunks_for(pre)
-    process = psutil.Process()
-    confirm_memory_abort = pre.duration_in <= 90.0
-    # Baseline process RSS at job start: the guard aborts only on
-    # job-attributable *growth* past the absolute threshold, so unrelated
-    # residents (other models, caches) can't spuriously kill the job. [REH]
+    run = _WhisperRun(model=model, pre=pre, ram_guard=ram_guard, language=language)
     try:
-        baseline_rss_mb = process.memory_info().rss / (1024 * 1024)
-    except (psutil.NoSuchProcess, psutil.AccessDenied, AttributeError, OSError):
-        baseline_rss_mb = None
-
-    async def _should_abort_for_memory(rss_mb: float) -> bool:
-        return await _resolve_memory_abort(
-            rss_mb,
-            confirm=confirm_memory_abort,
-            process=process,
-            baseline_rss_mb=baseline_rss_mb,
-        )
-
-    async def _decode_chunk(chunk_audio: np.ndarray, language: str | None = None) -> tuple[list[Any], Any, float]:
-        """Decode a single audio chunk with Whisper.
-
-        Args:
-            chunk_audio: Audio samples as numpy array (float32, normalized)
-            language: Language code to use (e.g., 'ar', 'en'). If None, auto-detect.
-
-        Returns:
-            Tuple of (segments, info, runtime)
-
-        """
-        chunk_begin = time.perf_counter()
-
-        def _run() -> tuple[list[Any], Any]:
-            seg_iter, info = model.transcribe(
-                chunk_audio,
-                beam_size=1,
-                best_of=1,
-                temperature=0.0,
-                vad_filter=True,
-                word_timestamps=False,
-                task="transcribe",  # Always transcribe, never translate
-                language=language,  # Use detected language if available, else auto-detect
-                compression_ratio_threshold=2.4,
-                log_prob_threshold=-1.0,
-                no_speech_threshold=NO_SPEECH_PROB_THRESHOLD,
-                condition_on_previous_text=False,
-                initial_prompt=None,
-            )
-            return list(seg_iter), info
-
-        segments, info = await asyncio.to_thread(_run)
-        runtime = time.perf_counter() - chunk_begin
-
-        # Log detected language from first chunk
-        if language is None and hasattr(info, "language"):
-            detected_lang = getattr(info, "language", None)
-            detected_prob = getattr(info, "language_probability", None)
-            if detected_lang:
-                logger.info(
-                    "stt.language detected=%s prob=%.3f",
-                    detected_lang,
-                    detected_prob or 0.0,
-                )
-
-        return segments, info, runtime
-
-    try:
-        async for frame_bytes in pre.stream.iter_frames():
-            if tail is not None:
-                if tail.size:
-                    frames.append(tail)
-                    samples_buffered += tail.shape[0]
-                tail = None
-
-            np_mod = _np()
-            frame = np_mod.frombuffer(frame_bytes, dtype="<i2").astype(np_mod.float32) / 32768.0
-            if frame.size == 0:
-                continue
-
-            frames.append(frame)
-            samples_buffered += frame.shape[0]
-
-            while samples_buffered >= chunk_samples:
-                remaining_ms = int(
-                    max(
-                        0.0,
-                        (whisper_budget - (time.perf_counter() - start_time)) * 1000,
-                    ),
-                )
-                with contextlib.suppress(Exception):
-                    logger.info(
-                        "stt.budget remaining_ms=%s next_chunk_idx=%s",
-                        remaining_ms,
-                        chunk_idx,
-                    )
-                if remaining_ms <= 0:
-                    aborted_reason = "time_budget"
-                    break
-                if chunk_idx >= max_chunks:
-                    aborted_reason = "chunk_limit"
-                    break
-                chunk_audio = _pop_samples(frames, chunk_samples)
-                if chunk_audio.size == 0:
-                    break
-                samples_buffered -= chunk_audio.shape[0]
-                chunk_start_s = start_sample / sample_rate
-                chunk_end_s = chunk_start_s + chunk_audio.shape[0] / sample_rate
-                segments, info, runtime = await _decode_chunk(chunk_audio, language=stt_language)
-                if chunk_idx == 0:
-                    first_chunk_runtime = runtime
-                    # Capture detected language from first chunk for subsequent chunks
-                    if stt_language is None and hasattr(info, "language"):
-                        detected = getattr(info, "language", None)
-                        if detected:
-                            stt_language = detected
-                            stt_language_source = "detect"
-                            logger.info(
-                                "stt.language selected=%s source=%s prob=%.3f",
-                                stt_language,
-                                stt_language_source,
-                                getattr(info, "language_probability", 0.0),
-                            )
-                    # faster-whisper exposes `no_speech_prob` per Segment, never on
-                    # TranscriptionInfo; and `no_speech_threshold` is already applied
-                    # inside the model (transcribe(no_speech_threshold=...)), so an
-                    # empty segment list already means "no speech detected". [REH]
-                    if not segments:
-                        spans.end("whisper", ok=False, reason="no_speech")
-                        logger.info("stt.no_speech_fast_exit")
-                        msg = "No speech detected"
-                        raise InferenceError(msg)
-
-                logger.info(
-                    "whisper.chunk idx=%s len_s=%.2f",
-                    chunk_idx,
-                    chunk_end_s - chunk_start_s,
-                )
-                seg_dicts = _segments_to_dict(segments, offset=chunk_start_s, chunk_idx=chunk_idx)
-                segments_accum.extend(seg_dicts)
-                chunk_records.append(
-                    {
-                        "idx": chunk_idx,
-                        "start": chunk_start_s,
-                        "end": chunk_end_s,
-                        "segments": seg_dicts,
-                    },
-                )
-                chunk_idx += 1
-                start_sample += chunk_audio.shape[0] - overlap_samples
-                tail = chunk_audio[-overlap_samples:].copy() if overlap_samples > 0 and chunk_audio.shape[0] > overlap_samples else None
-                ram_guard.check("whisper-chunk")
-                try:
-                    rss_mb = process.memory_info().rss / (1024 * 1024)
-                except (psutil.NoSuchProcess, psutil.AccessDenied, AttributeError, OSError):
-                    rss_mb = 0.0
-                if rss_mb > 0.0 and await _should_abort_for_memory(rss_mb):
-                    frames.clear()
-                    samples_buffered = 0
-                    tail = None
-                    aborted_reason = "memory_guard"
-                    if job:
-                        current_end = chunk_records[-1]["end"] if chunk_records else chunk_end_s
-                        job.enter_aborting("memory_guard", len(chunk_records), current_end)
-                    gc.collect()
-                    break
-                if (time.perf_counter() - start_time) > whisper_budget:
-                    aborted_reason = "time_budget"
-                    break
-                await asyncio.sleep(0)
-            if aborted_reason:
-                break
-
-        if not aborted_reason and (chunk_idx == 0 or frames):
-            remaining_ms = int(max(0.0, (whisper_budget - (time.perf_counter() - start_time)) * 1000))
-            with contextlib.suppress(Exception):
-                logger.info(
-                    "stt.budget remaining_ms=%s next_chunk_idx=%s",
-                    remaining_ms,
-                    chunk_idx,
-                )
-            if remaining_ms <= 0:
-                aborted_reason = "time_budget"
-            elif chunk_idx >= max_chunks:
-                aborted_reason = "chunk_limit"
-            else:
-                remainder = _drain_frames(frames)
-                if chunk_idx == 0 and tail is not None and remainder.size == 0:
-                    remainder = tail
-                    tail = None
-                if remainder.size > 0:
-                    chunk_start_s = start_sample / sample_rate
-                    chunk_end_s = chunk_start_s + remainder.shape[0] / sample_rate
-                    segments, info, runtime = await _decode_chunk(remainder, language=stt_language)
-                    if chunk_idx == 0:
-                        first_chunk_runtime = runtime
-                        # Capture detected language if not already set
-                        if stt_language is None and hasattr(info, "language"):
-                            detected = getattr(info, "language", None)
-                            if detected:
-                                stt_language = detected
-                                stt_language_source = "detect"
-                                logger.info(
-                                    "stt.language selected=%s source=%s prob=%.3f",
-                                    stt_language,
-                                    stt_language_source,
-                                    getattr(info, "language_probability", 0.0),
-                                )
-                    # faster-whisper exposes `no_speech_prob` per Segment, never on
-                    # TranscriptionInfo; and `no_speech_threshold` is already applied
-                    # inside the model (transcribe(no_speech_threshold=...)), so an
-                    # empty segment list already means "no speech detected". [REH]
-                    # A trailing scrap (overlap leftover) with no segments must not
-                    # discard speech already decoded from earlier chunks. [REH]
-                    if not segments and not segments_accum:
-                        spans.end("whisper", ok=False, reason="no_speech")
-                        logger.info("stt.no_speech_fast_exit")
-                        msg = "No speech detected"
-                        raise InferenceError(msg)
-                    logger.debug(
-                        "whisper.chunk idx=%s len_s=%.2f",
-                        chunk_idx,
-                        chunk_end_s - chunk_start_s,
-                    )
-                    seg_dicts = _segments_to_dict(segments, offset=chunk_start_s, chunk_idx=chunk_idx)
-                    segments_accum.extend(seg_dicts)
-                    chunk_records.append(
-                        {
-                            "idx": chunk_idx,
-                            "start": chunk_start_s,
-                            "end": chunk_end_s,
-                            "segments": seg_dicts,
-                        },
-                    )
-                    chunk_idx += 1
-                    ram_guard.check("whisper-chunk")
-                    try:
-                        rss_mb = process.memory_info().rss / (1024 * 1024)
-                    except (psutil.NoSuchProcess, psutil.AccessDenied, AttributeError, OSError):
-                        rss_mb = 0.0
-                    if rss_mb > 0.0 and await _should_abort_for_memory(rss_mb):
-                        frames.clear()
-                        tail = None
-                        aborted_reason = "memory_guard"
-                        if job:
-                            current_end = chunk_records[-1]["end"] if chunk_records else chunk_end_s
-                            job.enter_aborting("memory_guard", len(chunk_records), current_end)
-                        gc.collect()
-                    if aborted_reason is None and (time.perf_counter() - start_time) > whisper_budget:
-                        aborted_reason = "time_budget"
+        aborted_reason = await _run_over_stream(run, pre)
     except InferenceError:
         spans.end("whisper", ok=False, reason="error")
         raise
@@ -2329,41 +2222,38 @@ async def _transcribe_with_model(
             await pre.stream.abort()
         except (AttributeError, TypeError, RuntimeError, OSError):
             logger.debug("⚠️ Stream abort failed", exc_info=True)
-    if aborted_reason:
-        spans.end("whisper", ok=False, reason=aborted_reason)
-    else:
-        spans.end("whisper", ok=True, reason="ok")
+    spans.end("whisper", ok=not aborted_reason, reason=aborted_reason or "ok")
     ram_guard.check("whisper-complete")
-    text, _meta = _join_segments(segments_accum)
+    text, sureness = _join_segments(run.segments)
     if aborted_reason:
-        chunks_done = len(chunk_records)
-        dur_done_s = chunk_records[-1]["end"] if chunk_records else 0.0
+        chunks_done = len(run.chunks)
+        dur_done_s = run.chunks[-1]["end"] if run.chunks else 0.0
         if job:
             job.enter_aborting(aborted_reason, chunks_done, dur_done_s)
-        with contextlib.suppress(Exception):
-            logger.info(
-                "stt.abort reason=%s chunks_done=%s dur_done_s=%.2f",
-                aborted_reason,
-                chunks_done,
-                dur_done_s,
-            )
+        logger.info("stt.abort reason=%s chunks_done=%s dur_done_s=%.2f", aborted_reason, chunks_done, dur_done_s)
+    elif not text:
+        logger.info("stt.no_speech")
     result = TranscriptResult(
         text=text,
-        segments=segments_accum,
-        chunks=chunk_records,
+        segments=run.segments,
+        chunks=run.chunks,
         duration_out=pre.stream.duration_out,
         model_spec=spec,
         cache_hit=False,
-        first_chunk_runtime=first_chunk_runtime,
+        first_chunk_runtime=run.first_chunk_runtime,
         aborted=aborted_reason is not None,
         abort_reason=aborted_reason,
+        confidence=sureness["confidence"],
+        confidence_status=sureness["confidence_status"],
+        language_detected=run.language,
+        language_confidence=run.language_prob,
     )
     if not aborted_reason:
         _store_transcript_cache(cache_key, result)
         logger.info(
             "cache.store stage=transcript key=%s segments=%s",
             cache_key[:12],
-            len(segments_accum),
+            len(run.segments),
         )
     return result
 
@@ -2780,10 +2670,12 @@ async def _run_whisper_with_fallback(
     to multimodal models if the primary transcription fails with recoverable errors.
     """
     try:
-        # Try the primary faster-whisper transcription
-        return await _run_whisper(pre, spans, initial_spec, ram_guard, job=job, language=language)
-
-        # If successful, return the primary result
+        transcript = await _run_whisper(pre, spans, initial_spec, ram_guard, job=job, language=language)
+        if transcript.aborted and not transcript.text:
+            # Cut off before any words came up: nobody knows whether somebody speaks. [REH]
+            msg = f"Transcription stopped early ({transcript.abort_reason})"
+            raise InferenceError(msg)
+        return transcript
 
     except Exception as primary_error:
         # Classify the failure to determine if fallback should be attempted

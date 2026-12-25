@@ -215,6 +215,11 @@ async def test_video_nobody_could_hear_is_answered_from_the_words(share, error, 
     assert "the linked words" in got.prompt and "part two" in got.prompt and why in got.prompt
 
 
+async def test_video_nobody_speaks_in_is_answered_from_the_words(share) -> None:
+    got = await share({V2: _reply(_status(media=VIDEO))}, stt=AsyncMock(return_value={"transcription": ""}))
+    assert "the linked words" in got.prompt and "No speech was made out" in got.prompt
+
+
 async def test_wordless_video_nobody_could_hear_is_reported(share) -> None:
     got = await share({V2: _reply(_status("", media=VIDEO))}, stt=AsyncMock(side_effect=RuntimeError("STT is down")))
     if got.in_dm:

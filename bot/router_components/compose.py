@@ -28,6 +28,15 @@ UNHEARD_VIDEO_NOTES = {
 NOTHING_HEARD_NOTE = "No speech was made out in the video in this post. Go by the text."
 
 
+def no_speech_note(name: str) -> str:
+    """What the model reads for a file or link nobody speaks in. [REH]
+
+    It used to read "transcription is temporarily unavailable", so people were told to
+    try again with a clip that only has music.
+    """
+    return f"[No speech was made out in {name}. It may hold music, noise or silence.]"
+
+
 def format_x_tweet_with_transcription(
     *,
     base_text: str | None,

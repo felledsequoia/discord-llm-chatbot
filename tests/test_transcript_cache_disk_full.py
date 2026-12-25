@@ -1,8 +1,7 @@
 from __future__ import annotations
 
-from types import SimpleNamespace
-
 from bot import hear
+from bot.stt import ModelSpec
 
 
 def test_a_full_disk_does_not_lose_the_transcript(tmp_path, monkeypatch) -> None:
@@ -13,6 +12,6 @@ def test_a_full_disk_does_not_lose_the_transcript(tmp_path, monkeypatch) -> None
 
     monkeypatch.setattr(hear, "_transcript_cache_path", lambda key: tmp_path / f"{key}.json")
     monkeypatch.setattr(hear.json, "dump", full)
-    result = SimpleNamespace(text="hi", segments=[], chunks=[], duration_out=1.0, first_chunk_runtime=0.1, model_spec=SimpleNamespace(size="tiny", compute_type="int8"))
+    result = hear.TranscriptResult(text="hi", segments=[], chunks=[], duration_out=1.0, model_spec=ModelSpec("tiny", "int8"), cache_hit=False, first_chunk_runtime=0.1)
 
     hear._store_transcript_cache("k", result)  # logs a warning, keeps going

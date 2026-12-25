@@ -263,19 +263,19 @@ class TestMediaIngestionManager:
         assert result.processing_time_ms > 0
 
     @pytest.mark.asyncio
-    async def test_process_media_path_failure(self, manager, mock_message) -> None:
-        """Test failed media path processing."""
+    @pytest.mark.parametrize(
+        ("extracted", "why"),
+        [((False, None, "Download failed"), "Download failed"), ((True, {"transcription": "", "metadata": {}}, None), "No speech in this media")],
+    )
+    async def test_process_media_path_failure(self, manager, mock_message, extracted, why) -> None:
+        """A link that gave no words is read as a page next."""
         url = "https://youtube.com/watch?v=test123"
 
-        with patch.object(
-            manager,
-            "_extract_media_with_retry",
-            return_value=(False, None, "Download failed"),
-        ):
+        with patch.object(manager, "_extract_media_with_retry", return_value=extracted):
             result = await manager._process_media_path(url, mock_message)
 
         assert result.success is False
-        assert result.error_message == "Download failed"
+        assert result.error_message == why
         assert result.source_type == "media"
         assert result.processing_time_ms is not None
 

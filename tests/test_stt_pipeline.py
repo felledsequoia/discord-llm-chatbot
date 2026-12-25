@@ -1,7 +1,6 @@
 """Tests for STT pipeline improvements."""
 
 from bot.hear import (
-    STT_PIPELINE_VERSION,
     _find_overlap_len,
     _join_segments,
     _transcript_cache_key,
@@ -20,12 +19,6 @@ class TestTranscriptCacheKey:
         # Check the key is a hex string
         assert isinstance(key1, str)
         assert len(key1) == 24  # We truncate to 24 chars
-
-    def test_cache_key_changes_with_different_versions(self) -> None:
-        """Changing pipeline version changes the cache key."""
-        # This test documents the expected behavior
-        assert STT_PIPELINE_VERSION.startswith("stt-")
-        assert "lang-aware" in STT_PIPELINE_VERSION.lower() or "stitch" in STT_PIPELINE_VERSION.lower()
 
     def test_cache_key_includes_task_and_language(self) -> None:
         """Cache key should include task and language parameters."""

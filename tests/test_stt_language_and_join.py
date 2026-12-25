@@ -35,16 +35,14 @@ class TestSTTLanguagePropagation:
         # Keys should be different
         assert key1 != key2
 
-    def test_transcript_cache_key_includes_pipeline_version(self) -> None:
-        """Cache key should include pipeline version for cache invalidation."""
-        from bot.hear import STT_PIPELINE_VERSION, _transcript_cache_key
+    def test_transcript_cache_key_includes_pipeline_version(self, monkeypatch) -> None:
+        """A new pipeline version must not serve transcripts the old one made."""
+        from bot import hear
 
         spec = ModelSpec(size="base", compute_type="int8")
-
-        _transcript_cache_key("audio123", spec)
-
-        # Version should be part of the key (key is hash, but we can verify it's set)
-        assert STT_PIPELINE_VERSION == "stt-v2-lang-aware-stitch"
+        before = hear._transcript_cache_key("audio123", spec)
+        monkeypatch.setattr(hear, "STT_PIPELINE_VERSION", "another version")
+        assert hear._transcript_cache_key("audio123", spec) != before
 
 
 class TestSTTConfidenceMetadata:
