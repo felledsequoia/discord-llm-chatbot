@@ -6,7 +6,8 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from bot.dashboard.audit_store import AuditStore, _make_preview, _truncate_ip
+from bot.dashboard.audit_store import AuditStore, _truncate_ip
+from bot.dashboard.redaction import make_preview
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -92,13 +93,13 @@ async def test_ip_truncation(audit_store: AuditStore) -> None:
 def test_make_preview_truncates() -> None:
     """Test preview truncation."""
     long_content = "x" * 500
-    preview = _make_preview(long_content, max_chars=50)
+    preview = make_preview(long_content, max_chars=50)
     assert len(preview) <= 53  # 50 + "..."
 
 
 def test_make_preview_short() -> None:
     """Test short content is not truncated."""
-    preview = _make_preview("hello", max_chars=50)
+    preview = make_preview("hello", max_chars=50)
     assert preview == "hello"
 
 

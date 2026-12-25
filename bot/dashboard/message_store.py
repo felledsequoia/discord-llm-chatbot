@@ -59,9 +59,10 @@ class MessageStore:
 
     _SCHEMA_VERSION = 1
 
-    def __init__(self, db_path: str, retention_days: int = 90) -> None:
+    def __init__(self, db_path: str, retention_days: int = 90, dm_retention_days: int | None = None) -> None:
         self._db_path = db_path
         self._retention_days = retention_days
+        self._dm_retention_days = dm_retention_days or retention_days
         self._lock = threading.RLock()
         self._initialized = False
 
@@ -174,7 +175,7 @@ class MessageStore:
         embeds: list[dict[str, Any]] | None = None,
         metadata: dict[str, Any] | None = None,
     ) -> bool:
-        """Insert a message, returning True if inserted, False if duplicate."""
+        """Store a message. False when it was known already: then its text and files are updated."""
         await self.initialize()
         return await asyncio.to_thread(
             self._insert_message_sync,
@@ -227,8 +228,20 @@ class MessageStore:
                 content_redacted = _make_content_redacted(content)
                 now = _now_iso()
 
-                cursor = conn.execute(
-                    """INSERT OR IGNORE INTO messages (
+                # No unique key on the ID, so look first: every reopened DM is read again,
+                # and the bot edits its own messages while it answers. [REH]
+                known = conn.execute(
+                    """UPDATE messages SET content = ?, content_redacted = ?, edited_at = COALESCE(?, edited_at),
+                        attachments_json = ?, embeds_json = ?
+                    WHERE discord_message_id = ?""",
+                    (content, content_redacted, edited_at, attachments_json, embeds_json, discord_message_id),
+                )
+                if known.rowcount:
+                    conn.commit()
+                    return False
+
+                conn.execute(
+                    """INSERT INTO messages (
                         discord_message_id, guild_id, channel_id, channel_name,
                         channel_type, author_id, author_username, author_display_name,
                         author_avatar_url, author_is_bot, is_own_bot, direction,
@@ -261,7 +274,7 @@ class MessageStore:
                     ),
                 )
                 conn.commit()
-                return cursor.rowcount > 0
+                return True
             finally:
                 conn.close()
 
@@ -338,11 +351,12 @@ class MessageStore:
                 where_parts = ["channel_id = ? AND deleted_at IS NULL"]
                 params: list = [channel_id]
 
+                # Discord IDs grow with time; rows do not, older messages are often copied later
                 if before_id:
-                    where_parts.append("row_id < (SELECT row_id FROM messages WHERE discord_message_id = ?)")
+                    where_parts.append("CAST(discord_message_id AS INTEGER) < CAST(? AS INTEGER)")
                     params.append(before_id)
                 if after_id:
-                    where_parts.append("row_id > (SELECT row_id FROM messages WHERE discord_message_id = ?)")
+                    where_parts.append("CAST(discord_message_id AS INTEGER) > CAST(? AS INTEGER)")
                     params.append(after_id)
 
                 where_sql = " AND ".join(where_parts)
@@ -491,8 +505,10 @@ class MessageStore:
                         username=COALESCE(excluded.username, dm_threads.username),
                         display_name=COALESCE(excluded.display_name, dm_threads.display_name),
                         avatar_url=COALESCE(excluded.avatar_url, dm_threads.avatar_url),
-                        last_message_id=COALESCE(excluded.last_message_id, dm_threads.last_message_id),
-                        last_message_at=excluded.last_message_at,
+                        last_message_id=CASE WHEN excluded.last_message_at >= dm_threads.last_message_at
+                            THEN COALESCE(excluded.last_message_id, dm_threads.last_message_id)
+                            ELSE dm_threads.last_message_id END,
+                        last_message_at=MAX(excluded.last_message_at, dm_threads.last_message_at),
                         message_count="""  # nosec B608
                     + count_expr
                     + """ """,
@@ -620,19 +636,20 @@ class MessageStore:
     # ------------------------------------------------------------------
 
     async def cleanup_retention(self) -> int:
-        """Soft-delete messages older than retention period. Returns count."""
+        """Soft-delete messages older than their limit, DMs by the DM one. Returns count."""
         await self.initialize()
-        cutoff = (datetime.now(UTC) - timedelta(days=self._retention_days)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
-        return await asyncio.to_thread(self._cleanup_sync, cutoff)
+        cutoff, dm_cutoff = ((datetime.now(UTC) - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%S.%fZ") for days in (self._retention_days, self._dm_retention_days))
+        return await asyncio.to_thread(self._cleanup_sync, cutoff, dm_cutoff)
 
-    def _cleanup_sync(self, cutoff: str) -> int:
+    def _cleanup_sync(self, cutoff: str, dm_cutoff: str) -> int:
         with self._lock:
             conn = self._connect()
             try:
                 now = _now_iso()
                 cur = conn.execute(
-                    "UPDATE messages SET deleted_at = ? WHERE created_at < ? AND deleted_at IS NULL",
-                    (now, cutoff),
+                    """UPDATE messages SET deleted_at = ? WHERE deleted_at IS NULL
+                    AND created_at < CASE channel_type WHEN 'private' THEN ? ELSE ? END""",
+                    (now, dm_cutoff, cutoff),
                 )
                 conn.commit()
                 return cur.rowcount

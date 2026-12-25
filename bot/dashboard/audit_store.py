@@ -12,7 +12,9 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from bot.utils.logging import get_logger, redact_sensitive_values
+from bot.utils.logging import get_logger
+
+from .redaction import make_preview
 
 logger = get_logger(__name__)
 
@@ -46,17 +48,6 @@ EVENT_DASHBOARD_BACKFILL_CANCELLED = "dashboard.backfill.cancelled"
 EVENT_DASHBOARD_AUTH_FAILURE = "dashboard.auth.failure"
 EVENT_DASHBOARD_AUTH_SUCCESS = "dashboard.auth.success"
 
-# Max preview chars for message content in audit logs
-_MAX_PREVIEW_CHARS = 200
-
-
-def _make_preview(content: str, max_chars: int = _MAX_PREVIEW_CHARS) -> str:
-    """Truncate and redact message content for audit log preview."""
-    text = redact_sensitive_values(content)
-    if len(text) > max_chars:
-        return text[:max_chars] + "..."
-    return text
-
 
 def _truncate_hash(value: str, length: int = 16) -> str:
     """SHA-256 hash truncated for accountability without full content."""
@@ -79,9 +70,10 @@ class AuditStore:
 
     _SCHEMA_VERSION = 1
 
-    def __init__(self, db_path: str, retention_days: int = 180) -> None:
+    def __init__(self, db_path: str, retention_days: int = 180, redact_secrets: bool = True) -> None:
         self._db_path = db_path
         self._retention_days = retention_days
+        self._redact_secrets = redact_secrets
         self._lock = threading.RLock()
         self._initialized = False
 
@@ -170,7 +162,7 @@ class AuditStore:
             target_channel_id=str(target_channel_id) if target_channel_id else None,
             message_id=str(message_id) if message_id else None,
             error_code=error_code,
-            content_preview=content_preview,
+            content_preview=make_preview(content_preview, redact=self._redact_secrets) if content_preview else None,
             content_hash=_truncate_hash(content_preview) if content_preview else None,
             metadata=metadata or {},
         )

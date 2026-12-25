@@ -902,7 +902,6 @@ def _build_config(env_getter: Callable[[str, str | None], str | None]) -> dict[s
         "DASHBOARD_PORT": _safe_int(env_getter("DASHBOARD_PORT", None), "8011", "DASHBOARD_PORT"),
         "DASHBOARD_PUBLIC_BIND": _parse_bool_str(_clean_env_value(env_getter("DASHBOARD_PUBLIC_BIND", None)), False),
         "DASHBOARD_AUTH_TOKEN": _clean_env_value(env_getter("DASHBOARD_AUTH_TOKEN", None)),
-        "DASHBOARD_SESSION_SECRET": _clean_env_value(env_getter("DASHBOARD_SESSION_SECRET", None)),
         "DASHBOARD_OWNER_IDS": _clean_env_value(env_getter("DASHBOARD_OWNER_IDS", "")),
         "DASHBOARD_RATE_LIMIT_SENDS_PER_MINUTE": _safe_int(
             env_getter("DASHBOARD_RATE_LIMIT_SENDS_PER_MINUTE", None),

@@ -82,23 +82,18 @@ def _str_param(request: web.Request, name: str, default: str = "") -> str:
     return request.query.get(name, default) or default
 
 
-async def _record_dm_view_audit(request: web.Request, target_channel_id: int) -> bool:
-    """Record a DM view audit event. Returns True if recorded."""
-    audit_store: AuditStore = request.app.get("audit_store")
-    if audit_store is None:
-        return False
-    session = request.get("session", {})
-    actor_id = session.get("user_id")
-    try:
+async def _record_view(request: web.Request, event_type: str, channel_id: int) -> None:
+    """Audit that a conversation was opened. Older pages and the 15 s refreshes are not views."""
+    audit_store: AuditStore | None = request.app.get("audit_store")
+    if audit_store is None or _int_param(request, "page", 1) != 1 or _str_param(request, "after_id"):
+        return
+    with contextlib.suppress(Exception):
         await audit_store.record(
-            event_type=EVENT_DASHBOARD_DM_VIEW,
+            event_type=event_type,
             result="success",
-            actor_user_id=actor_id,
-            target_channel_id=target_channel_id,
+            actor_user_id=request.get("session", {}).get("user_id"),
+            target_channel_id=channel_id,
         )
-        return True
-    except (AttributeError, TypeError, ValueError, RuntimeError):
-        return False
 
 
 class DashboardRoutes:
@@ -474,6 +469,8 @@ class DashboardRoutes:
         after_id_str = after_id_str or None
         before_id_str = before_id_str or None
 
+        await _record_view(request, EVENT_DASHBOARD_CHANNEL_VIEW, channel_id)
+
         # Prefer ServerArchiveStore — it receives live ingest and has current data.
         bot = self._services.bot
         archive_store = getattr(getattr(bot, "archive_service", None), "store", None)
@@ -491,9 +488,13 @@ class DashboardRoutes:
             except Exception as e:  # noqa: BLE001 - archive failure falls back to legacy store; logged
                 logger.warning("get_channel_messages: archive_store failed, falling back: %s", e)
 
-        # Fallback: dashboard MessageStore (legacy / dashboard-sent messages)
+        # Without the server archive nothing feeds the dashboard's own store, so the first page
+        # and each refresh copy what is new from Discord first
         before_id = int(before_id_str) if before_id_str else None
         after_id = int(after_id_str) if after_id_str else None
+        live = []
+        if auto_backfill and page == 1:
+            live = (await self._services.live_channel_messages(channel_id, limit=50, after_id=after_id))["messages"]
 
         result = await message_store.get_channel_messages(
             channel_id=channel_id,
@@ -503,64 +504,8 @@ class DashboardRoutes:
             before_id=before_id,
             after_id=after_id,
         )
-
-        # Auto-backfill when store is empty and page=1 (first load)
-        if auto_backfill and page == 1 and result.get("total", 0) == 0:
-            bot = self._services.bot
-            if bot is not None and bot.is_ready():
-                channel = bot.get_channel(channel_id)
-                if channel is not None:
-                    guild = getattr(channel, "guild", None)
-                    if guild is not None:
-                        try:
-                            perms = channel.permissions_for(guild.me)
-                            if perms and perms.read_message_history:
-                                live = await self._services.live_channel_messages(channel_id=channel_id, limit=50)
-                                if live.get("messages"):
-                                    # Return live messages directly instead of re-querying the store,
-                                    # avoiding a race where the thread-pool SQLite write hasn't committed yet.
-                                    result = {
-                                        "messages": live["messages"],
-                                        "channel_id": str(channel_id),
-                                        "page": page,
-                                        "page_size": page_size,
-                                        "total": live.get("count", len(live["messages"])),
-                                        "total_pages": 1,
-                                    }
-                            else:
-                                logger.debug("get_channel_messages: no read_message_history permission for channel %s", channel_id)
-                        except (AttributeError, TypeError, discord.HTTPException, discord.Forbidden) as e:
-                            logger.debug("get_channel_messages: auto-backfill failed for channel %s: %s", channel_id, e)
-                    else:
-                        # DM channel — try live DM fetch
-                        try:
-                            live = await self._services.live_dm_messages(channel_id=channel_id, limit=50)
-                        except (AttributeError, TypeError, discord.HTTPException, discord.Forbidden) as e:
-                            logger.debug("get_channel_messages: auto-backfill failed for channel %s: %s", channel_id, e)
-                            live = {"messages": []}
-                        if live.get("messages"):
-                            result = await message_store.get_channel_messages(
-                                channel_id=channel_id,
-                                page=page,
-                                page_size=page_size,
-                                max_page_size=MAX_PAGE_SIZE,
-                                before_id=before_id,
-                                after_id=after_id,
-                            )
-
-        # Audit log channel view
-        audit_store: AuditStore = request.app.get("audit_store")
-        session = request.get("session", {})
-        actor_id = session.get("user_id")
-        if audit_store:
-            with contextlib.suppress(Exception):
-                await audit_store.record(
-                    event_type=EVENT_DASHBOARD_CHANNEL_VIEW,
-                    result="success",
-                    actor_user_id=actor_id,
-                    target_channel_id=channel_id,
-                )
-
+        if live and not result["messages"]:  # storing is off; the page wants the newest first
+            result.update(messages=live[::-1], total=len(live))
         return _json_response(result)
 
     # ------------------------------------------------------------------
@@ -599,165 +544,38 @@ class DashboardRoutes:
 
     @auth_required
     async def get_dm_thread(self, request: web.Request) -> web.Response:
-        """Get paginated DM messages for a user or channel, with live fallback."""
-        user_id_or_channel_id_str = request.match_info.get("user_id_or_channel_id", "")
+        """DM messages, newest first, by the ID of the channel or of the person. [REH]
+
+        The first page, and each refresh, copies what is new from Discord first, so both
+        sides show. When Discord does not answer, the archive does.
+        """
         try:
-            user_id_or_channel_id = int(user_id_or_channel_id_str)
+            some_id = int(request.match_info["user_id_or_channel_id"])
         except ValueError:
             return _json_response({"error": "invalid user_id or channel_id"}, 400)
-
-        page = _int_param(request, "page", 1)
-        page_size = _int_param(request, "page_size", DEFAULT_PAGE_SIZE)
-        auto_backfill = _str_param(request, "auto_backfill", "true") == "true"
-
-        # Try MessageStore first
-        message_store: MessageStore = request.app.get("message_store")
-        if message_store:
-            try:
-                result = await message_store.get_dm_thread_messages(
-                    dm_channel_id=user_id_or_channel_id,
-                    page=page,
-                    page_size=page_size,
-                    max_page_size=MAX_PAGE_SIZE,
-                )
-                if result.get("total", 0) > 0:
-                    # Audit log DM view
-                    _audit: AuditStore = request.app.get("audit_store")
-                    _session = request.get("session", {})
-                    _actor_id = _session.get("user_id")
-                    if _audit:
-                        with contextlib.suppress(Exception):
-                            await _audit.record(
-                                event_type=EVENT_DASHBOARD_DM_VIEW,
-                                result="success",
-                                actor_user_id=_actor_id,
-                                target_channel_id=user_id_or_channel_id,
-                            )
-                    return _json_response(result)
-
-                # Auto-backfill when empty and page=1
-                if auto_backfill and page == 1:
-                    live = await self._services.live_dm_messages(channel_id=user_id_or_channel_id, limit=50)
-                    if live.get("messages"):
-                        # Also fetch from DMStore for the response
-                        dm_store: DMStore = request.app.get("dm_store")
-                        if dm_store:
-                            result2 = await dm_store.get_thread_messages(
-                                channel_id=user_id_or_channel_id,
-                                page=page,
-                                page_size=page_size,
-                                max_page_size=MAX_PAGE_SIZE,
-                            )
-                            if result2.get("total", 0) > 0:
-                                return_audit = await _record_dm_view_audit(request, user_id_or_channel_id)
-                                if return_audit:
-                                    pass
-                                return _json_response(result2)
-
-                        # Fallback: re-query message store
-                        result = await message_store.get_dm_thread_messages(
-                            dm_channel_id=user_id_or_channel_id,
-                            page=page,
-                            page_size=page_size,
-                            max_page_size=MAX_PAGE_SIZE,
-                        )
-                        return_audit = await _record_dm_view_audit(request, user_id_or_channel_id)
-                        return _json_response(result)
-
-                    # live_dm_messages returned empty — maybe user_id_or_channel_id is a user ID, not a channel ID
-                    # Try to resolve it to a DM channel
-                    bot = self._services.bot
-                    if bot and bot.is_ready():
-                        import asyncio
-
-                        try:
-                            # Try to find user
-                            user = bot.get_user(user_id_or_channel_id)
-                            if user is None:
-                                user = await asyncio.wait_for(
-                                    bot.fetch_user(user_id_or_channel_id),
-                                    timeout=10.0,
-                                )
-                            if user is not None:
-                                # Get or create DM channel
-                                dm_channel = user.dm_channel
-                                if dm_channel is None:
-                                    dm_channel = await asyncio.wait_for(
-                                        user.create_dm(),
-                                        timeout=10.0,
-                                    )
-                                if dm_channel is not None:
-                                    # Retry live fetch with the real DM channel ID
-                                    live2 = await self._services.live_dm_messages(
-                                        channel_id=dm_channel.id,
-                                        limit=50,
-                                    )
-                                    if live2.get("messages"):
-                                        # Fetch from DMStore using the real channel ID
-                                        dm_store: DMStore = request.app.get("dm_store")
-                                        if dm_store:
-                                            result3 = await dm_store.get_thread_messages(
-                                                channel_id=dm_channel.id,
-                                                page=page,
-                                                page_size=page_size,
-                                                max_page_size=MAX_PAGE_SIZE,
-                                            )
-                                            if result3.get("total", 0) > 0:
-                                                return_audit = await _record_dm_view_audit(request, user_id_or_channel_id)
-                                                return _json_response(result3)
-                                        # Fallback to MessageStore
-                                        result = await message_store.get_dm_thread_messages(
-                                            dm_channel_id=dm_channel.id,
-                                            page=page,
-                                            page_size=page_size,
-                                            max_page_size=MAX_PAGE_SIZE,
-                                        )
-                                        return_audit = await _record_dm_view_audit(request, user_id_or_channel_id)
-                                        return _json_response(result)
-                        except (AttributeError, TypeError, ValueError, RuntimeError) as e:
-                            logger.debug(f"MessageStore get_thread_messages failed: {e}")
-            except (AttributeError, TypeError, ValueError, RuntimeError) as e:
-                logger.debug(f"MessageStore path failed, falling back to dm_store: {e}")
-
-        # Fall back to DMStore
-        dm_store: DMStore = request.app.get("dm_store")
-        if dm_store is None:
-            return _json_response({"error": "DM store not available"}, 500)
 
         config: DashboardConfig = request.app["dashboard_config"]
         if not config.dm_archive_enabled:
             return _json_response({"error": "DM archive disabled"}, 403)
-
-        result = await dm_store.get_thread_messages(
-            channel_id=user_id_or_channel_id,
-            page=page,
-            page_size=page_size,
-            max_page_size=MAX_PAGE_SIZE,
-        )
-        return_audit = await _record_dm_view_audit(request, user_id_or_channel_id)
-        return _json_response(result)
-
-    @auth_required
-    async def get_dm_thread_by_user_id(self, request: web.Request) -> web.Response:
-        """Get DM messages for a specific user (legacy route)."""
-        user_id_str = request.match_info.get("user_id", "")
-        try:
-            user_id = int(user_id_str)
-        except ValueError:
-            return _json_response({"error": "invalid user_id"}, 400)
-
-        dm_store: DMStore = request.app.get("dm_store")
-        if dm_store is None:
-            return _json_response({"error": "DM store not available"}, 500)
+        message_store: MessageStore | None = request.app.get("message_store")
+        if message_store is None:
+            return _json_response({"error": "message store not available"}, 500)
 
         page = _int_param(request, "page", 1)
-        page_size = _int_param(request, "page_size", DEFAULT_PAGE_SIZE)
+        page_size = min(max(1, _int_param(request, "page_size", DEFAULT_PAGE_SIZE)), MAX_PAGE_SIZE)
+        after_id = _int_param(request, "after_id", 0) or None
 
-        result = await dm_store.get_thread_messages(
-            channel_id=user_id,
+        channel = await self._services.dm_channel(some_id)
+        if channel is not None and page == 1 and _str_param(request, "auto_backfill", "true") == "true":
+            await self._services.sync_dm(channel, limit=page_size, after_id=after_id)
+        channel_id = channel.id if channel else some_id
+        await _record_view(request, EVENT_DASHBOARD_DM_VIEW, channel_id)
+        result = await message_store.get_channel_messages(
+            channel_id=channel_id,
             page=page,
             page_size=page_size,
             max_page_size=MAX_PAGE_SIZE,
+            after_id=after_id,
         )
         return _json_response(result)
 
@@ -847,39 +665,6 @@ class DashboardRoutes:
 
     @auth_required
     @csrf_required
-    async def send_dm_to_user(self, request: web.Request) -> web.Response:
-        """Send a DM to a user."""
-        user_id_str = request.match_info.get("user_id", "")
-        try:
-            user_id = int(user_id_str)
-        except ValueError:
-            return _json_response({"error": "invalid user_id"}, 400)
-
-        try:
-            body = await request.json()
-        except (RuntimeError, ValueError, TypeError, ImportError):
-            return _json_response({"error": "invalid json body"}, 400)
-
-        content = body.get("content", "").strip()
-        if not content:
-            return _json_response({"error": "content is required"}, 400)
-
-        session = request.get("session", {})
-        actor_id = session.get("user_id")
-
-        result = await self._services.send_dm(
-            target_user_id=user_id,
-            content=content,
-            actor_id=actor_id,
-            source_ip=_get_client_ip(request),
-            user_agent=_get_user_agent(request),
-        )
-
-        status_code = 200 if result.get("success") else 400
-        return _json_response(result, status=status_code)
-
-    @auth_required
-    @csrf_required
     async def send_dm_to_channel(self, request: web.Request) -> web.Response:
         """Send a DM via channel ID (for DM channels) or user ID (for arbitrary recipients).
 
@@ -925,7 +710,6 @@ class DashboardRoutes:
         session = request.get("session", {})
         actor_id = session.get("user_id")
 
-        # Use the reply_dm which handles DM channel resolution
         result = await self._services.reply_dm(
             channel_id=user_id_or_channel_id,
             content=content,
@@ -933,20 +717,6 @@ class DashboardRoutes:
             source_ip=_get_client_ip(request),
             user_agent=_get_user_agent(request),
         )
-
-        # Fallback: if reply_dm returns channel_not_found, the path param
-        # might actually be a user ID — try send_dm directly
-        if result.get("status") == "channel_not_found":
-            try:
-                result = await self._services.send_dm(
-                    target_user_id=user_id_or_channel_id,
-                    content=content,
-                    actor_id=actor_id,
-                    source_ip=_get_client_ip(request),
-                    user_agent=_get_user_agent(request),
-                )
-            except (AttributeError, TypeError, ValueError, RuntimeError) as exc:
-                result = {"success": False, "error": str(exc), "status": "error"}
 
         status_code = 200 if result.get("success") else 400
         return _json_response(result, status=status_code)
@@ -994,7 +764,7 @@ class DashboardRoutes:
         session = request.get("session", {})
         actor_id = session.get("user_id")
 
-        result = await self._services.reply_guild_message(
+        result = await self._services.reply_to_message(
             message_id=message_id,
             channel_id=channel_id,
             content=content,
@@ -1007,38 +777,6 @@ class DashboardRoutes:
         return _json_response(result, status=status_code)
 
     # Legacy send routes
-    @auth_required
-    @csrf_required
-    async def send_dm_legacy(self, request: web.Request) -> web.Response:
-        user_id_str = request.match_info.get("user_id", "")
-        try:
-            user_id = int(user_id_str)
-        except ValueError:
-            return _json_response({"error": "invalid user_id"}, 400)
-
-        try:
-            body = await request.json()
-        except (RuntimeError, ValueError, TypeError, ImportError):
-            return _json_response({"error": "invalid json body"}, 400)
-
-        content = body.get("content", "").strip()
-        if not content:
-            return _json_response({"error": "content is required"}, 400)
-
-        session = request.get("session", {})
-        actor_id = session.get("user_id")
-
-        result = await self._services.send_dm(
-            target_user_id=user_id,
-            content=content,
-            actor_id=actor_id,
-            source_ip=_get_client_ip(request),
-            user_agent=_get_user_agent(request),
-        )
-
-        status_code = 200 if result.get("success") else 400
-        return _json_response(result, status=status_code)
-
     @auth_required
     @csrf_required
     async def send_guild_message_legacy(self, request: web.Request) -> web.Response:
@@ -1418,7 +1156,7 @@ def setup_routes(app: web.Application, services: DashboardServices) -> None:
     # API: DMs
     app.router.add_get("/api/dms", routes.get_dms)
     app.router.add_get("/api/dms/{user_id_or_channel_id}/messages", routes.get_dm_thread)
-    app.router.add_get("/api/dms/{user_id}", routes.get_dm_thread_by_user_id)
+    app.router.add_get("/api/dms/{user_id_or_channel_id}", routes.get_dm_thread)
 
     # API: Message Search
     app.router.add_get("/api/messages/search", routes.search_messages)
@@ -1428,8 +1166,7 @@ def setup_routes(app: web.Application, services: DashboardServices) -> None:
     app.router.add_post("/api/dms/{user_id_or_channel_id}/send", routes.send_dm_to_channel)
     app.router.add_post("/api/messages/{message_id}/reply", routes.reply_to_message)
 
-    # API: Send (POST - legacy routes)
-    app.router.add_post("/api/dms/{user_id}/send", routes.send_dm_legacy)
+    # API: Send (POST - legacy route)
     app.router.add_post("/api/guilds/{guild_id}/channels/{channel_id}/send", routes.send_guild_message_legacy)
 
     # API: Backfill

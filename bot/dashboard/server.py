@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import sqlite3
 from typing import TYPE_CHECKING
 
 from aiohttp import web
@@ -123,26 +124,15 @@ class DashboardServer:
                 if removed:
                     logger.debug("Cleaned up %d expired sessions", removed)
 
-                try:
-                    audit_deleted = await self._audit_store.cleanup_retention()
-                    if audit_deleted:
-                        logger.info("Audit retention cleanup: %d records removed", audit_deleted)
-                except (AttributeError, TypeError, ValueError, RuntimeError) as e:
-                    logger.warning("Audit retention cleanup failed: %s", e)
-
-                try:
-                    dm_deleted = await self._dm_store.cleanup_retention()
-                    if dm_deleted:
-                        logger.info("DM retention cleanup: %d records removed", dm_deleted)
-                except (AttributeError, TypeError, ValueError, RuntimeError) as e:
-                    logger.warning("DM retention cleanup failed: %s", e)
-
-                try:
-                    msg_deleted = await self._message_store.cleanup_retention()
-                    if msg_deleted:
-                        logger.info("Message store retention cleanup: %d records removed", msg_deleted)
-                except (AttributeError, TypeError, ValueError, RuntimeError) as e:
-                    logger.warning("Message store retention cleanup failed: %s", e)
+                stores = {"Audit": self._audit_store, "DM": self._dm_store, "Message store": self._message_store}
+                for name, store in stores.items():
+                    try:
+                        deleted = await store.cleanup_retention()
+                    except (sqlite3.Error, AttributeError, TypeError, ValueError, RuntimeError) as e:
+                        logger.warning("%s retention cleanup failed: %s", name, e)
+                    else:
+                        if deleted:
+                            logger.info("%s retention cleanup: %d records removed", name, deleted)
 
             except asyncio.CancelledError:
                 break
@@ -193,8 +183,10 @@ class DashboardServer:
 
         # Update retention on stores
         self._audit_store._retention_days = new_config.audit_retention_days
+        self._audit_store._redact_secrets = new_config.redact_secrets
         self._dm_store._retention_days = new_config.dm_retention_days
         self._message_store._retention_days = new_config.message_retention_days
+        self._message_store._dm_retention_days = new_config.dm_retention_days
 
         # DM archive toggle
         if not new_config.dm_archive_enabled:

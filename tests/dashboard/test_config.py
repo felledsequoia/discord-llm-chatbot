@@ -34,7 +34,6 @@ class TestDashboardConfig:
         """Dashboard enabled when flag is true and auth token provided."""
         monkeypatch.setenv("DASHBOARD_ENABLED", "true")
         monkeypatch.setenv("DASHBOARD_AUTH_TOKEN", "test-secret-123")
-        monkeypatch.delenv("DASHBOARD_SESSION_SECRET", raising=False)
         monkeypatch.delenv("OWNER_IDS", raising=False)
 
         cfg = load_dashboard_config()
@@ -45,7 +44,6 @@ class TestDashboardConfig:
         """Dashboard disabled if enabled=true but no auth token."""
         monkeypatch.setenv("DASHBOARD_ENABLED", "true")
         monkeypatch.delenv("DASHBOARD_AUTH_TOKEN", raising=False)
-        monkeypatch.delenv("DASHBOARD_SESSION_SECRET", raising=False)
         monkeypatch.delenv("OWNER_IDS", raising=False)
 
         cfg = load_dashboard_config()
@@ -57,7 +55,6 @@ class TestDashboardConfig:
         monkeypatch.setenv("DASHBOARD_AUTH_TOKEN", "test-secret")
         monkeypatch.setenv("DASHBOARD_HOST", "0.0.0.0")
         monkeypatch.setenv("DASHBOARD_PORT", "9000")
-        monkeypatch.delenv("DASHBOARD_SESSION_SECRET", raising=False)
         monkeypatch.delenv("OWNER_IDS", raising=False)
 
         cfg = load_dashboard_config()
@@ -69,7 +66,6 @@ class TestDashboardConfig:
         monkeypatch.setenv("DASHBOARD_ENABLED", "true")
         monkeypatch.setenv("DASHBOARD_AUTH_TOKEN", "test-secret")
         monkeypatch.setenv("DASHBOARD_PUBLIC_BIND", "true")
-        monkeypatch.delenv("DASHBOARD_SESSION_SECRET", raising=False)
         monkeypatch.delenv("OWNER_IDS", raising=False)
 
         cfg = load_dashboard_config()
@@ -80,7 +76,6 @@ class TestDashboardConfig:
         monkeypatch.setenv("DASHBOARD_ENABLED", "true")
         monkeypatch.setenv("DASHBOARD_AUTH_TOKEN", "test-secret")
         monkeypatch.setenv("DASHBOARD_OWNER_IDS", "123,456,789")
-        monkeypatch.delenv("DASHBOARD_SESSION_SECRET", raising=False)
         monkeypatch.delenv("OWNER_IDS", raising=False)
 
         cfg = load_dashboard_config()
@@ -92,7 +87,6 @@ class TestDashboardConfig:
         monkeypatch.setenv("DASHBOARD_AUTH_TOKEN", "test-secret")
         monkeypatch.setenv("DASHBOARD_OWNER_IDS", "100")
         monkeypatch.setenv("OWNER_IDS", "200,300")
-        monkeypatch.delenv("DASHBOARD_SESSION_SECRET", raising=False)
 
         cfg = load_dashboard_config()
         assert cfg.owner_ids == {100, 200, 300}
@@ -102,7 +96,6 @@ class TestDashboardConfig:
         monkeypatch.setenv("DASHBOARD_ENABLED", "true")
         monkeypatch.setenv("DASHBOARD_AUTH_TOKEN", "test-secret")
         monkeypatch.setenv("DASHBOARD_RATE_LIMIT_SENDS_PER_MINUTE", "10")
-        monkeypatch.delenv("DASHBOARD_SESSION_SECRET", raising=False)
         monkeypatch.delenv("OWNER_IDS", raising=False)
 
         cfg = load_dashboard_config()
@@ -114,7 +107,6 @@ class TestDashboardConfig:
         monkeypatch.setenv("DASHBOARD_AUTH_TOKEN", "test-secret")
         monkeypatch.setenv("DASHBOARD_DM_RETENTION_DAYS", "30")
         monkeypatch.setenv("DASHBOARD_AUDIT_RETENTION_DAYS", "365")
-        monkeypatch.delenv("DASHBOARD_SESSION_SECRET", raising=False)
         monkeypatch.delenv("OWNER_IDS", raising=False)
 
         cfg = load_dashboard_config()
@@ -126,7 +118,6 @@ class TestDashboardConfig:
         monkeypatch.setenv("DASHBOARD_ENABLED", "true")
         monkeypatch.setenv("DASHBOARD_AUTH_TOKEN", "test-secret")
         monkeypatch.setenv("DASHBOARD_PORT", "not-a-number")
-        monkeypatch.delenv("DASHBOARD_SESSION_SECRET", raising=False)
         monkeypatch.delenv("OWNER_IDS", raising=False)
 
         cfg = load_dashboard_config()
@@ -140,12 +131,3 @@ class TestDashboardConfig:
 
         cfg = load_dashboard_config()
         assert cfg.enabled is False
-
-    def test_generated_session_secret_is_not_logged(self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
-        """The JSONL log keeps every line on disk, and this value signs logins."""
-        monkeypatch.setenv("DASHBOARD_ENABLED", "true")
-        monkeypatch.setenv("DASHBOARD_AUTH_TOKEN", "test-secret-123")
-        monkeypatch.delenv("DASHBOARD_SESSION_SECRET", raising=False)
-        cfg = load_dashboard_config()
-        assert cfg.session_secret
-        assert cfg.session_secret not in caplog.text

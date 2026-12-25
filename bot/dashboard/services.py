@@ -5,7 +5,7 @@ Provides:
 - Guild inventory
 - DM sending with permission checks, rate limits, audit logging
 - Guild message sending with permission verification
-- Reply to guild messages with MessageReference support
+- Replies in servers and DMs
 - Message store archiving
 - Rate limiter for send actions
 """
@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import sqlite3
 import time
 from collections import defaultdict
 from datetime import UTC, datetime
@@ -305,6 +306,11 @@ class DashboardServices:
             "total_pages": max(1, (total + page_size - 1) // page_size),
         }
 
+    def _mentions(self) -> discord.AllowedMentions:
+        """People and roles may be pinged, @everyone and @here only when the settings say so. [SFT]"""
+        everyone = self._config.allow_everyone_mentions or not self._config.suppress_mentions
+        return discord.AllowedMentions(everyone=everyone, users=True, roles=True)
+
     async def send_dm(
         self,
         target_user_id: int,
@@ -322,7 +328,7 @@ class DashboardServices:
             actor_source_ip=source_ip,
             actor_user_agent=user_agent,
             target_user_id=target_user_id,
-            content_preview=content[:200],
+            content_preview=content,
         )
 
         # Rate limit check
@@ -335,7 +341,7 @@ class DashboardServices:
                 actor_source_ip=source_ip,
                 actor_user_agent=user_agent,
                 target_user_id=target_user_id,
-                content_preview=content[:100],
+                content_preview=content,
                 metadata={"reason": reason},
             )
             return {"success": False, "error": reason, "status": "rate_limited"}
@@ -368,52 +374,13 @@ class DashboardServices:
                         actor_user_agent=user_agent,
                         target_user_id=target_user_id,
                         error_code="user_not_found",
-                        content_preview=content[:200],
+                        content_preview=content,
                     )
                     return {"success": False, "error": error_msg, "status": "user_not_found"}
 
             # Send DM
             try:
-                msg = await asyncio.wait_for(user.send(content), timeout=30.0)
-
-                # Archive if DM archive is enabled
-                if self._config.dm_archive_enabled:
-                    await self._dm_store.upsert_user(
-                        user_id=user.id,
-                        username=user.name,
-                        global_name=user.global_name,
-                        display_name=user.display_name,
-                        is_bot=user.bot,
-                    )
-                    await self._dm_store.add_message(
-                        message_id=msg.id,
-                        channel_id=msg.channel.id,
-                        author_id=bot.user.id if bot.user else 0,
-                        content=msg.content,
-                        clean_content=msg.clean_content,
-                        is_bot_author=True,
-                        jump_url=msg.jump_url,
-                    )
-
-                # Also archive in unified MessageStore if available
-                if self._message_store:
-                    try:
-                        await self._message_store.insert_message(
-                            discord_message_id=msg.id,
-                            channel_id=msg.channel.id,
-                            content=msg.content or "",
-                            author_id=bot.user.id if bot.user else 0,
-                            author_username=bot.user.name if bot.user else "bot",
-                            author_display_name=bot.user.display_name if bot.user else "Bot",
-                            author_is_bot=True,
-                            is_own_bot=True,
-                            direction="outbound",
-                            channel_type="private",
-                            reply_to_message_id=msg.reference.message_id if msg.reference and msg.reference.message_id else None,
-                            metadata={"jump_url": msg.jump_url} if msg.jump_url else None,
-                        )
-                    except (AttributeError, TypeError, ValueError, discord.HTTPException) as e:
-                        logger.debug("Failed to archive sent DM in MessageStore: %s", e)
+                msg = await asyncio.wait_for(user.send(content, allowed_mentions=self._mentions()), timeout=30.0)
 
                 await self._audit_store.record(
                     event_type=EVENT_DASHBOARD_SEND_SUCCESS,
@@ -423,7 +390,7 @@ class DashboardServices:
                     actor_user_agent=user_agent,
                     target_user_id=target_user_id,
                     message_id=msg.id,
-                    content_preview=content[:200],
+                    content_preview=content,
                     metadata={"message_id": str(msg.id)},
                 )
                 return {"success": True, "status": "sent", "message_id": str(msg.id)}
@@ -437,7 +404,7 @@ class DashboardServices:
                     actor_user_agent=user_agent,
                     target_user_id=target_user_id,
                     error_code="forbidden",
-                    content_preview=content[:200],
+                    content_preview=content,
                 )
                 return {"success": False, "error": "Cannot DM this user (blocked or privacy settings)", "status": "forbidden"}
 
@@ -450,7 +417,7 @@ class DashboardServices:
                     actor_user_agent=user_agent,
                     target_user_id=target_user_id,
                     error_code="send_failed",
-                    content_preview=content[:200],
+                    content_preview=content,
                     metadata={"error": str(e)},
                 )
                 return {"success": False, "error": f"Failed to send: {e}", "status": "send_failed"}
@@ -477,7 +444,7 @@ class DashboardServices:
             actor_user_agent=user_agent,
             target_guild_id=guild_id,
             target_channel_id=channel_id,
-            content_preview=content[:200],
+            content_preview=content,
         )
 
         allowed, reason = await self._rate_limiter.check_and_consume(actor_id, channel_id)
@@ -490,7 +457,7 @@ class DashboardServices:
                 actor_user_agent=user_agent,
                 target_guild_id=guild_id,
                 target_channel_id=channel_id,
-                content_preview=content[:100],
+                content_preview=content,
                 metadata={"reason": reason},
             )
             return {"success": False, "error": reason, "status": "rate_limited"}
@@ -531,30 +498,7 @@ class DashboardServices:
                 return {"success": False, "error": "Bot lacks read_message_history permission", "status": "permission_denied"}
 
             try:
-                msg = await asyncio.wait_for(channel.send(content), timeout=30.0)
-
-                # Archive in MessageStore if available
-                if self._message_store and self._config.guild_archive_enabled:
-                    try:
-                        bot_user = bot.user
-                        channel_name = getattr(channel, "name", None)
-                        await self._message_store.insert_message(
-                            discord_message_id=msg.id,
-                            channel_id=channel.id,
-                            guild_id=guild.id,
-                            content=msg.content or "",
-                            channel_name=channel_name,
-                            channel_type=str(getattr(channel, "type", "text")),
-                            author_id=bot_user.id if bot_user else 0,
-                            author_username=bot_user.name if bot_user else "bot",
-                            author_display_name=bot_user.display_name if bot_user else "Bot",
-                            author_is_bot=True,
-                            is_own_bot=True,
-                            direction="outbound",
-                            metadata={"jump_url": msg.jump_url} if msg.jump_url else None,
-                        )
-                    except (AttributeError, TypeError, ValueError, discord.HTTPException) as e:
-                        logger.debug("Failed to archive guild message in MessageStore: %s", e)
+                msg = await asyncio.wait_for(channel.send(content, allowed_mentions=self._mentions()), timeout=30.0)
 
                 await self._audit_store.record(
                     event_type=EVENT_DASHBOARD_SEND_SUCCESS,
@@ -565,7 +509,7 @@ class DashboardServices:
                     target_guild_id=guild_id,
                     target_channel_id=channel_id,
                     message_id=msg.id,
-                    content_preview=content[:200],
+                    content_preview=content,
                     metadata={"message_id": str(msg.id)},
                 )
                 return {"success": True, "status": "sent", "message_id": str(msg.id)}
@@ -579,7 +523,7 @@ class DashboardServices:
                     target_guild_id=guild_id,
                     target_channel_id=channel_id,
                     error_code="forbidden",
-                    content_preview=content[:200],
+                    content_preview=content,
                 )
                 return {"success": False, "error": "Bot lacks permission to send", "status": "forbidden"}
             except (discord.HTTPException, discord.NotFound, discord.Forbidden, AttributeError, TypeError, ValueError) as e:
@@ -592,7 +536,7 @@ class DashboardServices:
                     target_guild_id=guild_id,
                     target_channel_id=channel_id,
                     error_code="send_failed",
-                    content_preview=content[:200],
+                    content_preview=content,
                     metadata={"error": str(e)},
                 )
                 return {"success": False, "error": f"Failed to send: {e}", "status": "send_failed"}
@@ -608,40 +552,21 @@ class DashboardServices:
         source_ip: str | None = None,
         user_agent: str | None = None,
     ) -> dict[str, Any]:
-        """Reply within a DM channel (channel_id is the DM channel's ID)."""
-        bot = self._bot
-        if bot is None:
+        """Write in a DM, by the ID of its channel or of the person."""
+        if self._bot is None:
             return {"success": False, "error": "Bot not ready", "status": "not_ready"}
-
-        # Find the DM channel
-        channel = bot.get_channel(channel_id)
-        if channel is None:
-            # If not found directly, try to find it by iterating private channels
-            try:
-                for private_ch in bot.private_channels:
-                    if private_ch.id == channel_id:
-                        channel = private_ch
-                        break
-            except (AttributeError, TypeError) as e:
-                logger.debug(f"Failed to iterate private channels: {e}")
-
-        if channel is None or not hasattr(channel, "recipient"):
+        channel = await self.dm_channel(channel_id)
+        if channel is None or channel.recipient is None:
             return {"success": False, "error": "DM channel not found", "status": "channel_not_found"}
-
-        recipient = channel.recipient
-        if recipient is None:
-            return {"success": False, "error": "DM recipient not available", "status": "recipient_not_found"}
-
-        # Delegate to send_dm using recipient's user ID
         return await self.send_dm(
-            target_user_id=recipient.id,
+            target_user_id=channel.recipient.id,
             content=content,
             actor_id=actor_id,
             source_ip=source_ip,
             user_agent=user_agent,
         )
 
-    async def reply_guild_message(
+    async def reply_to_message(
         self,
         message_id: int,
         channel_id: int,
@@ -650,7 +575,7 @@ class DashboardServices:
         source_ip: str | None = None,
         user_agent: str | None = None,
     ) -> dict[str, Any]:
-        """Reply to a guild message with MessageReference if possible."""
+        """Reply to a message in a server channel or a DM."""
         # Audit: requested
         await self._audit_store.record(
             event_type=EVENT_DASHBOARD_REPLY_REQUESTED,
@@ -659,7 +584,7 @@ class DashboardServices:
             actor_source_ip=source_ip,
             actor_user_agent=user_agent,
             target_channel_id=channel_id,
-            content_preview=content[:200],
+            content_preview=content,
         )
 
         allowed, reason = await self._rate_limiter.check_and_consume(actor_id, channel_id)
@@ -671,7 +596,7 @@ class DashboardServices:
                 actor_source_ip=source_ip,
                 actor_user_agent=user_agent,
                 target_channel_id=channel_id,
-                content_preview=content[:100],
+                content_preview=content,
                 metadata={"reason": reason},
             )
             return {"success": False, "error": reason, "status": "rate_limited"}
@@ -688,63 +613,31 @@ class DashboardServices:
             return {"success": False, "error": "Bot not ready", "status": "not_ready"}
 
         try:
-            # Find the channel
-            channel = bot.get_channel(channel_id)
+            channel = bot.get_channel(channel_id) or await self.dm_channel(channel_id)
             if channel is None:
                 return {"success": False, "error": "Channel not found", "status": "channel_not_found"}
 
             guild = getattr(channel, "guild", None)
-            if guild is None:
-                return {"success": False, "error": "Not a guild channel", "status": "invalid_channel"}
+            if guild is not None:
+                if not hasattr(channel, "permissions_for"):
+                    return {"success": False, "error": "Not a text channel", "status": "invalid_channel"}
 
-            # Check permissions
-            if not hasattr(channel, "permissions_for"):
-                return {"success": False, "error": "Not a text channel", "status": "invalid_channel"}
+                try:
+                    perms = channel.permissions_for(guild.me)
+                except (AttributeError, TypeError, discord.Forbidden):
+                    return {"success": False, "error": "Cannot check permissions", "status": "perm_check_failed"}
 
-            try:
-                perms = channel.permissions_for(guild.me)
-            except (AttributeError, TypeError, discord.Forbidden):
-                return {"success": False, "error": "Cannot check permissions", "status": "perm_check_failed"}
-
-            if not perms.send_messages:
-                return {"success": False, "error": "Bot lacks send_messages permission", "status": "permission_denied"}
+                if not perms.send_messages:
+                    return {"success": False, "error": "Bot lacks send_messages permission", "status": "permission_denied"}
 
             # Try to fetch the original message for MessageReference
             original_msg = None
             with contextlib.suppress(Exception):
                 original_msg = await asyncio.wait_for(channel.fetch_message(message_id), timeout=10.0)
 
-            # Build reply
-            if original_msg:
-                ref = original_msg.to_reference()
-                msg = await asyncio.wait_for(channel.send(content, reference=ref), timeout=30.0)
-            else:
-                # Fallback: send without reference
-                msg = await asyncio.wait_for(channel.send(content), timeout=30.0)
-
-            # Archive in MessageStore
-            if self._message_store and self._config.guild_archive_enabled:
-                try:
-                    bot_user = bot.user
-                    channel_name = getattr(channel, "name", None)
-                    await self._message_store.insert_message(
-                        discord_message_id=msg.id,
-                        channel_id=channel.id,
-                        guild_id=guild.id,
-                        content=msg.content or "",
-                        channel_name=channel_name,
-                        channel_type=str(getattr(channel, "type", "text")),
-                        author_id=bot_user.id if bot_user else 0,
-                        author_username=bot_user.name if bot_user else "bot",
-                        author_display_name=bot_user.display_name if bot_user else "Bot",
-                        author_is_bot=True,
-                        is_own_bot=True,
-                        direction="outbound",
-                        reply_to_message_id=message_id,
-                        metadata={"jump_url": msg.jump_url} if msg.jump_url else None,
-                    )
-                except (AttributeError, TypeError, ValueError, discord.HTTPException) as e:
-                    logger.debug("Failed to archive reply in MessageStore: %s", e)
+            # A deleted original still gets the message, only not as a reply
+            ref = {"reference": original_msg.to_reference()} if original_msg else {}
+            msg = await asyncio.wait_for(channel.send(content, allowed_mentions=self._mentions(), **ref), timeout=30.0)
 
             await self._audit_store.record(
                 event_type=EVENT_DASHBOARD_REPLY_SUCCESS,
@@ -755,7 +648,7 @@ class DashboardServices:
                 target_channel_id=channel_id,
                 target_guild_id=guild.id if guild else None,
                 message_id=msg.id,
-                content_preview=content[:200],
+                content_preview=content,
                 metadata={"message_id": str(msg.id), "reply_to_message_id": message_id},
             )
             return {"success": True, "status": "sent", "message_id": str(msg.id)}
@@ -769,7 +662,7 @@ class DashboardServices:
                 actor_user_agent=user_agent,
                 target_channel_id=channel_id,
                 error_code="forbidden",
-                content_preview=content[:200],
+                content_preview=content,
             )
             return {"success": False, "error": "Bot lacks permission to send", "status": "forbidden"}
         except (discord.HTTPException, discord.NotFound, discord.Forbidden, AttributeError, TypeError, ValueError) as e:
@@ -781,7 +674,7 @@ class DashboardServices:
                 actor_user_agent=user_agent,
                 target_channel_id=channel_id,
                 error_code="send_failed",
-                content_preview=content[:200],
+                content_preview=content,
                 metadata={"error": str(e)},
             )
             return {"success": False, "error": f"Failed to send reply: {e}", "status": "send_failed"}
@@ -790,8 +683,9 @@ class DashboardServices:
         self,
         channel_id: int,
         limit: int = 50,
+        after_id: int | None = None,
     ) -> dict[str, Any]:
-        """Fetch live messages from Discord for a channel, inserting into MessageStore."""
+        """Fetch live messages from Discord for a channel, oldest first, inserting into MessageStore."""
         bot = self._bot
         if bot is None:
             return {"messages": [], "error": "bot not ready"}
@@ -813,14 +707,12 @@ class DashboardServices:
 
             messages = []
             try:
-
-                async def _fetch_history_coro():
-                    return [m async for m in channel.history(limit=limit, oldest_first=False)]
-
-                history = await asyncio.wait_for(_fetch_history_coro(), timeout=15.0)
+                after = discord.Object(id=after_id) if after_id else None
+                async with asyncio.timeout(15):
+                    history = [m async for m in channel.history(limit=limit, after=after, oldest_first=False)]
             except discord.Forbidden:
                 return {"messages": [], "error": "forbidden"}
-            except (AttributeError, TypeError, ValueError, discord.HTTPException) as e:
+            except (AttributeError, TypeError, ValueError, TimeoutError, discord.HTTPException) as e:
                 return {"messages": [], "error": str(e)}
 
             # Process in reverse (oldest first for display, but we store in order)
@@ -898,295 +790,115 @@ class DashboardServices:
             logger.warning("live_channel_messages failed: %s", e)
             return {"messages": [], "error": str(e)}
 
-    async def live_dm_messages(
-        self,
-        channel_id: int,
-        limit: int = 50,
-    ) -> dict[str, Any]:
-        """Fetch live DM messages from Discord."""
+    async def dm_channel(self, some_id: int) -> discord.DMChannel | None:
+        """The DM channel with this ID, or with this person. [REH]
+
+        After a restart no DM channel is in memory until someone writes, so Discord is asked.
+        """
         bot = self._bot
         if bot is None:
-            return {"messages": [], "error": "bot not ready"}
-
+            return None
+        channel = bot.get_channel(some_id)
         try:
-            channel = bot.get_channel(channel_id)
-            if channel is None:
-                # Try private channels
-                for pc in bot.private_channels:
-                    if pc.id == channel_id:
-                        channel = pc
-                        break
-            if channel is None:
-                return {"messages": [], "error": "DM channel not found"}
+            async with asyncio.timeout(10):
+                if channel is None:
+                    with contextlib.suppress(discord.NotFound, discord.Forbidden):
+                        channel = await bot.fetch_channel(some_id)
+                if channel is None:
+                    user = bot.get_user(some_id) or await bot.fetch_user(some_id)
+                    channel = user.dm_channel or await user.create_dm()
+        except (discord.DiscordException, TimeoutError) as e:
+            logger.debug("No DM channel for %s: %s", some_id, e)
+            return None
+        return channel if isinstance(channel, discord.DMChannel) else None
 
-            messages = []
-            try:
-
-                async def _fetch_history_coro():
-                    return [m async for m in channel.history(limit=limit, oldest_first=False)]
-
-                history = await asyncio.wait_for(_fetch_history_coro(), timeout=15.0)
-            except (discord.Forbidden, discord.HTTPException, asyncio.TimeoutError, AttributeError, TypeError) as e:
-                return {"messages": [], "error": str(e)}
-
-            for msg in reversed(history):
-                author = msg.author
-                attachments = []
-                if msg.attachments:
-                    attachments = [{"id": str(a.id), "filename": a.filename, "url": a.url, "size": a.size} for a in msg.attachments]
-                embeds = []
-                if msg.embeds:
-                    for e in msg.embeds[:5]:
-                        embeds.append(
-                            {
-                                "type": str(e.type),
-                                "title": e.title,
-                                "description": e.description[:300] if e.description else None,
-                                "url": e.url,
-                            },
-                        )
-
-                msg_dict = {
-                    "id": str(msg.id),
-                    "discord_message_id": str(msg.id),
-                    "channel_id": str(channel_id),
-                    "author_id": str(author.id),
-                    "author_username": author.name,
-                    "author_display_name": author.display_name,
-                    "author_avatar_url": str(author.display_avatar.url) if author.display_avatar else None,
-                    "author_is_bot": author.bot,
-                    "is_own_bot": bot.user and author.id == bot.user.id,
-                    "direction": "outbound" if bot.user and author.id == bot.user.id else "inbound",
-                    "content": msg.content or "",
-                    "channel_type": "private",
-                    "created_at": msg.created_at.strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
-                    "edited_at": msg.edited_at.strftime("%Y-%m-%dT%H:%M:%S.%fZ") if msg.edited_at else None,
-                    "reply_to_message_id": str(msg.reference.message_id) if msg.reference and msg.reference.message_id else None,
-                    "attachments": attachments,
-                    "embeds": embeds,
-                    "jump_url": msg.jump_url,
-                }
-                messages.append(msg_dict)
-
-                # Archive
-                if self._config.dm_archive_enabled:
-                    try:
-                        await self._dm_store.upsert_user(
-                            user_id=author.id,
-                            username=author.name,
-                            global_name=getattr(author, "global_name", None),
-                            display_name=author.display_name,
-                            is_bot=author.bot,
-                        )
-                        await self._dm_store.add_message(
-                            message_id=msg.id,
-                            channel_id=msg.channel.id,
-                            author_id=author.id,
-                            content=msg.content or "",
-                            clean_content=msg.clean_content if hasattr(msg, "clean_content") else msg.content,
-                            is_bot_author=(bot.user and author.id == bot.user.id),
-                            reply_to_message_id=msg.reference.message_id if msg.reference else None,
-                            jump_url=msg.jump_url,
-                        )
-                    except (AttributeError, TypeError, ValueError, discord.HTTPException) as e:
-                        logger.debug("Failed to archive live DM: %s", e)
-
-                    if self._message_store:
-                        try:
-                            await self._message_store.insert_message(
-                                discord_message_id=msg.id,
-                                channel_id=msg.channel.id,
-                                content=msg.content or "",
-                                channel_type="private",
-                                author_id=author.id,
-                                author_username=author.name,
-                                author_display_name=author.display_name,
-                                author_avatar_url=str(author.display_avatar.url) if author.display_avatar else None,
-                                author_is_bot=author.bot,
-                                is_own_bot=bot.user and author.id == bot.user.id,
-                                direction="outbound" if bot.user and author.id == bot.user.id else "inbound",
-                                created_at=msg.created_at.strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
-                                reply_to_message_id=msg.reference.message_id if msg.reference and msg.reference.message_id else None,
-                                attachments=attachments,
-                                embeds=embeds,
-                                metadata={"jump_url": msg.jump_url} if msg.jump_url else None,
-                            )
-                            await self._message_store.upsert_dm_thread(
-                                dm_channel_id=msg.channel.id,
-                                user_id=author.id,
-                                username=author.name,
-                                display_name=author.display_name,
-                                avatar_url=str(author.display_avatar.url) if author.display_avatar else None,
-                                last_message_id=msg.id,
-                                last_message_at=msg.created_at.strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
-                            )
-                        except (AttributeError, TypeError, ValueError, discord.HTTPException) as e:
-                            logger.debug("Failed to archive live DM in MessageStore: %s", e)
-
-            return {"messages": messages, "count": len(messages)}
-        except (AttributeError, TypeError, ValueError, RuntimeError, discord.HTTPException) as e:
-            logger.warning("live_dm_messages failed: %s", e)
-            return {"messages": [], "error": str(e)}
-
-    async def record_dm_message(self, message) -> None:
-        """Record an incoming DM to the bot (called from on_message event)."""
-        if not self._config.dm_archive_enabled:
-            return
-        # Only archive DMs where bot is involved
-        is_dm = hasattr(message.channel, "recipient") or (hasattr(message.channel, "type") and str(message.channel.type) == "private")
-        if not is_dm:
-            return
+    async def sync_dm(self, channel: discord.DMChannel, limit: int = 50, after_id: int | None = None) -> None:
+        """Copy the newest messages of a DM, from both sides, into the archive. [REH]"""
+        after = discord.Object(id=after_id) if after_id else None
         try:
-            bot_user = self._bot.user if self._bot else None
-            if bot_user is None:
-                logger.debug("DM archive skipped: bot user not ready")
-                return
-            if message.author.id == bot_user.id:
-                return  # Skip bot's own messages for incoming archive
+            async with asyncio.timeout(15):
+                history = [m async for m in channel.history(limit=limit, after=after, oldest_first=False)]
+        except (discord.DiscordException, TimeoutError) as e:
+            logger.warning("Could not read DM %s from Discord, showing the archive: %s", channel.id, e)
+            return
+        for message in reversed(history):
+            await self.record_dm_message(message)
 
-            await self._dm_store.upsert_user(
-                user_id=message.author.id,
-                username=message.author.name,
-                global_name=getattr(message.author, "global_name", None),
-                display_name=message.author.display_name,
-                is_bot=message.author.bot,
-            )
+    async def record_dm_message(self, message: discord.Message) -> None:
+        """Archive one DM, from either side, under the person the bot talks with. [REH]"""
+        me = self._bot.user if self._bot else None
+        if not self._config.dm_archive_enabled or me is None or not isinstance(message.channel, discord.DMChannel):
+            return
+        author, channel = message.author, message.channel
+        own = author.id == me.id
+        if channel.recipient is None and own:  # discord.py names no recipient on a live message
+            channel = await self.dm_channel(channel.id) or channel
+        person = channel.recipient or (None if own else author)
+        created_at = _iso(message.created_at)
+        reply_to = message.reference.message_id if message.reference else None
+        try:
+            if person:
+                await self._dm_store.upsert_user(
+                    user_id=person.id,
+                    username=person.name,
+                    global_name=person.global_name,
+                    display_name=person.display_name,
+                    is_bot=person.bot,
+                )
             await self._dm_store.add_message(
                 message_id=message.id,
-                channel_id=message.channel.id,
-                author_id=message.author.id,
+                channel_id=channel.id,
+                author_id=author.id,
                 content=message.content,
                 clean_content=message.clean_content,
-                is_bot_author=False,
-                reply_to_message_id=message.reference.message_id if message.reference else None,
+                created_at=created_at,
+                is_bot_author=own,
+                reply_to_message_id=reply_to,
                 has_attachments=bool(message.attachments),
                 has_embeds=bool(message.embeds),
                 jump_url=message.jump_url,
             )
-
-            # Also archive in unified MessageStore
-            if self._message_store:
-                try:
-                    attachments = []
-                    if message.attachments:
-                        attachments = [{"id": str(a.id), "filename": a.filename, "url": a.url, "size": a.size} for a in message.attachments]
-                    embeds = []
-                    if message.embeds:
-                        for e in message.embeds[:5]:
-                            embeds.append(
-                                {
-                                    "type": str(e.type),
-                                    "title": e.title,
-                                    "url": e.url,
-                                },
-                            )
-                    await self._message_store.insert_message(
-                        discord_message_id=message.id,
-                        channel_id=message.channel.id,
-                        content=message.content or "",
-                        channel_type="private",
-                        author_id=message.author.id,
-                        author_username=message.author.name,
-                        author_display_name=message.author.display_name,
-                        author_avatar_url=str(message.author.display_avatar.url) if message.author.display_avatar else None,
-                        author_is_bot=message.author.bot,
-                        is_own_bot=False,
-                        direction="inbound",
-                        created_at=message.created_at.strftime("%Y-%m-%dT%H:%M:%S.%fZ") if message.created_at else None,
-                        edited_at=message.edited_at.strftime("%Y-%m-%dT%H:%M:%S.%fZ") if message.edited_at else None,
-                        reply_to_message_id=message.reference.message_id if message.reference and message.reference.message_id else None,
-                        attachments=attachments,
-                        embeds=embeds,
-                        metadata={"jump_url": message.jump_url} if message.jump_url else None,
-                    )
-
-                    # Upsert DM thread
-                    await self._message_store.upsert_dm_thread(
-                        dm_channel_id=message.channel.id,
-                        user_id=message.author.id,
-                        username=message.author.name,
-                        display_name=message.author.display_name,
-                        avatar_url=str(message.author.display_avatar.url) if message.author.display_avatar else None,
-                        last_message_id=message.id,
-                        last_message_at=message.created_at.strftime("%Y-%m-%dT%H:%M:%S.%fZ") if message.created_at else None,
-                        increment_count=True,
-                    )
-                except (AttributeError, TypeError, ValueError, discord.HTTPException) as e:
-                    logger.debug("Failed to archive DM in MessageStore: %s", e)
-
-        except (AttributeError, TypeError, ValueError, RuntimeError) as e:
-            logger.warning("Failed to archive DM message: %s", e)
-
-    async def record_guild_message(self, message) -> None:
-        """Record a guild message into the unified MessageStore."""
-        if not self._config.guild_archive_enabled:
-            return
-        if not self._message_store:
-            return
-
-        # Only guild channels (not DMs)
-        is_dm = hasattr(message.channel, "recipient") or (hasattr(message.channel, "type") and str(message.channel.type) == "private")
-        if is_dm:
-            return
-
-        try:
-            bot_user = self._bot.user if self._bot else None
-            is_own = bot_user is not None and message.author.id == bot_user.id
-            direction = "outbound" if is_own else "inbound"
-
-            guild = getattr(message.channel, "guild", None)
-            guild_id = guild.id if guild else None
-            channel_name = getattr(message.channel, "name", None)
-            channel_type = str(getattr(message.channel, "type", "text"))
-
-            attachments = []
-            if message.attachments:
-                attachments = [
-                    {
-                        "id": str(a.id),
-                        "filename": a.filename,
-                        "url": a.url,
-                        "size": a.size,
-                        "content_type": a.content_type,
-                    }
-                    for a in message.attachments
-                ]
-
-            embeds = []
-            if message.embeds:
-                for e in message.embeds[:5]:
-                    embeds.append(
-                        {
-                            "type": str(e.type),
-                            "title": e.title,
-                            "description": e.description[:200] if e.description else None,
-                            "url": e.url,
-                        },
-                    )
-
-            await self._message_store.insert_message(
+            if self._message_store is None:
+                return
+            is_new = await self._message_store.insert_message(
                 discord_message_id=message.id,
-                channel_id=message.channel.id,
-                guild_id=guild_id,
-                content=message.content or "",
-                channel_name=channel_name,
-                channel_type=channel_type,
-                author_id=message.author.id,
-                author_username=message.author.name,
-                author_display_name=message.author.display_name,
-                author_avatar_url=str(message.author.display_avatar.url) if message.author.display_avatar else None,
-                author_is_bot=message.author.bot,
-                is_own_bot=is_own,
-                direction=direction,
-                created_at=message.created_at.strftime("%Y-%m-%dT%H:%M:%S.%fZ") if message.created_at else None,
-                edited_at=message.edited_at.strftime("%Y-%m-%dT%H:%M:%S.%fZ") if message.edited_at else None,
-                reply_to_message_id=message.reference.message_id if message.reference and message.reference.message_id else None,
-                attachments=attachments,
-                embeds=embeds,
-                metadata={"jump_url": message.jump_url} if message.jump_url else None,
+                channel_id=channel.id,
+                content=message.content,
+                channel_type="private",
+                author_id=author.id,
+                author_username=author.name,
+                author_display_name=author.display_name,
+                author_avatar_url=author.display_avatar.url,
+                author_is_bot=author.bot,
+                is_own_bot=own,
+                direction="outbound" if own else "inbound",
+                created_at=created_at,
+                edited_at=_iso(message.edited_at),
+                reply_to_message_id=reply_to,
+                attachments=[{"id": str(a.id), "filename": a.filename, "url": a.url, "size": a.size} for a in message.attachments],
+                embeds=[
+                    {
+                        "type": str(e.type),
+                        "title": e.title,
+                        "description": e.description[:300] if e.description else None,
+                        "url": e.url,
+                    }
+                    for e in message.embeds[:5]
+                ],
+                metadata={"jump_url": message.jump_url},
             )
-        except (AttributeError, TypeError, ValueError, discord.HTTPException) as e:
-            logger.debug("Failed to archive guild message: %s", e)
+            if is_new and person:
+                await self._message_store.upsert_dm_thread(
+                    dm_channel_id=channel.id,
+                    user_id=person.id,
+                    username=person.name,
+                    display_name=person.display_name,
+                    avatar_url=person.display_avatar.url,
+                    last_message_id=message.id,
+                    last_message_at=created_at,
+                )
+        except (sqlite3.Error, AttributeError, TypeError, ValueError) as e:
+            logger.warning("Failed to archive DM message: %s", e)
 
 
 def _uptime(bot) -> int:
@@ -1212,6 +924,10 @@ def _format_uptime(seconds: int) -> str:
         parts.append(f"{minutes}m")
     parts.append(f"{secs}s")
     return " ".join(parts)
+
+
+def _iso(moment: datetime | None) -> str | None:
+    return moment.strftime("%Y-%m-%dT%H:%M:%S.%fZ") if moment else None
 
 
 def _iso_now() -> str:

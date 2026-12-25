@@ -40,7 +40,6 @@ class DashboardConfig:
     port: int = DEFAULT_PORT
     public_bind: bool = False
     auth_token: str | None = None
-    session_secret: str | None = None
     owner_ids: set[int] = field(default_factory=set)
     rate_limit_sends_per_minute: int = DEFAULT_RATE_LIMIT_SENDS_PER_MINUTE
     max_message_chars: int = DEFAULT_MAX_MESSAGE_CHARS
@@ -118,7 +117,6 @@ def load_dashboard_config() -> DashboardConfig:
     port = _safe_int(os.getenv("DASHBOARD_PORT"), DEFAULT_PORT, "DASHBOARD_PORT")
     public_bind = _parse_bool_str(os.getenv("DASHBOARD_PUBLIC_BIND"), False)
     auth_token = os.getenv("DASHBOARD_AUTH_TOKEN") or None
-    session_secret = os.getenv("DASHBOARD_SESSION_SECRET") or None
     owner_ids = _parse_ids(os.getenv("DASHBOARD_OWNER_IDS"))
 
     # Merge DASHBOARD_OWNER_IDS with existing OWNER_IDS if available
@@ -209,20 +207,12 @@ def load_dashboard_config() -> DashboardConfig:
         logger.error("DASHBOARD_ENABLED=true but DASHBOARD_AUTH_TOKEN is not set. Dashboard will NOT start. Set DASHBOARD_AUTH_TOKEN to a strong random value.")
         enabled = False
 
-    if enabled and not session_secret:
-        # Never log the value: the JSONL sink keeps it on disk, and it signs logins. [SFT]
-        import secrets
-
-        session_secret = secrets.token_hex(32)
-        logger.warning("DASHBOARD_SESSION_SECRET not set. Generated a one-time session secret, so logins end at the next restart. Set DASHBOARD_SESSION_SECRET in .env for persistent sessions.")
-
     cfg = DashboardConfig(
         enabled=enabled,
         host=host,
         port=port,
         public_bind=public_bind,
         auth_token=auth_token,
-        session_secret=session_secret,
         owner_ids=owner_ids,
         rate_limit_sends_per_minute=rate_limit,
         max_message_chars=max_chars,

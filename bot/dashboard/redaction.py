@@ -95,21 +95,20 @@ def redact_secrets(text: str) -> str:
     return _PASSWORD_RE.sub(_replace_password, result)
 
 
-def make_preview(text: str, max_chars: int = 200) -> str:
-    """Truncate and redact content for preview display.
+def make_preview(text: str, max_chars: int = 200, redact: bool = True) -> str:
+    """Redact, then truncate, content for preview display: a key cut in half matches nothing.
 
     Args:
         text: The raw content string.
         max_chars: Maximum preview length (default: 200).
+        redact: Hide secrets (DASHBOARD_REDACT_SECRETS).
 
     Returns:
-        Redacted and possibly truncated string.
+        The preview, possibly truncated.
 
     """
-    redacted = redact_secrets(text or "")
-    if len(redacted) > max_chars:
-        return redacted[:max_chars] + "..."
-    return redacted
+    shown = redact_secrets(text or "") if redact else text or ""
+    return shown[:max_chars] + "..." if len(shown) > max_chars else shown
 
 
 def sanitize_for_html(text: str) -> str:

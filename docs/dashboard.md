@@ -8,7 +8,7 @@ The dashboard provides:
 
 - **Bot health and metrics** — uptime, guild count, latency, audit event count, cog list, feature flags
 - **Guild inventory** — connected servers with member counts, channel counts, permission summaries, and categorized channel listings
-- **Unified message archive** — real-time live ingest of all bot-visible messages (guild + DM) into a single MessageStore, plus a separate legacy DMStore
+- **Message archive** — DMs are stored live, from both sides. Server channels come from the server archive, or straight from Discord when that is off
 - **Historical backfill** — on-demand or automatic backfill of channel, guild, and DM message history, respecting Discord permissions
 - **Audit log** — append-only, filterable, paginated event log for all dashboard actions and bot events
 - **DM archive** — bot-visible DM conversations (users who DMed the bot or received DMs from the bot)
@@ -50,7 +50,6 @@ All settings are controlled via environment variables in `.env`:
 | `DASHBOARD_HOST` | `127.0.0.1` | Bind address |
 | `DASHBOARD_PORT` | `8011` | Bind port |
 | `DASHBOARD_PUBLIC_BIND` | `false` | When `true`, binds to `DASHBOARD_HOST` instead of forcing `127.0.0.1` |
-| `DASHBOARD_SESSION_SECRET` | _(auto-generated)_ | Session signing key. Auto-generated if unset (printed once to console) |
 | `DASHBOARD_OWNER_IDS` | _(falls back to `OWNER_IDS`)_ | Comma-separated Discord user IDs allowed to access the dashboard |
 | `DASHBOARD_MESSAGE_DB_PATH` | `./data/dashboard_messages.db` | SQLite path for unified MessageStore (guild + DM messages) |
 | `DASHBOARD_AUDIT_DB_PATH` | `./data/dashboard_audit.db` | SQLite path for audit log |
@@ -71,7 +70,7 @@ All settings are controlled via environment variables in `.env`:
 | `DASHBOARD_MESSAGE_RETENTION_DAYS` | `180` | Soft-delete message store records older than this |
 | `DASHBOARD_DM_RETENTION_DAYS` | `180` | Soft-delete DM records older than this |
 | `DASHBOARD_AUDIT_RETENTION_DAYS` | `180` | Delete audit records older than this |
-| `DASHBOARD_SESSION_TTL_HOURS` | `8` | Session lifetime in hours |
+| `DASHBOARD_SESSION_TTL_HOURS` | `8` | Session lifetime in hours. Logins live in memory, so a restart ends them too |
 | `DASHBOARD_SHOW_MESSAGE_PREVIEWS` | `true` | Show message previews in audit log and DM viewer |
 | `DASHBOARD_STATIC_CACHE_SECONDS` | `300` | Cache-Control max-age for static assets |
 
@@ -139,16 +138,16 @@ Then configure nginx/Caddy with HTTPS + basic auth/OIDC in front of `http://127.
 - Permission-checked: bot must have `send_messages` and `read_message_history` in the target channel
 - DM sends require the target user to share a guild with the bot or have open DMs
 - Every send attempt is audited (requested → success/failure with reason)
-- Sent messages are archived in both the MessageStore and DMStore (for DM sends)
-- Mentions can be suppressed via `DASHBOARD_SUPPRESS_MENTIONS`
-- @everyone mentions are blocked unless `DASHBOARD_ALLOW_EVERYONE_MENTIONS` is true
+- Sent messages are archived when Discord reports them back, like any other message
+- People and roles can be pinged. @everyone and @here ping only when `DASHBOARD_ALLOW_EVERYONE_MENTIONS` is true or `DASHBOARD_SUPPRESS_MENTIONS` is false
+- Everything else the bot sends pings people only, never @everyone or a role; admin alerts are the exception
 
 ### Reply Behavior
 
 - Uses Discord `MessageReference` when the original message can be fetched
 - If the original message cannot be fetched, sends a plain message (no reference)
 - Validates the target message exists in the specified channel
-- Falls back to legacy send if MessageReference construction fails
+- Works in server channels and in DMs
 - Reply attempts are audited separately from plain sends (requested → success/failure)
 - The reply endpoint resolves `channel_id` from the MessageStore if not provided in the request body
 
@@ -160,7 +159,7 @@ Then configure nginx/Caddy with HTTPS + basic auth/OIDC in front of `http://127.
 - **CSRF protection**: All POST endpoints require a CSRF token (from session or `X-CSRF-Token` header)
 - **Rate limiting**: Token-bucket rate limiter on DM/guild message sends (per actor+target pair)
 - **IP hashing**: Source IPs are SHA-256 hashed (12-char prefix) in audit logs
-- **Content redaction**: Discord tokens, OpenAI keys, API keys, bearer tokens, passwords, and private keys are regex-redacted in audit log previews and stored content
+- **Content redaction**: Discord tokens, OpenAI keys, API keys, bearer tokens, passwords, and private keys are regex-redacted in audit log previews (`DASHBOARD_REDACT_SECRETS`). Archived messages are kept as written
 - **No secrets in UI**: Auth tokens, API keys, session secrets, and full exception traces are never exposed to the frontend. The `/api/static-config` endpoint deliberately omits all secrets.
 - **Permission checks**: Guild/channel sends verify bot has `send_messages` and `read_message_history` permission
 - **DM scope**: Only bot-participant DMs are archived; no scraping of private user data
@@ -213,15 +212,15 @@ Then configure nginx/Caddy with HTTPS + basic auth/OIDC in front of `http://127.
 
 | Method | Path | Description |
 |---|---|---|
-| `GET` | `/api/channels/{channel_id}/messages` | Paginated message history from MessageStore. Supports `before_id`, `after_id`, `auto_backfill=true` (live fetch if store empty) |
+| `GET` | `/api/channels/{channel_id}/messages` | Paginated message history from MessageStore. Supports `before_id`, `after_id`. Without the server archive the first page copies what is new from Discord first (`auto_backfill=true`) |
 
 ### DMs (authenticated)
 
 | Method | Path | Description |
 |---|---|---|
 | `GET` | `/api/dms` | List DM threads (from MessageStore or legacy DMStore) |
-| `GET` | `/api/dms/{user_id_or_channel_id}/messages` | Paginated DM messages for a user/channel, with live fallback and auto-backfill |
-| `GET` | `/api/dms/{user_id}` | Legacy — DM messages by user ID (DMStore only) |
+| `GET` | `/api/dms/{user_id_or_channel_id}/messages` | Paginated DM messages from both sides, by channel or person. The first page copies what is new from Discord first; `after_id` returns only newer messages |
+| `GET` | `/api/dms/{user_id_or_channel_id}` | Same as above |
 
 ### Message Search (authenticated)
 
@@ -234,9 +233,8 @@ Then configure nginx/Caddy with HTTPS + basic auth/OIDC in front of `http://127.
 | Method | Path | Description |
 |---|---|---|
 | `POST` | `/api/channels/{channel_id}/send` | Send a message to a guild channel |
-| `POST` | `/api/dms/{user_id_or_channel_id}/send` | Send a DM via channel ID (resolves user from DM channel) |
+| `POST` | `/api/dms/{user_id_or_channel_id}/send` | Send a DM, by channel or person |
 | `POST` | `/api/messages/{message_id}/reply` | Reply to a specific message (uses MessageReference). `channel_id` in body is optional (resolved from store) |
-| `POST` | `/api/dms/{user_id}/send` | Legacy — send DM to a user by ID |
 | `POST` | `/api/guilds/{guild_id}/channels/{channel_id}/send` | Legacy — send guild message |
 
 ### Backfill (authenticated, CSRF required)
@@ -371,8 +369,8 @@ bot/dashboard/
 ### Integration Points
 
 - Dashboard observes bot state through `DashboardServices` (narrow interface)
-- Live message archiving hooks into `on_message` for DMChannel and guild text channel messages
+- `on_message` stores every DM, the person's and the bot's own
 - Audit store is separate from other SQLite databases
 - BackfillService uses Discord `channel.history()` for message fetching
-- MessageStore and DMStore are dual-fed: both capture new messages in `on_message`, and sent messages archive to both
+- MessageStore feeds the pages. DMStore gets the same DMs and only fills in when the MessageStore cannot answer
 - No circular imports: dashboard imports from bot core, not vice versa

@@ -102,32 +102,14 @@ class TestMessageStoreInsertAndRetrieve:
 
 
 class TestMessageStoreDuplicateInsert:
-    """Inserting the same discord_message_id twice succeeds (no constraint on ID column)."""
+    """A message stored again is updated, not doubled."""
 
-    async def test_duplicate_not_ignored(self, msg_store) -> None:
-        """The messages table has no UNIQUE constraint on discord_message_id,
-        so duplicate IDs are accepted. This is the current design.
-        """
-        inserted1 = await msg_store.insert_message(
-            discord_message_id=1002,
-            channel_id=2002,
-            content="First",
-            author_id=4002,
-        )
-        assert inserted1 is True
-
-        inserted2 = await msg_store.insert_message(
-            discord_message_id=1002,  # same ID — no constraint, so insert succeeds
-            channel_id=2002,
-            content="Second (different row_id)",
-            author_id=4002,
-        )
-        assert inserted2 is True  # Both inserts succeed
-
-        # Both rows exist — get_message_by_discord_id returns the first one
-        msg = await msg_store.get_message_by_discord_id(1002)
-        assert msg is not None
-        # Since LIMIT 1 is used, it returns whichever row is found first
+    async def test_same_id_updates_the_message(self, msg_store) -> None:
+        first = await msg_store.insert_message(discord_message_id=1002, channel_id=2002, content="First", author_id=4002)
+        again = await msg_store.insert_message(discord_message_id=1002, channel_id=2002, content="Edited", author_id=4002)
+        assert (first, again) == (True, False)
+        stored = await msg_store.get_channel_messages(2002)
+        assert [m["content"] for m in stored["messages"]] == ["Edited"]
 
 
 class TestMessageStoreGetChannelMessages:
@@ -552,7 +534,6 @@ class TestDashboardConfigDefaults:
         assert cfg.host == "127.0.0.1"
         assert cfg.port == 8011
         assert cfg.auth_token is None
-        assert cfg.session_secret is None
         assert cfg.owner_ids == set()
         assert cfg.rate_limit_sends_per_minute == 5
         assert cfg.max_message_chars == 1800
@@ -578,7 +559,6 @@ class TestDashboardConfigCustomEnv:
         monkeypatch.setenv("DASHBOARD_DM_RETENTION_DAYS", "365")
         monkeypatch.setenv("DASHBOARD_MESSAGE_DB_PATH", "/custom/path/msgs.db")
         monkeypatch.setenv("DASHBOARD_BACKFILL_DB_PATH", "/custom/path/bf.db")
-        monkeypatch.setenv("DASHBOARD_SESSION_SECRET", "my-secret-key")
 
         cfg = load_dashboard_config()
         assert cfg.enabled is True

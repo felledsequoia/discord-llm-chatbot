@@ -2603,7 +2603,7 @@ class LLMBot(commands.Bot):
                 self.logger.debug("Dashboard not enabled, skipping")
                 return
 
-            audit_store = AuditStore(db_path=cfg.audit_db_path, retention_days=cfg.audit_retention_days)
+            audit_store = AuditStore(db_path=cfg.audit_db_path, retention_days=cfg.audit_retention_days, redact_secrets=cfg.redact_secrets)
             await audit_store.initialize()
 
             dm_store = DMStore(
@@ -2615,19 +2615,21 @@ class LLMBot(commands.Bot):
             else:
                 dm_store._initialized = True  # Skip DM operations
 
+            message_store = MessageStore(
+                db_path=cfg.message_db_path or "./data/dashboard_messages.db",
+                retention_days=cfg.message_retention_days or cfg.dm_retention_days,
+                dm_retention_days=cfg.dm_retention_days,
+            )
+            if cfg.dm_archive_enabled or cfg.guild_archive_enabled:
+                await message_store.initialize()
+
             services = DashboardServices(
                 bot=self,
                 config=cfg,
                 audit_store=audit_store,
                 dm_store=dm_store,
+                message_store=message_store,
             )
-
-            message_store = MessageStore(
-                db_path=cfg.message_db_path or "./data/dashboard_messages.db",
-                retention_days=cfg.message_retention_days or cfg.dm_retention_days,
-            )
-            if cfg.dm_archive_enabled or cfg.guild_archive_enabled:
-                await message_store.initialize()
 
             backfill_store = BackfillJobStore(
                 db_path=cfg.backfill_db_path or "./data/dashboard_backfill.db",
@@ -2664,7 +2666,7 @@ class LLMBot(commands.Bot):
             self.logger.error(f"Dashboard startup failed: {e}", exc_info=True)
 
     async def _record_dm_message(self, message) -> None:
-        """Record an incoming DM to the bot via dashboard DM store."""
+        """Archive a DM, the person's or our own, for the dashboard."""
         server = getattr(self, "_dashboard_server", None)
         if server is None:
             return
