@@ -250,7 +250,7 @@ def ytdlp(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
 async def test_ytdlp_is_asked_once_and_never_for_a_playlist(ytdlp) -> None:
     calls = ytdlp("""echo '{"id": "x", "formats": [{"format_id": "1"}]}'""")
     assert await yt._run_ytdlp_probe(VIDEO, 10) == await yt._run_ytdlp_probe(VIDEO, 10) == {"id": "x", "formats": [{"format_id": "1"}]}
-    assert calls.read_text().splitlines() == [f"--dump-single-json --skip-download --no-playlist --quiet --no-warnings -- {URL}"]
+    assert calls.read_text().splitlines() == [f"--dump-single-json --skip-download --no-playlist --quiet --no-warnings --extractor-args youtube:player_skip=js --ignore-no-formats-error -- {URL}"]
 
 
 @pytest.mark.parametrize("script", ["echo 'ERROR: private' >&2; exit 1", "echo 'not json'", "echo null", "sleep 30"])

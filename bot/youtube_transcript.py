@@ -109,6 +109,7 @@ async def _run_ytdlp_probe(video_id: str, timeout_s: float) -> dict[str, Any] | 
     if not ytdlp_bin:
         return None
     cmd = [ytdlp_bin, "--dump-single-json", "--skip-download", "--no-playlist", "--quiet", "--no-warnings"]
+    cmd += [*ytdlp_probe_cache.QUICK_YOUTUBE, "--ignore-no-formats-error"]
     if browser:
         cmd += ["--cookies-from-browser", browser]
     elif cookie_file:

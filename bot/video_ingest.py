@@ -11,6 +11,7 @@ import os
 import re
 import shutil
 import tempfile
+import time
 import urllib.request
 from collections.abc import Callable
 from contextvars import ContextVar
@@ -645,10 +646,10 @@ class VideoIngestionManager:
             vcodec = (fmt.get("vcodec") or "").lower()
             acodec = (fmt.get("acodec") or "").lower()
             format_id = (fmt.get("format_id") or "").lower()
-            # Skip if explicitly no audio codec AND not an audio-only format
+            # "none" is no sound for sure, as in YouTube's sheets of preview pictures.
             # HLS audio streams may have acodec=None but vcodec='none' and 'audio' in format_id [REH]
             is_audio_hint = "audio" in format_id or vcodec in ("", "none")
-            if acodec == "none" and not is_audio_hint:
+            if acodec == "none" and "audio" not in format_id:
                 continue
             if not acodec and not is_audio_hint:
                 continue
@@ -656,6 +657,11 @@ class VideoIngestionManager:
                 audio_formats.append(fmt)
             elif acodec and acodec != "none":
                 muxed_formats.append(fmt)
+
+        def _language(fmt: dict[str, Any]) -> float:
+            """The original sound first: yt-dlp gives it 10 and a dub -1, which it also takes for unknown. [REH]"""
+            preference = fmt.get("language_preference")
+            return 1 if preference is None else -preference
 
         def _key(fmt: dict[str, Any]) -> tuple:
             abr = fmt.get("abr") or fmt.get("tbr") or float("inf")
@@ -667,6 +673,7 @@ class VideoIngestionManager:
             abr_pref_penalty = 0 if abr <= 96 else abr
             size = fmt.get("filesize") or fmt.get("filesize_approx") or float("inf")
             return (
+                _language(fmt),
                 abr_pref_penalty,
                 self._ext_rank(fmt.get("ext") or ""),
                 abr,
@@ -696,6 +703,7 @@ class VideoIngestionManager:
                 height_val = 0
             size = fmt.get("filesize") or fmt.get("filesize_approx") or float("inf")
             return (
+                _language(fmt),
                 abr_pref_penalty,
                 height_val,
                 size,
@@ -1009,7 +1017,7 @@ class VideoIngestionManager:
         identity = self._canonicalize_video_identity(url)
         signature = self._probe_cookie_signature(url)
         cached = ytdlp_probe_cache.get(identity, signature)
-        if cached is not None:
+        if cached is not None and self._has_sound(cached, url):
             logger.info("stt.ytdlp.probe.reuse identity=%s", identity[:60])
             self._log_probe_resolution(cached)
             return cached
@@ -1019,18 +1027,35 @@ class VideoIngestionManager:
             "stt.ytdlp.probe url=%s",
             url[:120] if url else "none",
         )
-        cmd = ["yt-dlp", "--dump-json", "--no-playlist", "--quiet", url]
-        cmd = self._augment_with_cookies(cmd, url)
-        stdout, _ = await self._run_subprocess(cmd, timeout_s, "yt-dlp metadata probe")
-        try:
-            metadata = json.loads(stdout.decode())
-        except json.JSONDecodeError as exc:
-            msg = f"Failed to parse yt-dlp metadata: {exc}"
-            raise VideoIngestError(msg) from exc
+        deadline = time.monotonic() + timeout_s
+        metadata: dict[str, Any] = {}
+        if self._get_expected_extractor(url) == "youtube":
+            try:
+                metadata = await self._ask_ytdlp(url, timeout_s, *ytdlp_probe_cache.QUICK_YOUTUBE)
+            except VideoIngestError as exc:
+                logger.info("stt.ytdlp.probe.quick_failed err=%s", str(exc)[:200])
+        if not self._has_sound(metadata, url):
+            metadata = await self._ask_ytdlp(url, deadline - time.monotonic())
 
         ytdlp_probe_cache.put(identity, signature, metadata)
         self._log_probe_resolution(metadata)
         return metadata
+
+    async def _ask_ytdlp(self, url: str, timeout_s: float, *options: str) -> dict[str, Any]:
+        cmd = self._augment_with_cookies(["yt-dlp", "--dump-json", "--no-playlist", "--quiet", *options, url], url)
+        stdout, _ = await self._run_subprocess(cmd, timeout_s, "yt-dlp metadata probe")
+        try:
+            return json.loads(stdout.decode())
+        except json.JSONDecodeError as exc:
+            msg = f"Failed to parse yt-dlp metadata: {exc}"
+            raise VideoIngestError(msg) from exc
+
+    def _has_sound(self, metadata: dict[str, Any], url: str) -> bool:
+        try:
+            self._select_audio_format(metadata, url)
+        except VideoIngestError:
+            return False
+        return True
 
     async def _download_audio(
         self,
@@ -1040,12 +1065,15 @@ class VideoIngestionManager:
         output_dir: Path,
         timeout_s: float,
         clip_s: float | None = None,
+        answer: dict[str, Any] | None = None,
     ) -> Path:
+        """Fetch one format, with the links in *answer* or else by asking the site again."""
         # Log the exact URL being downloaded for STT debugging [REH]
         logger.info(
-            "stt.ytdlp.download url=%s format=%s",
+            "stt.ytdlp.download url=%s format=%s links=%s",
             source_url[:120] if source_url else "none",
             format_id,
+            "known" if answer else "new",
         )
         out_template = output_dir / "%(id)s.%(ext)s"
         cmd = [
@@ -1079,7 +1107,12 @@ class VideoIngestionManager:
             # Section download runs through ffmpeg; Synology's /usr/bin/ffmpeg 4.1 exits 1 on it. [REH]
             if ffmpeg_bin := find_ffmpeg_bin():
                 cmd += ["--ffmpeg-location", ffmpeg_bin]
-        cmd.append(source_url)
+        if answer:
+            answer_file = output_dir / "answer.json"
+            answer_file.write_text(json.dumps(answer), encoding="utf-8")
+            cmd += ["--load-info-json", str(answer_file)]
+        else:
+            cmd.append(source_url)
         cmd = self._augment_with_cookies(cmd, source_url)
         stdout, _ = await self._run_subprocess(cmd, timeout_s, "yt-dlp download")
         filepath = stdout.decode().strip()
@@ -1334,16 +1367,22 @@ class VideoIngestionManager:
 
             with tempfile.TemporaryDirectory() as temp_dir:
                 temp_path = Path(temp_dir)
-                attempts = 2
-                for attempt in range(1, attempts + 1):
+                # The probe's answer has the links already, and asking the site again takes longer than
+                # the sound itself. It is asked when they are refused, as happens now and then. [PA][REH]
+                answer = {**metadata, "formats": [selected], "automatic_captions": {}, "subtitles": {}}
+                tries = (answer, None, None)
+                attempts = len(tries)
+                deadline = time.monotonic() + 2 * download_timeout
+                for attempt, known in enumerate(tries, 1):
                     try:
                         raw_download = await self._download_audio(
                             url_no_fragment,
                             fmt_id,
                             ext,
                             temp_path,
-                            download_timeout,
-                            **({"clip_s": duration} if clipped_from else {}),
+                            min(download_timeout, deadline - time.monotonic()),
+                            clip_s=duration if clipped_from else None,
+                            answer=known,
                         )
                         break
                     except VideoIngestError as exc:

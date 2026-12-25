@@ -1,11 +1,9 @@
 """Short-TTL, in-process cache for yt-dlp metadata payloads. [PA][RM][CMV]
 
-The YouTube STT path probes the same video **twice**: once from the caption-track
-resolver (``youtube_transcript._resolve_via_ytdlp_captions``) and again seconds
-later from the audio ingest stage (``video_ingest._probe_metadata``). Both are a
-``yt-dlp --dump-json`` subprocess against the same URL, and the first payload was
-thrown away when the video had no usable caption tracks -- so a YouTube job paid
-two cold metadata probes and could exhaust its budget before downloading a byte.
+The YouTube STT path needs the same video **twice**: for the caption tracks
+(``youtube_transcript._run_ytdlp_probe``) and, when there are none, seconds later
+for the sound (``video_ingest._probe_metadata``). Both are a ``yt-dlp --dump-json``
+subprocess against the same URL.
 
 This cache lets the second probe reuse the first payload. It is deliberately
 small and dumb:
@@ -39,6 +37,10 @@ DEFAULT_TTL_S = 90.0
 DEFAULT_MAX_ENTRIES = 8
 
 NO_COOKIES = "none"
+
+# For some of YouTube's formats yt-dlp solves a JavaScript puzzle, 3 s on the NAS. Captions
+# never need it and the sound hardly ever does. [PA]
+QUICK_YOUTUBE = ("--extractor-args", "youtube:player_skip=js")
 
 _cache: OrderedDict[tuple[str, str], tuple[float, dict[str, Any]]] = OrderedDict()
 

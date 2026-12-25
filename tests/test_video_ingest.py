@@ -231,7 +231,7 @@ async def test_fetch_uses_canonical_instagram_url_for_ytdlp(manager: VideoIngest
             ],
         }
 
-    async def fake_download(source_url, format_id, ext, output_dir, timeout_s):
+    async def fake_download(source_url, format_id, ext, output_dir, timeout_s, **_options):
         seen["download"] = source_url
         output = Path(output_dir) / f"DWjQyv_Dt4k.{ext}"
         output.write_bytes(b"data")
@@ -288,7 +288,7 @@ async def test_long_youtube_bypasses_audio_duration_cap(
 
     downloaded = {}
 
-    async def fake_download(source_url, format_id, ext, output_dir, timeout_s):
+    async def fake_download(source_url, format_id, ext, output_dir, timeout_s, **_options):
         downloaded["url"] = source_url
         output = Path(output_dir) / f"{youtube_id}.{ext}"
         output.write_bytes(b"data")
@@ -325,7 +325,7 @@ async def test_long_non_youtube_is_clipped_to_duration_cap(
             "formats": [{"format_id": "audio", "ext": "m4a", "vcodec": "none", "acodec": "mp4a", "url": "https://cdn.example.com/a.m4a", "filesize": 4}],
         }
 
-    async def fake_download(source_url, format_id, ext, output_dir, timeout_s, clip_s=None):
+    async def fake_download(source_url, format_id, ext, output_dir, timeout_s, clip_s=None, **_options):
         seen["clip_s"] = clip_s
         output = Path(output_dir) / f"longtiktok123.{ext}"
         output.write_bytes(b"data")
@@ -390,7 +390,7 @@ async def test_youtube_duration_cap_disabled_via_env(
     monkeypatch.setattr(manager, "_probe_metadata", lambda u, t: _yt_probe_coro(7200, u))
     downloaded = {}
 
-    async def _fake_dl_async(su, fi, ex, od, ts):
+    async def _fake_dl_async(su, fi, ex, od, ts, **_options):
         return _fake_dl(downloaded, su, od, "yt0")
 
     monkeypatch.setattr(

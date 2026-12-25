@@ -180,7 +180,6 @@ from .types import Command, ParsedCommand
 from .utils.attachment_text import read_attachment_text
 from .utils.file_utils import download_file
 from .utils.logging import get_logger
-from .utils.process import run_program
 from .vision.types import FREE_PROVIDERS, VisionError, VisionErrorType
 from .core.output import safe_edit, safe_reply, safe_send
 from .vl.postprocess import sanitize_model_output, sanitize_vl_reply_text
@@ -1936,23 +1935,6 @@ class Router:
             return "none", []
         except Exception:  # noqa: BLE001
             return "none", []
-
-    async def _yt_dlp_probe(self, url: str, timeout_s: float = 8.0) -> dict[str, Any] | None:
-        """Run a lightweight yt-dlp metadata probe to detect presence of video/audio.
-        Returns parsed JSON on success or None on errors/timeouts.
-        """
-        # Validate URL scheme to prevent argument injection [SFT]
-        if not url.lower().startswith(("http://", "https://")):
-            return None
-        cmd = ["yt-dlp", "--dump-json", "--no-playlist", "--quiet", "--", url]
-        try:
-            code, stdout, _stderr = await run_program(*cmd, timeout_s=timeout_s)
-            if code != 0:
-                return None
-            data = json.loads(stdout.decode(errors="ignore") or "{}")
-            return data if isinstance(data, dict) else None
-        except Exception:  # noqa: BLE001
-            return None
 
     def _normalize_x_url(self, url: str) -> str:
         """Normalize X/Twitter URLs to a canonical host/path, dropping trackers. [IV][PA]
