@@ -16,14 +16,9 @@ This bot now supports **NVIDIA NIM (NVIDIA Inference Microservices)** as a text 
 TEXT_BACKEND=nvidia
 
 # NVIDIA NIM credentials
-NVIDIA_NIM_ENABLED=true
 NVIDIA_NIM_API_KEY=your_nvidia_api_key_here
 NVIDIA_NIM_API_BASE=https://integrate.api.nvidia.com/v1
 NVIDIA_NIM_TEXT_MODEL=meta/llama3-70b-instruct
-
-# Optional: Add NVIDIA NIM to fallback ladder
-NVIDIA_NIM_FALLBACK_MODELS=meta/llama3-70b-instruct:30.0,mistralai/mistral-large:25.0
-NVIDIA_NIM_PRIORITY=high
 ```
 
 ### Available NVIDIA NIM Models
@@ -48,7 +43,6 @@ Use NVIDIA NIM as the default text generation backend:
 
 ```bash
 TEXT_BACKEND=nvidia
-NVIDIA_NIM_ENABLED=true
 ```
 
 All text generation will use NVIDIA NIM endpoints.
@@ -84,25 +78,11 @@ TEXT_FALLBACK_MODELS=openrouter|deepseek/deepseek-chat-v3-0324:free
 ```bash
 # Custom timeout for NVIDIA NIM requests
 TEXTGEN_TIMEOUT_SECONDS=45
-
-# Or use specific NVIDIA timeout
-NVIDIA_NIM_TIMEOUT=30.0
 ```
 
-### Priority Levels
+### Order
 
-Control where NVIDIA NIM appears in the fallback ladder:
-
-```bash
-# High: Try NVIDIA NIM first
-NVIDIA_NIM_PRIORITY=high
-
-# Medium: Try in the middle of the ladder
-NVIDIA_NIM_PRIORITY=medium
-
-# Low: Use as last resort
-NVIDIA_NIM_PRIORITY=low
-```
+Models are tried in the order of `TEXT_FALLBACK_MODELS`: put the `nvidia|...` entries where you want them.
 
 ### Custom Base URL
 
@@ -155,7 +135,7 @@ NVIDIA NIM rate limit exceeded
 Request timeout: ...
 ```
 
-**Solution:** Increase `TEXTGEN_TIMEOUT_SECONDS` or `NVIDIA_NIM_TIMEOUT`.
+**Solution:** Increase `TEXTGEN_TIMEOUT_SECONDS`.
 
 ## Examples
 
@@ -164,7 +144,6 @@ Request timeout: ...
 ```bash
 # .env file
 TEXT_BACKEND=nvidia
-NVIDIA_NIM_ENABLED=true
 NVIDIA_NIM_API_KEY=nim_abc123xyz
 NVIDIA_NIM_TEXT_MODEL=meta/llama3-70b-instruct
 ```
@@ -174,7 +153,6 @@ NVIDIA_NIM_TEXT_MODEL=meta/llama3-70b-instruct
 ```bash
 # .env file
 TEXT_BACKEND=nvidia
-NVIDIA_NIM_ENABLED=true
 NVIDIA_NIM_API_KEY=nim_abc123xyz
 NVIDIA_NIM_TEXT_MODEL=meta/llama3-70b-instruct
 
@@ -199,12 +177,9 @@ TEXT_FALLBACK_MODELS=nvidia|meta/llama3-70b-instruct:30.0,nvidia|mistralai/mistr
 
 | Variable | Description | Default |
 |----------|-------------|---------|
-| `NVIDIA_NIM_ENABLED` | Enable NVIDIA NIM backend | `false` |
 | `NVIDIA_NIM_API_KEY` | NVIDIA API key | - |
 | `NVIDIA_NIM_API_BASE` | NVIDIA NIM endpoint | `https://integrate.api.nvidia.com/v1` |
 | `NVIDIA_NIM_TEXT_MODEL` | Default text model | `meta/llama3-70b-instruct` |
-| `NVIDIA_NIM_FALLBACK_MODELS` | Comma-separated fallback models | - |
-| `NVIDIA_NIM_PRIORITY` | Priority in ladder | `high` |
 
 ### Supported Models
 

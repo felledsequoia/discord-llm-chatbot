@@ -59,13 +59,6 @@ MKL_NUM_THREADS=1
 TOKENIZERS_PARALLELISM=false
 ```
 
-In LOW_RESOURCE_MODE, the following are also capped:
-
-```bash
-ORT_INTRA_OP_NUM_THREADS=1
-ORT_INTER_OP_NUM_THREADS=1
-```
-
 ## How to enable
 
 Set this in your `.env`:
@@ -84,12 +77,9 @@ disabling features you do not use:
 
 ```bash
 LOW_RESOURCE_MODE=true
-RAG_ENABLED=false
-PERSISTENT_MEMORY_ENABLED=false
+ENABLE_RAG=false
+PERSISTENT_MEMORY_ENABLE=false
 SERVER_ARCHIVE_ENABLED=false
-STT_ENABLED=false
-TTS_ENABLED=false
-X_ENABLED=false
 PROMETHEUS_ENABLED=false
 ```
 

@@ -47,7 +47,6 @@ This approach:
 | `NVIDIA_NIM_API_KEY` | Alternative: NVIDIA API key | - |
 | `NVIDIA_NIM_API_BASE` | Alternative: NVIDIA endpoint | `https://integrate.api.nvidia.com/v1` |
 | `NVIDIA_NIM_TEXT_MODEL` | Alternative: Model name | `meta/llama3-70b-instruct` |
-| `NVIDIA_NIM_FALLBACK_MODELS` | Fallback models | - |
 
 Note: If both `OPENAI_*` and `NVIDIA_NIM_*` variables are set, the NVIDIA-specific ones take precedence when `TEXT_BACKEND=nvidia`.
 

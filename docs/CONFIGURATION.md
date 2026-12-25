@@ -9,14 +9,11 @@
 | Name | Required? | Default | Example | Description | Security |
 | ---- | --------- | ------- | ------- | ----------- | -------- |
 | `DISCORD_TOKEN` | Yes | — | `A1B2...` | Discord bot token | Sensitive |
-| `CLIENT_ID` | Yes | — | `1234567890` | Application client ID | Sensitive |
-| `PUBLIC_KEY` | No | — | `abcdef` | Used for interactions endpoint | Sensitive |
 | `TEXT_BACKEND` | No | `openai` | `openai` | Text model provider | Non-sensitive |
 | `OPENAI_API_KEY` | Maybe | — | `sk-...` | API key for OpenAI/OpenRouter | Sensitive |
 | `PROMPT_FILE` | Yes | — | `prompts/prompt.txt` | Path to system prompt file | Sensitive |
 | `VL_PROMPT_FILE` | Yes | — | `prompts/vl-prompt.txt` | Vision prompt file | Sensitive |
 | `LOG_LEVEL` | No | `INFO` | `DEBUG` | Logging verbosity | Non-sensitive |
-| `SHARD_COUNT` | No | `1` | `2` | Number of gateway shards | Non-sensitive |
 | `VIDEO_MAX_DURATION` | No | `600` | `900` | Max video length in seconds | Non-sensitive |
 | `VIDEO_MAX_CONCURRENT` | No | `3` | `5` | Max concurrent URL downloads | Non-sensitive |
 | `VIDEO_SPEEDUP` | No | `1.5` | `1.25` | Audio atempo applied during processing | Non-sensitive |
@@ -30,8 +27,6 @@ Store sensitive variables in `.env` files or secret managers; avoid committing t
 
 ## Discord Values
 - **Token**: `DISCORD_TOKEN`
-- **Client ID**: `CLIENT_ID`
-- **Public Key**: `PUBLIC_KEY`
 - **Permissions Integer**: `TODO_PERMISSION_INT`
 - **Scopes**: `bot`, `applications.commands`
 

@@ -56,9 +56,9 @@ To check if TTS/STT/RAG models are loaded without triggering a load:
 ```
 
 Look for:
-- `STT: loaded=yes/no` — faster-whisper loaded
-- `TTS: loaded=yes/no` — Kokoro engine loaded
-- `Embedding model cache: present/missing` — SentenceTransformer on disk
+- `STT`: which whisper model, and whether it is in memory
+- `TTS`: the engine, whether it is available, and whether it is warmed up
+- `RAG`: which embedding model is set
 
 These are read-only checks that do NOT trigger lazy loading.
 

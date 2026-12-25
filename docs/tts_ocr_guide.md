@@ -4,47 +4,7 @@ This guide explains how to use and configure the Text-to-Speech (TTS) and Optica
 
 ## TTS Features
 
-The bot uses kokoro-onnx as its primary TTS engine, which provides high-quality speech synthesis.
-
-### Environment Variables
-
-The TTS system supports the following environment variables:
-
-| Variable | Description | Default |
-|----------|-------------|---------|
-| `TTS_BACKEND` | TTS engine to use | `kokoro-onnx` |
-| `TTS_MODEL_PATH` | Path to the ONNX model file | `models/kokoro.onnx` |
-| `TTS_VOICES_PATH` | Path to the voices file | `models/voices.npz` |
-| `TTS_VOICE` | Voice to use | `default` |
-| `TTS_PHONEMISER` | Override default phonemizer selection | Language-specific default |
-
-> **Note:** The older variables `TTS_MODEL_FILE` and `TTS_VOICE_FILE` are still supported for backward compatibility but are deprecated. Please use `TTS_MODEL_PATH` and `TTS_VOICES_PATH` instead.
-
-### Tokenization Methods
-
-The TTS system supports multiple tokenization methods:
-
-- **PHONEME_ENCODE**: Uses the model's built-in tokenizer's `encode` method
-- **PHONEME_TO_ID**: Uses the model's built-in tokenizer's `phoneme_to_id` method
-- **ESPEAK**: Uses espeak-ng for phonemization (best for English and most languages)
-- **PHONEMIZER**: Uses the Python phonemizer library
-- **MISAKI**: Uses the Misaki phonemizer (best for Japanese)
-
-The system automatically selects the best tokenization method based on the language and available dependencies.
-
-### System Requirements
-
-For full TTS functionality, the following dependencies are required:
-
-- **Python packages**:
-  - kokoro-onnx (>=0.4.9)
-  - numpy (>=2.0.2)
-  - phonemizer (>=3.2.0)
-  - soundfile (>=0.12.1)
-
-- **System dependencies**:
-  - espeak-ng: For phonemization (recommended for best quality)
-  - libsndfile: For audio file handling
+The bot speaks with Pocket TTS. Setup, settings and troubleshooting are in [TTS_SETUP.md](TTS_SETUP.md).
 
 ## OCR Features
 
@@ -71,18 +31,6 @@ The OCR functionality is implemented as a soft dependency. If Tesseract is not a
 
 ## Troubleshooting
 
-### TTS Issues
-
-- **Silent or zero audio output**: The system now detects and rejects silent audio output. If this occurs, check:
-  - Model and voice file compatibility
-  - Input text format and language
-  - Speaker embedding configuration
-
-- **Tokenization errors**: If you see tokenization errors, ensure:
-  - espeak-ng is installed for your language
-  - The appropriate language model is available
-  - Try setting `TTS_PHONEMISER` to override the default selection
-
 ### OCR Issues
 
 - **Missing text from PDFs**: If text is missing from PDFs, check:
@@ -95,13 +43,13 @@ The OCR functionality is implemented as a soft dependency. If Tesseract is not a
 All Python dependencies can be installed with:
 
 ```bash
-pip install -r requirements.txt
+uv sync --frozen
 ```
 
 For system dependencies on Arch Linux:
 
 ```bash
-sudo pacman -S tesseract tesseract-data-eng espeak-ng
+sudo pacman -S tesseract tesseract-data-eng
 ```
 
 ## Testing

@@ -37,4 +37,3 @@ heroku container:release web -a <app>
 
 ## Scaling & Sharding
 - Scale vertically by allocating more CPU/RAM.
-- For large guild counts, enable sharding via `SHARD_COUNT`.

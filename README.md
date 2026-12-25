@@ -5,7 +5,7 @@
 
 **Production-ready Discord bot** that blends chat, search/RAG, and multimodal (vision, OCR, TTS/STT). Built on `discord.py 2.x` with robust routing, retries, structured logs, and optional Prometheus metrics.
 
-> Text via OpenAI/OpenRouter, **NVIDIA NIM**, or local Ollama. RAG via ChromaDB. Vision generation via Together/Novita (NVIDIA text-to-image only). STT via faster-whisper/whispercpp. TTS via Kokoro. OCR via PyMuPDF + Tesseract. Server Archive via SQLite. Admin alerts, config hot-reload, voice publishing, and syndication-based X/Twitter text extraction. Free-tier vision-*understanding* and text fallback ladders self-heal via OpenRouter model auto-discovery (liveness-probed, quarantined, ranked by parameter size) — this is separate from image *generation/editing*, which OpenRouter cannot currently do for free (see note below).
+> Text via OpenAI/OpenRouter, **NVIDIA NIM**, or local Ollama. RAG via ChromaDB. Vision generation via Together/Novita (NVIDIA text-to-image only). STT via faster-whisper/whispercpp. TTS via Kyutai Pocket TTS. OCR via PyMuPDF + Tesseract. Server Archive via SQLite. Admin alerts, config hot-reload, voice publishing, and syndication-based X/Twitter text extraction. Free-tier vision-*understanding* and text fallback ladders self-heal via OpenRouter model auto-discovery (liveness-probed, quarantined, ranked by parameter size) — this is separate from image *generation/editing*, which OpenRouter cannot currently do for free (see note below).
 
 ---
 
@@ -35,7 +35,7 @@
   * Self-healing free-model auto-discovery (separate from the ladder above): polls OpenRouter's catalogue for live `:free` vision-**understanding** and text models, liveness-probes each candidate, quarantines hard failures, and ranks survivors by parameter size (largest first, undisclosed-size frontier models kept mid-tier rather than penalized). These models describe/analyze images (VL analysis via `see.py`) or generate text — none of them generate or edit images.
   * Conversational editing: mention the bot with `edit: <prompt>` (or reply to an image) — orchestrator/safety/budget path (Together/Novita only), with the `-seed`/`-steps`/`-strength`/`-guidance`/`-negative`/`-provider`/`-use` flags.
 * **Voice & Speech**
-  * **TTS** via Kokoro (local, G2P-based) with phoneme vocabulary loading, IPA-based assets, and engine abstraction.
+  * **TTS** via [Kyutai Pocket TTS](docs/TTS_SETUP.md): local, on the CPU, as a server in its own environment.
   * **STT** orchestrator with multi-provider support (local whisper cascade, caching, confidence thresholds).
   * **Native voice publishing** for Discord voice channels.
 * **Memory & Archival**
@@ -94,7 +94,7 @@ flowchart TD
     SH --> COGS["Command Cogs (12+ cogs loaded dynamically)"]
     SH --> ROUTER["Router (multimodal dispatch)"]
     SH --> VO["VisionOrchestrator (eager start)"]
-    SH --> TTS["TTSManager (Kokoro engine)"]
+    SH --> TTS["TTSManager (Pocket TTS)"]
     SH --> RAG["RAG (optional eager ChromaDB load)"]
 
     %% ── Message Flow ───────────────────────────────────────────
@@ -224,7 +224,7 @@ flowchart TD
     %% ── Action Execution ───────────────────────────────────────
     STREAM --> ACT["BotAction (send, edit, TTS, voice, file)"]
     ACT --> PUBLIC_SAN["sanitize_public_message_payload"]
-    PUBLIC_SAN --> TTS_PATH["optional TTS synthesis (Kokoro)"]
+    PUBLIC_SAN --> TTS_PATH["optional TTS synthesis (Pocket TTS)"]
     PUBLIC_SAN --> DISC_SEND["Discord reply / edit (with retry)"]
     TTS_PATH --> VOICE_PUB["VoiceMessagePublisher (native voice)"]
     VOICE_PUB --> DISC_SEND
@@ -256,20 +256,16 @@ flowchart TD
     METRICS --> VORCH
 
     %% ── TTS System ─────────────────────────────────────────────
-    subgraph TTS["TTS Engine (Kokoro)"]
-        KOKORO_V8["Kokoro v8 engine"]
-        G2P["eng_g2p_local (grapheme-to-phoneme)"]
-        IPA["ipa_vocab_loader + kokoro_v1 vocabulary"]
-        TTS_I18N["ipa_vocab_kokoro_v1 (localized IPA)"]
+    subgraph TTS["TTS Engine (Pocket TTS)"]
+        POCKET["PocketTTSEngine (HTTP client)"]
+        POCKET_SERVER["Pocket TTS server (own process and environment)"]
         TTS_STUB["TTS stub (fallback no-op)"]
         MANAGER["TTSManager (orchestrator, instrumentation)"]
         TTS_STATE["tts_state (per-user on/off, queues)"]
     end
 
     TTS_PATH --> MANAGER
-    MANAGER --> KOKORO_V8
-    KOKORO_V8 --> G2P --> IPA
-    MANAGER --> TTS_I18N
+    MANAGER --> POCKET --> POCKET_SERVER
     MANAGER --> TTS_STUB
     MANAGER --> TTS_STATE
 
@@ -395,9 +391,8 @@ cp .env.example .env
 **uv (recommended)**
 
 ```bash
-uv venv --python 3.11
+uv sync --frozen
 source .venv/bin/activate
-uv pip sync requirements.txt
 ```
 
 **pip**
@@ -452,10 +447,10 @@ uv run python -m bot.main
 
 **Feature-based prerequisites**
 
-* **OCR/PDF**: Tesseract (`tesseract`, language packs), PyMuPDF, Poppler (`pdftoppm`).
+* **OCR/PDF**: Tesseract (`tesseract`, language packs), PyMuPDF.
 * **Tier-B Web**: Playwright Chromium (auto-installed on first run or `uv run playwright install chromium`).
 * **STT**: `ffmpeg` recommended for robust media handling.
-* **TTS**: Kokoro (bundled) — requires no additional services.
+* **TTS**: Pocket TTS in its own environment, see [docs/TTS_SETUP.md](docs/TTS_SETUP.md).
 * **Voice**: Discord voice channel permissions for native voice publishing.
 
 ---
@@ -551,7 +546,7 @@ Python port of [SaucyBot](https://github.com/Sn0wCrack/saucybot-discord)'s link 
 * **Slash commands not visible** → Re-invite with `applications.commands` scope; give it a few minutes or test in a specific guild.
 * **"Missing intents"** → Enable **Message Content Intent** in the Developer Portal.
 * **Playwright errors** → `uv run playwright install chromium`; install system deps if prompted.
-* **OCR errors** → Ensure `tesseract` + language packs and `pdftoppm` are installed.
+* **OCR errors** → Ensure `tesseract` + language packs are installed.
 * **Ollama not found** → Start Ollama locally and confirm `OLLAMA_BASE_URL`.
 * **High RAM** → Set `LOW_RESOURCE_MODE=true` (reduces Discord message cache, defers heavy imports). TTS can save ~700MB with `enable_cpu_mem_arena=False`.
 * **Playwright remote** → Set `PW_SERVER_URL=http://localhost:3006` for Docker-based Chromium. Version must match requirements.txt.

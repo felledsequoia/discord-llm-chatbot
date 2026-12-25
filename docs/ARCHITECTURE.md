@@ -25,7 +25,7 @@ Discord events (messages, interactions) flow through the following layers:
 | `bot/commands/` | Command cogs | Admin, archive, config, memory, TTS, RAG, context operators |
 | `bot/openai_backend.py` | Text backend | OpenRouter/OpenAI-compatible text generation, fallback ladder |
 | `bot/hear.py` | STT | Speech-to-text with Whisper, chunk ordering, RAM guard |
-| `bot/tts/` | TTS | Text-to-speech with KokoroDirect, phoneme/grapheme pipeline |
+| `bot/tts/` | TTS | Text-to-speech through a local Pocket TTS server |
 | `bot/vision/` | Vision | Image/video analysis via Together.ai, Novita.ai, OpenRouter |
 | `bot/memory/` | Memory | User/server memory, context management, persistence |
 | `bot/rag/` | RAG | ChromaDB hybrid search, indexing, bootstrap |
@@ -58,10 +58,10 @@ Discord events (messages, interactions) flow through the following layers:
 4. Atomic writes via `bot/atomic_json.py` for profile/context persistence
 
 ### Provider Fallback Ladders
-- **Text (via `bot/openai_backend.py`)**: OpenRouter model ladder (configurable via `VISION_FALLBACK_MODELS`/`TEXT_FALLBACK_` env vars) → retry with backoff
+- **Text (via `bot/openai_backend.py`)**: OpenRouter model ladder (configurable via `TEXT_FALLBACK_MODELS` and `TEXT_FALLBACK_TIMEOUTS`) → retry with backoff
 - **Vision (via `bot/vision/unified_adapter.py`)**: Together.ai → Novita.ai → OpenRouter → fallback providers
 - **STT (via `bot/hear.py`)**: Whisper models (configurable by duration) → RAM guard protection
-- **TTS (via `bot/tts/`)**: KokoroDirect with phoneme/grapheme routing via `TokeniserRegistry`
+- **TTS (via `bot/tts/`)**: Pocket TTS server, started on first use
 
 ## Degraded Mode Behavior
 
@@ -127,7 +127,7 @@ Centralized permission checks in `bot/core/permissions.py`:
 
 | Variable | Purpose |
 |----------|---------|
-| `DISCORD_BOT_TOKEN` | Discord bot authentication token |
+| `DISCORD_TOKEN` | Discord bot authentication token |
 | `OWNER_IDS` | Comma-separated Discord user IDs of bot owners |
 | `ALERT_ADMIN_USER_IDS` | Admin user IDs for alert commands |
 | `TEXT_BACKEND` | Text backend selection (`openrouter`, `openai`) |
@@ -136,14 +136,12 @@ Centralized permission checks in `bot/core/permissions.py`:
 | `VISION_ALLOWED_PROVIDERS` | Comma-separated: `together,novita,openrouter` |
 | `VISION_FALLBACK_MODELS` | Fallback model ladder for vision |
 | `STT_ENGINE` | STT engine selection (`whisper`, `faster_whisper`) |
-| `TTS_BACKEND` | TTS backend selection (`kokoro`, `edge`, `elevenlabs`) |
-| `RAG_ENABLED` | Enable/disable RAG system |
-| `CHROMA_URL` | ChromaDB connection URL |
+| `TTS_ENGINE` | TTS engine selection (`pocket`, `stub`) |
+| `ENABLE_RAG` | Enable/disable RAG system |
+| `RAG_DB_PATH` | Folder of the ChromaDB index |
 | `PW_SERVER_URL` | Playwright remote server URL (`ws://host:3006`) |
 | `SCREENSHOT_API_KEY` | Screenshot service API key |
 | `WEBEX_ENABLE_TIER_B` | Enable web extraction tier B (Playwright) |
-| `KOKORO_FORCE_IPA` | Force IPA phonemes for TTS (`0` or `1`) |
-| `KOKORO_GRAPHEME_FALLBACK` | Allow grapheme fallback for TTS (`0` or `1`) |
 | `MAX_SERVER_MEMORY` | Max server memory entries |
 | `TIMEOUT` | Default request timeout |
 | `VL_REQUEST_TIMEOUT` | Vision request timeout |

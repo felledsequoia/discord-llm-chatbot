@@ -20,34 +20,17 @@ These steps will guide you through setting up the project environment from scrat
     cd discord-llm-chatbot
     ```
 
-2.  **Create Virtual Environment**
-
-    This project uses a `.venv` virtual environment managed by `uv`.
+2.  **Install Dependencies**
 
     ```bash
-    # Create the virtual environment with uv
-    uv venv --python 3.11
+    # Creates .venv with exactly the versions in uv.lock, test tools included
+    uv sync --frozen
 
     # Activate the virtual environment
     source .venv/bin/activate  # On Windows: .venv\Scripts\activate
     ```
 
-3.  **Install Dependencies**
-
-    Install all required packages using `uv` with prerelease support for kokoro-onnx.
-
-    ```bash
-    # Install kokoro-onnx with prerelease support first
-    uv pip install "kokoro-onnx>=0.3.3" --prerelease=allow
-    
-    # Sync all other dependencies from requirements.txt
-    uv pip sync requirements.txt
-    
-    # Install test dependencies
-    uv pip install pytest pytest-asyncio pytest-cov
-    ```
-
-4.  **Configure Environment Variables**
+3.  **Configure Environment Variables**
 
     Copy the sample environment file and fill in your specific API keys and configuration details.
 
@@ -58,8 +41,7 @@ These steps will guide you through setting up the project environment from scrat
     Now, edit the `.env` file with your credentials:
     - `DISCORD_TOKEN`: Your Discord bot token.
     - `TEXT_BACKEND`: The text generation backend (`openai` or `ollama`).
-    - `KOKORO_MODEL_PATH`: Path to the Kokoro TTS model.
-    - `KOKORO_VOICE_PACK_PATH`: Path to the Kokoro voice pack.
+    - For speech: `POCKET_TTS_PYTHON` and the other `POCKET_TTS_*` settings, see [TTS_SETUP.md](TTS_SETUP.md).
     - Any other required API keys (e.g., `OPENAI_API_KEY`).
 
     #### Media Retry Profiles & Budgets
@@ -87,7 +69,7 @@ source .venv/bin/activate
 python -m pytest tests/ -o addopts=
 
 # Run a specific test
-python -m pytest tests/test_tts_assets.py::TestTTSAssets::test_validate_voice_bin -v -o addopts=
+python -m pytest tests/test_router.py -v -o addopts=
 
 # Run tests with coverage report
 python -m pytest tests/ --cov=bot --cov-report=term-missing
@@ -190,26 +172,17 @@ MEMORY_SAVE_INTERVAL=30
 
 ### Dependency Issues
 
-If you encounter dependency conflicts, especially with kokoro-onnx and numpy versions:
+If a package is missing or has the wrong version, put the environment back to what `uv.lock` says:
 
 ```bash
-# Reinstall kokoro-onnx with prerelease support
-uv pip install "kokoro-onnx>=0.3.3" --prerelease=allow
-
-# Sync dependencies
-uv pip sync requirements.txt
+uv sync --frozen
 ```
 
-### TTS Voice Validation Issues
+Do not use `uv pip sync requirements.txt`: that file lists only the direct dependencies, so it removes all the others.
 
-If TTS voice validation fails:
+### TTS Issues
 
-1. Check that the voice bin file exists at the path specified in your .env file
-2. Ensure the voice bin file is in the correct format (npz archive)
-3. Run the specific test to validate:
-   ```bash
-   python -m pytest tests/test_tts_assets.py::TestTTSAssets::test_validate_voice_bin -v -o addopts=
-   ```
+See the troubleshooting part of [TTS_SETUP.md](TTS_SETUP.md).
 
 The bot should now be online and responding to commands in your Discord server.
 

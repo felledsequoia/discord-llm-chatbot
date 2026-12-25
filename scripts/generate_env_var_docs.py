@@ -83,7 +83,7 @@ def parse_env_example() -> dict[str, tuple[str, str]]:
 def collect_env_vars() -> dict[str, tuple[str, str]]:
     patterns = [
         re.compile(r"os\.getenv\(['\"]([A-Z0-9_]+)['\"](?:,\s*([^\)]+))?\)"),
-        re.compile(r"os\.environ\.get\(['\"]([A-Z0-9_]+)['\"](?:,\s*([^\)]+))?\)"),
+        re.compile(r"(?:os\.environ\.get|env_getter)\(['\"]([A-Z0-9_]+)['\"](?:,\s*([^\)]+))?\)"),
         re.compile(r"os\.environ\[['\"]([A-Z0-9_]+)['\"]\]"),
     ]
     files = list(pathlib.Path("bot").rglob("*.py")) + list(
@@ -96,7 +96,7 @@ def collect_env_vars() -> dict[str, tuple[str, str]]:
             default = default.strip() if default else ""
             if default.startswith(("'", '"')) and default.endswith(("'", '"')):
                 default = default[1:-1]
-            if "(" in default or "[" in default or "os." in default:
+            if default == "None" or "(" in default or "[" in default or "os." in default:
                 default = ""
             if name not in vars:
                 vars[name] = (default, heuristic_description(name))

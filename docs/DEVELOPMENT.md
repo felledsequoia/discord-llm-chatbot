@@ -8,9 +8,8 @@
 ```bash
 git clone https://github.com/example/discord-llm-chatbot.git
 cd discord-llm-chatbot
-uv venv --python 3.11
+uv sync --frozen
 source .venv/bin/activate
-uv pip sync requirements.txt
 cp .env.example .env
 python run.py
 ```
