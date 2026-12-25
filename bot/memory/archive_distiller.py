@@ -17,6 +17,8 @@ from .service import get_memory_service
 
 logger = logging.getLogger(__name__)
 
+SUPERSEDED_REASON = "profile_extractor_active"
+
 _DURABLE_HINTS = (
     "i prefer",
     "my preference is",
@@ -138,6 +140,12 @@ class MemoryArchiveDistiller:
                     },
                 )
                 return self
+            if self._superseded():
+                logger.info(
+                    "Memory distiller skipped because the profile extractor learns user facts",
+                    extra={"subsys": "memory", "event": "memory_distiller_superseded"},
+                )
+                return self
 
             await self.archive_service.store.initialize()
             await self.memory_service.store.initialize()
@@ -158,6 +166,15 @@ class MemoryArchiveDistiller:
                 },
             )
             return self
+
+    def _superseded(self) -> bool:
+        """True while the LLM profile extractor runs.
+
+        The keyword rules here cannot tell a fact from chat: of the 50 memories they
+        ever kept, every one was purged as junk. Live messages already skip these
+        rules when the extractor is on, so archived chat must not go through them.
+        """
+        return getattr(self.memory_service, "extractor", None) is not None
 
     async def stop(self) -> None:
         self._stop_event.set()
@@ -217,6 +234,9 @@ class MemoryArchiveDistiller:
             return summary
         if not getattr(self.memory_service, "enabled", False):
             summary["skipped_reason"] = "memory_disabled"
+            return summary
+        if self._superseded():
+            summary["skipped_reason"] = SUPERSEDED_REASON
             return summary
 
         store = self.archive_service.store
@@ -329,6 +349,7 @@ class MemoryArchiveDistiller:
             "min_confidence": self.min_confidence,
             "max_memories_per_window": self.max_memories_per_window,
             "exclude_bot_messages": self.exclude_bot_messages,
+            "skipped_reason": SUPERSEDED_REASON if self._superseded() else None,
             "backlog": backlog,
             "last_run": self.last_run or latest_run,
         }

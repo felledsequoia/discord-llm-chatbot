@@ -227,6 +227,15 @@ class ExtendedMemoryCommands(commands.Cog):
             logger.error(f"Error in memory-forget: {e}", exc_info=True)
             await safe_send(ctx, "❌ Failed to forget memory.")
 
+    @staticmethod
+    def _set_memory_enabled(user_id: str, *, enabled: bool) -> bool:
+        """Save the user's memory on/off choice; CuratedMemoryService.user_allows_memory reads it."""
+        from bot.memory.profiles import get_profile, save_profile
+
+        profile = get_profile(user_id)
+        profile["preferences"] = {**(profile.get("preferences") or {}), "memory_enabled": enabled}
+        return save_profile(profile, caller_id=user_id)
+
     @commands.command(name="memory-disable", aliases=["mem-disable"])
     async def memory_disable(self, ctx) -> None:
         """Disable memory ingestion for your profile (owner/admin only in guilds).
@@ -241,7 +250,10 @@ class ExtendedMemoryCommands(commands.Cog):
                 await ctx.send("🔒 In guilds, only owners/admins can disable memory.")
                 return
 
-            await ctx.send("✅ Memory ingestion preference noted. Note: This is a placeholder - full implementation requires user preference persistence.")
+            if self._set_memory_enabled(str(ctx.author.id), enabled=False):
+                await ctx.send("✅ Memory is off for you: I won't learn or save anything new about you. `!memory-enable` turns it back on; `!memory-wipe` deletes what is already saved.")
+            else:
+                await ctx.send("❌ Failed to save memory preference.")
 
         except Exception as e:
             logger.error(f"Error in memory-disable: {e}", exc_info=True)
@@ -260,18 +272,7 @@ class ExtendedMemoryCommands(commands.Cog):
                 await ctx.send("🔒 In guilds, only owners/admins can enable memory.")
                 return
 
-            # Get or create user profile
-            from bot.memory.profiles import get_profile, save_profile
-
-            profile = get_profile(str(ctx.author.id))
-
-            # Set memory preference
-            if "preferences" not in profile:
-                profile["preferences"] = {}
-            profile["preferences"]["memory_enabled"] = True
-
-            # Save profile
-            if save_profile(profile, caller_id=str(ctx.author.id)):
+            if self._set_memory_enabled(str(ctx.author.id), enabled=True):
                 await ctx.send("✅ Memory ingestion has been re-enabled for your profile.")
             else:
                 await ctx.send("❌ Failed to save memory preference.")

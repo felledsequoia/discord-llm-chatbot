@@ -61,3 +61,23 @@ async def test_memory_status_command_sends_embed(memory_cog, mock_ctx, monkeypat
     assert isinstance(embed, discord.Embed)
     assert embed.title == "Memory Service Status"
     assert any(field.name == "Enabled" and field.value == "True" for field in embed.fields)
+
+
+@pytest.mark.asyncio
+async def test_memory_disable_and_enable_survive_a_restart(memory_cog, mock_ctx, monkeypatch, tmp_path) -> None:
+    from bot.memory import profiles
+    from bot.memory.service import CuratedMemoryService
+
+    monkeypatch.setattr("bot.config.load_config", lambda: {"USER_PROFILE_DIR": tmp_path, "MAX_USER_MEMORY": 20})
+    monkeypatch.setattr(profiles, "user_cache", {})
+    assert CuratedMemoryService.user_allows_memory("12345") is True
+
+    await ExtendedMemoryCommands.__dict__["memory_disable"].callback(memory_cog, mock_ctx)
+    profiles.user_cache.clear()  # a restart: the choice must come back from disk
+    assert "Memory is off for you" in mock_ctx.send.call_args.args[0]
+    assert CuratedMemoryService.user_allows_memory("12345") is False
+    assert CuratedMemoryService.user_allows_memory("999") is True
+
+    await ExtendedMemoryCommands.__dict__["memory_enable"].callback(memory_cog, mock_ctx)
+    profiles.user_cache.clear()
+    assert CuratedMemoryService.user_allows_memory("12345") is True

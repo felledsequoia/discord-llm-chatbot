@@ -181,6 +181,8 @@ class MemoryCommands(commands.Cog):
         embed.add_field(name="Candidate rejected", value=str(candidate_rejected_count), inline=True)
         embed.add_field(name="Accepted", value=str(accepted_count), inline=True)
         embed.add_field(name="Merged", value=str(merged_count), inline=True)
+        if status.get("skipped_reason"):
+            embed.add_field(name="Not running because", value=str(status["skipped_reason"]), inline=False)
         if last_run:
             embed.add_field(
                 name="Last run",
@@ -240,6 +242,8 @@ class MemoryCommands(commands.Cog):
                 )
                 done_embed.add_field(name="Merged", value=str(result.get("merged_count", 0)), inline=True)
                 done_embed.add_field(name="Dry run", value=str(result.get("dry_run", True)), inline=True)
+                if result.get("skipped_reason"):
+                    done_embed.add_field(name="Skipped because", value=str(result["skipped_reason"]), inline=False)
                 await ctx.send(embed=done_embed)
             except Exception as exc:
                 logger.exception("Background memory distillation failed")

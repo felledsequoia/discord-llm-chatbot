@@ -143,6 +143,13 @@ class CuratedMemoryService:
             extra={"subsys": "memory", "event": "memory_service_stopped"},
         )
 
+    @staticmethod
+    def user_allows_memory(user_id: str) -> bool:
+        """False once the user has turned memory off with ``!memory-disable``. [SFT]"""
+        from bot.memory.profiles import get_profile
+
+        return bool(get_profile(user_id).get("preferences", {}).get("memory_enabled", True))
+
     async def add_explicit_memory(
         self,
         *,
@@ -156,12 +163,7 @@ class CuratedMemoryService:
         source: str = "explicit_memory_command",
         metadata: dict[str, Any] | None = None,
     ) -> MemoryRecord:
-        # Check user's memory preference
-        from bot.memory.profiles import get_profile
-
-        profile = get_profile(user_id)
-        user_pref = profile.get("preferences", {}).get("memory_enabled", True)
-        if not user_pref:
+        if not self.user_allows_memory(user_id):
             msg = "Persistent memory is disabled by user preference"
             raise RuntimeError(msg)
 
@@ -199,12 +201,7 @@ class CuratedMemoryService:
         source_message_id: str | None = None,
         metadata: dict[str, Any] | None = None,
     ) -> bool:
-        # Check user's memory preference
-        from bot.memory.profiles import get_profile
-
-        profile = get_profile(user_id)
-        user_pref = profile.get("preferences", {}).get("memory_enabled", True)
-        if not user_pref:
+        if not self.user_allows_memory(user_id):
             return False
 
         if not self.enabled:
@@ -480,6 +477,8 @@ class CuratedMemoryService:
         return [{"memory_id": r.memory_id, "document": r.summary, "record": r.to_dict(), "scope": "profile"} for r in records]
 
     async def _persist_batch(self, candidates: list[MemoryCandidate]) -> dict[str, int]:
+        # Every writer ends here, so one check covers work that was queued before the opt-out.
+        candidates = [c for c in candidates if self.user_allows_memory(c.user_id)]
         if not candidates:
             return {"attempted": 0, "inserted": 0, "merged": 0}
         await self.store.initialize()

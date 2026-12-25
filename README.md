@@ -42,7 +42,7 @@
 * **Memory & Archival**
   * Persistent user/server profiles with auto-save.
   * Curated memory service with semantic memory (explicit + inferred).
-  * Memory distiller: background summarization of archived conversations.
+  * Memory distiller: background mining of archived chat (idle while the profile extractor is on).
   * Server Archive: SQLite-backed message archival with distillation and search.
 * **Ops**
   * Dual-sink logging: Rich console + JSONL (`logs/bot.jsonl`) with secret scrubbing.

@@ -8,7 +8,7 @@ import pytest_asyncio
 
 import bot.memory.service as memory_service_module
 import bot.server_archive.service as archive_service_module
-from bot.memory.archive_distiller import MemoryArchiveDistiller
+from bot.memory.archive_distiller import SUPERSEDED_REASON, MemoryArchiveDistiller
 from bot.memory.service import CuratedMemoryService
 from bot.server_archive.models import (
     ArchiveChannel,
@@ -511,3 +511,37 @@ async def test_failing_window_is_not_read_again_on_every_run(distiller_env, monk
     assert (await distiller.run_once())["scanned_count"] == 0
     state = await store.get_distiller_state(guild_id="g1", channel_id="c1", thread_id=None, author_id="u1")
     assert state["error"] == "distiller exploded"
+
+
+@pytest.mark.asyncio
+async def test_distiller_stands_down_while_the_profile_extractor_runs(distiller_env) -> None:
+    distiller = distiller_env["distiller"]
+    memory_service = distiller_env["memory_service"]
+    distiller.set_dry_run(False)
+    memory_service.extractor = object()
+    await _insert_messages(distiller_env["archive_service"], [_bundle(message_id="m1", content=LONG_PROJECT_RULE, created_at=_base_time())])
+
+    await distiller.start()
+    result = await distiller.run_once()
+
+    assert distiller._task is None
+    assert result["skipped_reason"] == SUPERSEDED_REASON
+    assert result["scanned_count"] == 0
+    assert (await distiller.get_status())["skipped_reason"] == SUPERSEDED_REASON
+    await memory_service.store.initialize()
+    assert await memory_service.store.list_memories(user_id="u1", guild_id="g1", limit=10) == []
+
+
+@pytest.mark.asyncio
+async def test_distiller_saves_nothing_about_a_user_who_turned_memory_off(distiller_env, monkeypatch) -> None:
+    distiller = distiller_env["distiller"]
+    memory_service = distiller_env["memory_service"]
+    distiller.set_dry_run(False)
+    monkeypatch.setattr(memory_service, "user_allows_memory", lambda user_id: user_id != "u1")
+    await _insert_messages(distiller_env["archive_service"], [_bundle(message_id="m1", content=LONG_PROJECT_RULE, created_at=_base_time())])
+
+    result = await distiller.run_once()
+
+    assert result["scanned_count"] == 1
+    await memory_service.store.initialize()
+    assert await memory_service.store.list_memories(user_id="u1", guild_id="g1", limit=10) == []

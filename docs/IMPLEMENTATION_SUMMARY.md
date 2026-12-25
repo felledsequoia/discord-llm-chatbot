@@ -39,10 +39,10 @@ Implemented a minimal, surgical feature pack based on the 2026-05-08 audit. All 
    - Supports exact ID or search query
    - Confirms deletion with summary
 
-4. `!memory-disable` - Disable memory ingestion (placeholder)
+4. `!memory-disable` - Stop learning and saving memories about you
    - Self-service in DMs
    - Admin-only in guilds
-   - Note: Full implementation requires user preference persistence
+   - Saved in the user profile (`preferences.memory_enabled`); `!memory-enable` undoes it
 
 5. `!memory-enable` - Re-enable memory ingestion (placeholder)
    - Same permission model as disable
@@ -238,11 +238,10 @@ class UsageTracker:
 
 ## Known Limitations
 
-1. **`!memory-disable`/`!memory-enable`**: Placeholder only - requires user preference persistence layer
-2. **TTS backend**: Still uses stub - needs real backend credentials
-3. **Concurrent preprocessing**: Router still sequential - safe but not optimized
-4. **LLM budget tracking**: Not implemented - would need brain/provider changes
-5. **Admin status command**: Not added - existing logging is comprehensive
+1. **TTS backend**: Still uses stub - needs real backend credentials
+2. **Concurrent preprocessing**: Router still sequential - safe but not optimized
+3. **LLM budget tracking**: Not implemented - would need brain/provider changes
+4. **Admin status command**: Not added - existing logging is comprehensive
 
 ## Deferred Work (Good First Issues)
 

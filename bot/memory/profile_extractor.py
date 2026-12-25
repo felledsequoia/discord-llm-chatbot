@@ -211,7 +211,7 @@ class ProfileExtractor:
 
     async def flush(self, user_id: str) -> ExtractResult | None:
         messages = self._buffers.pop(str(user_id), [])
-        if not messages:
+        if not messages or not self.service.user_allows_memory(str(user_id)):
             return None
         async with self._slots:
             t0 = time.monotonic()

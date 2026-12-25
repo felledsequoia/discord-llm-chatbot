@@ -215,3 +215,31 @@ async def test_no_memory_expires_by_default(svc):
     assert {r.expires_at for r in await svc.store.list_memories(user_id=USER, limit=10)} == {None}
     inferred = CuratedMemoryCurator().curate_inferred_candidate(user_id=USER, text="from now on call me tq please")
     assert inferred is not None and inferred.expires_at is None
+
+
+async def test_turning_memory_off_drops_buffered_messages_unread(svc, monkeypatch):
+    model = FakeModel({"add": [{"text": "Lives in Leeds", "type": "fact"}]})
+    extractor = _extractor(svc, model, every_n=99)
+    assert await svc.enqueue_inferred_memory(user_id=USER, text="i live in leeds")
+
+    monkeypatch.setattr(svc, "user_allows_memory", lambda user_id: False)
+
+    assert await extractor.flush(USER) is None
+    assert model.prompts == []
+    assert await svc.list_user_memories(USER) == []
+
+
+async def test_turning_memory_off_during_the_model_call_saves_nothing(svc, monkeypatch):
+    class OptOutMidCall(FakeModel):
+        async def __call__(self, **kw):
+            monkeypatch.setattr(svc, "user_allows_memory", lambda user_id: False)
+            return await super().__call__(**kw)
+
+    model = OptOutMidCall({"add": [{"text": "Lives in Leeds", "type": "fact"}]})
+    extractor = _extractor(svc, model, every_n=99)
+    assert await svc.enqueue_inferred_memory(user_id=USER, text="i live in leeds")
+
+    await extractor.flush(USER)
+
+    assert len(model.prompts) == 1
+    assert await svc.list_user_memories(USER) == []
