@@ -556,6 +556,8 @@ def _build_config(env_getter: Callable[[str, str | None], str | None]) -> dict[s
         "ALERT_ENABLE": _clean_env_value(env_getter("ALERT_ENABLE", "false")),
         "ALERT_SESSION_TIMEOUT_S": _clean_env_value(env_getter("ALERT_SESSION_TIMEOUT_S", "1800")),
         "ALERT_ADMIN_USER_IDS": _clean_env_value(env_getter("ALERT_ADMIN_USER_IDS", "")),
+        "ALERT_ALLOW_EVERYONE_MENTIONS": _parse_bool_str(_clean_env_value(env_getter("ALERT_ALLOW_EVERYONE_MENTIONS", None)), True),
+        "ALERT_REQUIRE_CONFIRM_ON_EVERYONE": _parse_bool_str(_clean_env_value(env_getter("ALERT_REQUIRE_CONFIRM_ON_EVERYONE", None)), True),
         # URL EXTRACTION BUDGETS [CMV][REH]
         # Read by Router._handle_general_url. Registered here because an
         # unregistered key can never be read back from config. [CMV]

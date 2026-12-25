@@ -12,6 +12,7 @@ from discord.ext import commands
 from bot.commands.admin_alert_manager import AdminAlertManager
 from bot.commands.admin_alert_models import AlertDestination, AlertSessionStatus
 from bot.config import load_config
+from bot.core.confirm import confirmed
 from bot.core.output import safe_send
 from bot.public_output import sanitize_public_text
 from bot.utils.logging import get_logger
@@ -53,6 +54,9 @@ class AdminAlertCommands(commands.Cog):
             content = message.strip()
             if not content:
                 await ctx.send("Usage: !alert <message>")
+                return
+            servers = len(self.bot.guilds)
+            if self.alert_manager.needs_a_yes(content) and not await confirmed(ctx, f"This pings everyone in {servers} server{'s' * (servers != 1)}."):
                 return
             await self._handle_direct_broadcast(ctx, content)
             return
@@ -151,7 +155,7 @@ class AdminAlertCommands(commands.Cog):
 
             # Send alert to this guild [REH]
             try:
-                await safe_send(target_channel, content, allowed_mentions=discord.AllowedMentions.all())
+                await safe_send(target_channel, content, allowed_mentions=self.alert_manager.pings())
                 guilds_success += 1
                 self.logger.debug(f"alert:sent guild_id={guild.id} channel_id={target_channel.id}")
             except (discord.HTTPException, discord.Forbidden, discord.NotFound) as e:

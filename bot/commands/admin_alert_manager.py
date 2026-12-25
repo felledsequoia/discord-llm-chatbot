@@ -1,6 +1,7 @@
 """Admin alert manager — session lifecycle, reaction queue, discovery, and broadcasting."""
 
 import asyncio
+import re
 import time
 from typing import Any
 
@@ -277,6 +278,16 @@ class AdminAlertManager:
         accessible.sort(key=lambda c: (c.guild.name.lower(), c.guild.id, c.position, c.name.lower()))
         return accessible
 
+    def pings(self) -> discord.AllowedMentions:
+        """The admin wrote the alert, so its pings are meant. The owner can still rule out @everyone."""
+        everyone = self.config.get("ALERT_ALLOW_EVERYONE_MENTIONS", True)
+        return discord.AllowedMentions(everyone=everyone, users=True, roles=True, replied_user=True)
+
+    def needs_a_yes(self, content: str) -> bool:
+        """True for an alert that pings everyone in every server: nobody can take that back."""
+        ask = self.config.get("ALERT_REQUIRE_CONFIRM_ON_EVERYONE", True)
+        return ask and self.pings().everyone and re.search(r"@(everyone|here)\b", content) is not None
+
     async def send_alert(self, session: AlertSession) -> dict[str, Any]:
         self.logger.info(f"Sending alert from session {session.session_id}")
         session.status = AlertSessionStatus.POSTING
@@ -303,12 +314,7 @@ class AdminAlertManager:
                     results["send_results"].append({"channel_id": dest.channel_id, "success": False, "error": "Channel not found"})
                     results["failed_sends"] += 1
                     continue
-                # The admin wrote this text, so its @everyone and role pings are meant
-                pings = discord.AllowedMentions.all()
-                if embed:
-                    msg = await safe_send(channel, alert_content, embed=embed, allowed_mentions=pings)
-                else:
-                    msg = await safe_send(channel, alert_content, allowed_mentions=pings)
+                msg = await safe_send(channel, alert_content, embed=embed, allowed_mentions=self.pings())
                 results["send_results"].append({"channel_id": dest.channel_id, "success": True, "message_id": msg.id})
                 results["successful_sends"] += 1
             except Exception as e:
