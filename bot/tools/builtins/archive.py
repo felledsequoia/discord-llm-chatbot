@@ -107,9 +107,7 @@ async def search_chat_history(ctx: ToolContext, arguments: dict[str, Any]) -> To
         who = " from that person" if author_id else (f" from {author}" if author else "")
         return ToolResult.success(f'No messages{who} matching "{query}". Try fewer or different keywords.')
 
-    from bot.url_safety import wrap_untrusted_content
-
-    return ToolResult.success(wrap_untrusted_content(_render(visible), source="server chat archive"))
+    return ToolResult.untrusted(_render(visible), "server chat archive")
 
 
 SPEC = ToolSpec(

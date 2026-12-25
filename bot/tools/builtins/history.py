@@ -196,10 +196,7 @@ async def read_channel_history(ctx: ToolContext, arguments: dict[str, Any]) -> T
 
     logger.info("tool.history.ok posts_ago=%d count=%d returned=%d", posts_ago, count, len(window))
 
-    from bot.url_safety import wrap_untrusted_content
-
-    rendered = _render(window, posts_ago)
-    return ToolResult.success(wrap_untrusted_content(rendered, source="discord-channel-history"))
+    return ToolResult.untrusted(_render(window, posts_ago), "discord-channel-history")
 
 
 SPEC = ToolSpec(

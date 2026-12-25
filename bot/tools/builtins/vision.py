@@ -289,10 +289,7 @@ async def view_image(ctx: ToolContext, arguments: dict[str, Any]) -> ToolResult:
     if len(description) > MAX_DESCRIPTION_CHARS:
         description = description[:MAX_DESCRIPTION_CHARS] + "…"
 
-    from bot.url_safety import wrap_untrusted_content
-
-    body = f"{_provenance(message, position, ref)}\n\n{description}"
-    return ToolResult.success(wrap_untrusted_content(body, source="discord-image"))
+    return ToolResult.untrusted(f"{_provenance(message, position, ref)}\n\n{description}", "discord-image")
 
 
 SPEC = ToolSpec(

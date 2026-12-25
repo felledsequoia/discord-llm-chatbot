@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 # Hard ceiling on how much text one tool may return into the prompt. [CMV][PA]
-MAX_TOOL_RESULT_CHARS = 4000
+MAX_TOOL_RESULT_CHARS = 5000
 
 
 @dataclass(frozen=True)
@@ -54,6 +54,14 @@ class ToolResult:
         if len(text) > MAX_TOOL_RESULT_CHARS:
             text = text[:MAX_TOOL_RESULT_CHARS] + "\n[truncated]"
         return cls(ok=True, content=text)
+
+    @classmethod
+    def untrusted(cls, content: str, source: str) -> ToolResult:
+        """Text from outside, marked as such, and short enough to keep the mark at its end. [SFT]"""
+        from bot.url_safety import wrap_untrusted_content
+
+        room = MAX_TOOL_RESULT_CHARS - len(wrap_untrusted_content("", source=source))
+        return cls.success(wrap_untrusted_content(content[:room], source=source))
 
     def to_message_content(self) -> str:
         """Render for the `tool` role turn sent back to the model."""
