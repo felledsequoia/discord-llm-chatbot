@@ -741,7 +741,7 @@ async def run_tool_conversation(
             return None
         reply = candidates.reply(request, iteration)
         if iteration == 0 and scout_s > 0 and not clock and (nims := candidates.nim_rungs(models)):
-            reply = lookup_or_reply(scout(client.chat.completions.create, nims[0], prompt, context, home_now(persona), scout_s), reply)
+            reply = lookup_or_reply(scout(client.chat.completions.create, nims, prompt, context, home_now(persona), scout_s), reply)
         response = await reply
         if response is None or not models:
             return None

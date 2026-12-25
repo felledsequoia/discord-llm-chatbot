@@ -365,7 +365,7 @@
 | `TOOLS_HEDGE_AFTER_S` | `5` | "nvidia|" model of its ladder and uses whichever replies first. 0 = off. |
 | `TOOLS_MAX_ITERATIONS` | `4` | Max model round-trips per message (search + read + answer needs 3) |
 | `TOOLS_MODEL` | `—` | Defaults to OPENAI_TEXT_MODEL |
-| `TOOLS_SCOUT_TIMEOUT_S` | `3` | needs a lookup (price, news, link, ...). The bot waits for it this long at most. 0 = off. |
+| `TOOLS_SCOUT_TIMEOUT_S` | `3` | Next to the first reply, the first `nvidia\|` model decides whether the message needs a lookup (price, news, link, ...). When it fails or is silent for 1 s, the next one is asked too. The bot waits for them this long at most. 0 = off. |
 | `TOOLS_TIMEOUT_S` | `90.0` | Whole-loop wall clock (view_image alone may take ~45s) |
 | `TOP_P` | `—` | Configuration for top p. |
 | `TRANSFORMERS_CACHE` | `—` | Configuration for transformers cache. |

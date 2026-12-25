@@ -12,6 +12,7 @@ import pytest
 from bot import enhanced_retry, openrouter_quota
 from bot.enhanced_retry import EnhancedRetryManager
 from bot.tools import ToolContext, inference
+from bot.tools import scout as scout_module
 from bot.tools.registry import ALLOWED_TOOL_NAMES
 from bot.tools.scout import LOOKUPS, scout
 from bot.tools.types import ToolResult
@@ -36,10 +37,10 @@ def _says(content=None, tool=None):
 
 
 class _Chat:
-    """``a:free`` speaks as the persona, NIM's ``nim`` is the scout. Steps: (seconds, response or exception)."""
+    """``a:free`` speaks as the persona, NIM's ``nim`` is the scout and ``nim2`` its rival. Steps: (seconds, response or exception)."""
 
-    def __init__(self, scout, persona):
-        self.steps = {"nim": list(scout), "a:free": list(persona)}
+    def __init__(self, scout, persona, rival):
+        self.steps = {"nim": list(scout), "nim2": list(rival), "a:free": list(persona)}
         self.asked: list[dict] = []
         self.cancelled: list[str] = []
         self.tools_run: list[str] = []
@@ -67,8 +68,8 @@ def chat(monkeypatch):
     monkeypatch.setattr(inference, "_default_system_prompt", lambda cfg: "persona")
     openrouter_quota.reset()
 
-    def install(*, scout=(), persona=()):
-        fake = _Chat(scout, persona)
+    def install(*, scout=(), persona=(), rival=()):
+        fake = _Chat(scout, persona, rival)
         client = SimpleNamespace(chat=SimpleNamespace(completions=fake))
         monkeypatch.setattr(inference, "_client_for", lambda cfg, timeout: (client, "a:free"))
         monkeypatch.setattr(inference, "_provider_client", lambda prov, cfg, timeout: (client, prov))
@@ -115,6 +116,36 @@ async def test_scout_that_hangs_or_fails_changes_nothing(chat, step):
     assert not fake.tools_run
 
 
+PICK, NO = _says(tool="get_price"), _says("no")
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "picked", "asked"),
+    [
+        ((0, RuntimeError("429")), (0, PICK), True, 2),
+        ((HANG_S, NO), (0, PICK), True, 2),
+        ((0.1, PICK), (0, NO), True, 2),  # the better model may still pick one
+        ((0.1, NO), (HANG_S, PICK), False, 2),  # and its "no" is final
+        ((0, RuntimeError("429")), (0, NO), False, 2),
+        ((0, RuntimeError("429")), (0, RuntimeError("503")), False, 2),
+        ((0, NO), (0, PICK), False, 1),
+        ((0, PICK), (0, NO), True, 1),
+    ],
+)
+async def test_second_model_scouts_when_the_first_fails_or_is_silent(chat, monkeypatch, first, second, picked, asked):
+    """A few calls a minute are enough for a 429, and without a lookup the persona makes its facts up."""
+    monkeypatch.setattr(scout_module, "RIVAL_AFTER_S", 0.03)
+    fake = chat(scout=[first], rival=[second], persona=[(0.05, _says("made up")), (0, _says("87k"))])
+    started = time.monotonic()
+    out = await _send(TEXT_FALLBACK_MODELS="nvidia|nim,nvidia|nim2")
+    assert (out, fake.tools_run) == (("87k", ["get_price"]) if picked else ("made up", []))
+    assert len(fake.requests("nim")) + len(fake.requests("nim2")) == asked
+    assert time.monotonic() - started < 0.25
+    silent = [name for name, step in (("nim", first), ("nim2", second)) if step[0] == HANG_S]
+    await until(lambda: set(silent) <= set(fake.cancelled))
+    assert [name for name in fake.cancelled if name != "a:free"] == silent  # no call is left behind
+
+
 @pytest.mark.parametrize("tool", ["generate_image", "set_reminder", "send_voice_note", "rm_rf"])
 async def test_scout_can_only_look_things_up(chat, tool):
     fake = chat(scout=[(0, _says(tool=tool))], persona=[(0, _says("yo"))])
@@ -140,7 +171,7 @@ async def test_scout_sees_the_question_and_the_end_of_the_chat_but_no_persona(ch
 async def test_scout_is_told_which_year_it_is(chat):
     """Left to itself it looks for the newest film it remembers, and that one is years old."""
     fake = chat(scout=[(0, _says("no"))])
-    await scout(fake.create, "nim", "is the latest avatar movie any good", None, datetime(2031, 5, 1), 1)
+    await scout(fake.create, ["nim"], "is the latest avatar movie any good", None, datetime(2031, 5, 1), 1)
     directive = fake.requests("nim")[0]["messages"][0]["content"]
     assert "plus the year 2031" in directive and "{" not in directive
 

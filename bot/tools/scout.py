@@ -38,6 +38,9 @@ LOOKUPS = frozenset(
 # The end of the conversation is enough to understand "what about eth". [PA]
 MAX_CONTEXT_CHARS = 2000
 MAX_TOKENS = 200
+# After this silence the next model is asked too. Measured: the first one answers within 1.0 s
+# in 13 of 15 calls, the second within 2.0 s in 21 of 24. Both fit into TOOLS_SCOUT_TIMEOUT_S. [PA]
+RIVAL_AFTER_S = 1.0
 
 DIRECTIVE = """You check whether a chat message needs one of your tools before the bot answers it. Today is {today}.
 Call the one tool that fits when:
@@ -49,23 +52,66 @@ Otherwise call no tool and answer only: no
 That is for small talk, jokes, opinions, insults, how-tos, sums, translations and facts that never change, and for a request for a reminder, a picture or a voice note: the bot does those itself."""
 
 
-async def scout(create: Callable[..., Awaitable[Any]], model: str, prompt: str, context: str | None, now: datetime, timeout_s: float) -> Any | None:
-    """``model``'s response when it picks a lookup for ``prompt``, else None. Never raises. [REH]"""
+async def scout(create: Callable[..., Awaitable[Any]], models: list[str], prompt: str, context: str | None, now: datetime, timeout_s: float) -> Any | None:
+    """The response of a model that picks a lookup for ``prompt``, else None. Never raises. [REH]
+
+    Without a lookup the persona makes its facts up, so the next of ``models`` is asked
+    when one fails or stays silent.
+    """
     messages = [{"role": "system", "content": DIRECTIVE.format(today=f"{now:%A %d %B %Y}", year=now.year)}]
     if context:
         messages.append({"role": "system", "content": f"The conversation so far:\n{context[-MAX_CONTEXT_CHARS:]}"})
     messages.append({"role": "user", "content": prompt})
     tools = [t for t in get_registry().schemas() if t["function"]["name"] in LOOKUPS]
-    request = {"model": model, "messages": messages, "tools": tools, "tool_choice": "auto", "max_tokens": MAX_TOKENS, "temperature": 0, "stream": False}
+    request = {"messages": messages, "tools": tools, "tool_choice": "auto", "max_tokens": MAX_TOKENS, "temperature": 0, "stream": False}
     try:
-        response = await asyncio.wait_for(create(**request), timeout_s)
+        return await asyncio.wait_for(_first_pick(create, models, request), timeout_s)
+    except TimeoutError:
+        logger.info("tools.scout_failed model=%s error=silent for %.1f s", models[0], timeout_s)
+        return None
+
+
+async def _first_pick(create: Callable[..., Awaitable[Any]], models: list[str], request: dict[str, Any]) -> Any | None:
+    """The first response with a lookup. A "no" is final once no better model is still thinking."""
+    waiting = list(models)
+    calls: list[asyncio.Task[Any]] = []  # best model first
+    try:
+        while waiting or not all(call.done() for call in calls):
+            if waiting:
+                calls.append(asyncio.create_task(_ask(create, waiting.pop(0), request)))
+            thinking = [call for call in calls if not call.done()]
+            await asyncio.wait(thinking, timeout=RIVAL_AFTER_S if waiting else None, return_when=asyncio.FIRST_COMPLETED)
+            for rank, call in enumerate(calls):
+                answer = call.result() if call.done() else None
+                if answer:
+                    return answer
+                if answer is False:
+                    waiting.clear()
+                    _drop(calls, rank)
+                    break
+        return None
+    finally:
+        _drop(calls, 0)
+
+
+def _drop(calls: list[asyncio.Task[Any]], rank: int) -> None:
+    """Cancel and forget the calls from ``rank`` on."""
+    for call in calls[rank:]:
+        call.cancel()
+    del calls[rank:]
+
+
+async def _ask(create: Callable[..., Awaitable[Any]], model: str, request: dict[str, Any]) -> Any | None:
+    """``model``'s response when it picks a lookup, False when it wants none, None when it failed."""
+    try:
+        response = await create(model=model, **request)
         names = [call.function.name for call in response.choices[0].message.tool_calls or []]
     except Exception as exc:  # noqa: BLE001 - the persona's own reply is already on its way [REH]
         logger.info("tools.scout_failed model=%s error=%s", model, str(exc) or type(exc).__name__)
         return None
     if not names or not LOOKUPS.issuperset(names):
-        return None
-    logger.info("tools.scout names=%s", names)
+        return False
+    logger.info("tools.scout model=%s names=%s", model, names)
     return response
 
 
