@@ -573,6 +573,14 @@ class _Candidates:
         """The NIM models that did not just hang and are not gone."""
         return [m for m in among if _split_entry(m, self.provider)[0] == _HEDGE_PROVIDER and not _is_hung(m, self.provider)]
 
+    async def scout_call(self, **request: Any) -> Any:
+        """One call for the scout. It too skips a withdrawn model from then on. [REH]"""
+        try:
+            return await self.client.chat.completions.create(**request)
+        except Exception as exc:
+            _bench_if_gone(request["model"], self.provider, exc)
+            raise
+
     async def _ask(self, request: dict[str, Any], iteration: int, model: str) -> Any | None:
         """One call, cut off at the per-call cap. A model that fails leaves ``models``."""
         full_window = _call_budget(self.deadline, cap=self.call_cap) >= self.call_cap
@@ -741,7 +749,7 @@ async def run_tool_conversation(
             return None
         reply = candidates.reply(request, iteration)
         if iteration == 0 and scout_s > 0 and not clock and (nims := candidates.nim_rungs(models)):
-            reply = lookup_or_reply(scout(client.chat.completions.create, nims, prompt, context, home_now(persona), scout_s), reply)
+            reply = lookup_or_reply(scout(candidates.scout_call, nims, prompt, context, home_now(persona), scout_s), reply)
         response = await reply
         if response is None or not models:
             return None

@@ -146,6 +146,15 @@ async def test_second_model_scouts_when_the_first_fails_or_is_silent(chat, monke
     assert [name for name in fake.cancelled if name != "a:free"] == silent  # no call is left behind
 
 
+async def test_scout_asks_a_withdrawn_model_only_once(chat):
+    gone = RuntimeError("Error code: 404 - {'status': 404, 'title': 'Not Found', 'detail': \"Function 'f': Not found for account 'a'\"}")
+    fake = chat(scout=[(0, gone), (0, gone)], rival=[(0, NO), (0, NO)], persona=[(0.05, _says("yo")), (0.05, _says("yo"))])
+    for _ in range(2):
+        assert await _send(TEXT_FALLBACK_MODELS="nvidia|nim,nvidia|nim2") == "yo"
+    assert len(fake.requests("nim")) == 1
+    assert len(fake.requests("nim2")) == 2
+
+
 @pytest.mark.parametrize("tool", ["generate_image", "set_reminder", "send_voice_note", "rm_rf"])
 async def test_scout_can_only_look_things_up(chat, tool):
     fake = chat(scout=[(0, _says(tool=tool))], persona=[(0, _says("yo"))])
