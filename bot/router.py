@@ -41,7 +41,7 @@ from .action import BotAction
 from .attachment_classifier import AttachmentBucket, classify_attachments, get_by_bucket
 from .brain import brain_infer
 from .command_parser import COMMAND_MAP, parse_command
-from .document_ingest import ingest_document_attachment, ingest_document_from_url
+from .document_ingest import fit_prompt, ingest_document_attachment, ingest_document_from_url
 from .enhanced_retry import ProviderConfig, get_retry_manager
 from .evidence import EvidenceBundle
 from .exceptions import APIError, DispatchEmptyError, NoAudioStreamError, VisionDownloadError, VisionRungError
@@ -69,7 +69,6 @@ from .modality import (
     collect_input_items,
     map_item_to_modality,
 )
-from .pdf_utils import PDFProcessor
 from .reply_note import with_reply_note
 from .result_aggregator import ResultAggregator
 from .router_components import (
@@ -426,21 +425,6 @@ except ImportError:
     VisionIntentRouter = None
     VisionOrchestrator = None
 
-# Dependency availability flags
-try:
-    import docx
-
-    DOCX_SUPPORT = True
-except ImportError:
-    DOCX_SUPPORT = False
-
-try:
-    import fitz  # PyMuPDF  # noqa: F401
-
-    PDF_SUPPORT = True
-except ImportError:
-    PDF_SUPPORT = False
-
 # InputModality now imported from modality.py
 
 
@@ -486,10 +470,6 @@ class Router:
         self._typing_suppressed_until: dict[int, float] = {}
         # Per-message metadata shared with core dispatch [REH][CA]
         self._dispatch_metadata: dict[int, dict[str, Any]] = {}
-
-        self.pdf_processor = PDFProcessor() if PDF_SUPPORT else None
-        if self.pdf_processor:
-            self.pdf_processor.loop = bot.loop
 
         self.logger.info("✔ Router initialized.")
         try:
@@ -3611,43 +3591,6 @@ class Router:
             self.logger.error(f"Scope resolution failed: {e}", exc_info=True)
             return "lone", None, ""
 
-    async def _process_document(self, path: str, ext: str) -> str:
-        """Lightweight document handler used in test compatibility paths.
-
-        Tests may patch this with richer parsing; the default simply reads text.
-        """
-        ext_l = str(ext or "").lower()
-        if ext_l == ".docx" and DOCX_SUPPORT:
-            try:
-                doc = docx.Document(path)
-                parts = []
-                for para in getattr(doc, "paragraphs", []) or []:
-                    txt = str(getattr(para, "text", "") or "").strip()
-                    if txt:
-                        parts.append(txt)
-                return "\n".join(parts)
-            except Exception as exc:  # noqa: BLE001
-                self.logger.debug(f"docx parsing failed: {exc}")
-
-        if ext_l == ".pdf" and PDF_SUPPORT and self.pdf_processor is not None:
-            try:
-                result = await self.pdf_processor.process(path)
-                if isinstance(result, dict):
-                    return str(result.get("text") or "")
-                return str(result or "")
-            except Exception as exc:  # noqa: BLE001
-                self.logger.debug(f"pdf processing failed: {exc}")
-
-        def _read_text() -> str:
-            with open(path, encoding="utf-8", errors="ignore") as f:
-                return f.read()
-
-        try:
-            # Off-load the blocking file read so we never stall the event loop. [PA]
-            return await asyncio.to_thread(_read_text)
-        except Exception:  # noqa: BLE001
-            return ""
-
     async def _compat_dispatch_for_tests(self, message: Message, clean_content: str) -> ResponseMessage | None:
         """Simplified routing path for unit tests using mock bots."""
         if not _is_mock(self.bot):
@@ -5321,41 +5264,10 @@ class Router:
         except Exception as exc:  # noqa: BLE001
             self.logger.debug(f"reply text fallback failed: {exc}")
 
-        # Ingest .txt attachments from the triggering message into the text prompt (first match only)
-        try:
-            atts = list(getattr(message, "attachments", []) or [])
-            txt_atts = [a for a in atts if is_text_attachment(a)]
-            loaded_count = 0
-            bytes_total = 0
-            truncated = False
-            if txt_atts:
-                # Preserve upload order; read the first only (mirror !img)
-                first = txt_atts[0]
-                try:
-                    bytes_total = int(getattr(first, "size", 0) or 0)
-                except Exception:  # noqa: BLE001
-                    bytes_total = 0
-                blob = await read_attachment_text(first, 262_144)
-                if blob:
-                    loaded_count = 1
-                    # Append with a simple separator to preserve semantics
-                    if original_text and blob:
-                        original_text = f"{original_text}\n\n{blob}".strip()
-                    elif blob:
-                        original_text = blob.strip()
-                    try:
-                        self.logger.info(f"attachments.txt_loaded count={loaded_count} bytes_total={bytes_total} truncated={str(truncated).lower()}")
-                        if len(txt_atts) > 1:
-                            extra = len(txt_atts) - 1
-                            self.logger.info(f"attachments.txt_ignored extra={extra}")
-                    except Exception as exc:  # noqa: BLE001
-                        self.logger.debug(f"txt attachment logging failed: {exc}")
-                else:
-                    with suppress(Exception):
-                        self.logger.info("attachments.txt_reject reason=invalid_or_oversize")
-        except Exception as exc:  # noqa: BLE001
-            # Never break routing on attachment ingestion failure
-            self.logger.debug(f"txt attachment ingestion failed: {exc}")
+        # Text files on the message become part of the prompt.
+        text_files = [a for a in getattr(message, "attachments", None) or [] if is_text_attachment(a)]
+        if text_files:
+            original_text = "\n\n".join(filter(None, [original_text, await self._read_text_files(text_files)]))
 
         # --- Routing precedence gates (feature-flagged) ---
         # 0) Safety: re-run prioritized vision precheck here to catch any triggers/intents that
@@ -6337,9 +6249,7 @@ class Router:
             return f"⚠️ Could not process this audio/video file: {e!s}"
 
     async def _handle_pdf(self, item: InputItem, message: Message | None = None) -> str:
-        """Handle PDF document input items.
-        Returns extracted text for further processing.
-        """
+        """Text of a document item (PDF, Word, e-book, text), or why there is none."""
         try:
             if item.source_type == "attachment":
                 return await self._process_pdf_from_attachment(item.payload)
@@ -6352,68 +6262,18 @@ class Router:
             return "Failed to process PDF document."
 
     async def _process_pdf_from_attachment(self, attachment: discord.Attachment) -> str:
-        """Process PDF from Discord attachment."""
-        if not self.pdf_processor:
-            return "PDF processing not available (PyMuPDF not installed)."
-
-        with tempfile.NamedTemporaryFile(delete=False, suffix=".pdf") as tmp_file:
-            tmp_path = tmp_file.name
-
-        try:
-            await attachment.save(tmp_path)
-            self.logger.info(f"📄 Processing PDF attachment: {attachment.filename}")
-
-            # Process PDF and get result dictionary
-            result = await self.pdf_processor.process(tmp_path)
-
-            if isinstance(result, str):
-                text_content = result
-                if not text_content or not text_content.strip():
-                    return f"Could not extract text from PDF: {attachment.filename}"
-                return f"PDF content from {attachment.filename}: {text_content}"
-
-            # Handle error case
-            if result.get("error"):
-                return f"Could not extract text from PDF: {attachment.filename} (Error: {result['error']})"
-
-            # Extract text content from result dictionary
-            text_content = result.get("text", "")
-            if not text_content or not text_content.strip():
-                return f"Could not extract text from PDF: {attachment.filename}"
-
-            return f"PDF content from {attachment.filename}: {text_content}"
-
-        finally:
-            if os.path.exists(tmp_path):
-                os.unlink(tmp_path)
+        """Text of an attached document, labelled for the prompt."""
+        return self._document_text(attachment.filename, await ingest_document_attachment(attachment))
 
     async def _process_pdf_from_url(self, url: str) -> str:
-        """Process PDF from URL using the unified document ingestion pipeline."""
-        try:
-            # Reuse the same document ingestion path as attachments so that
-            # URL-based PDFs behave like uploaded documents. [CA][REH]
-            result = await ingest_document_from_url(url)
+        """Text of a linked document, labelled for the prompt."""
+        return self._document_text(url, await ingest_document_from_url(url))
 
-            if result.get("error"):
-                err = str(result["error"])
-                self.logger.warning(f"PDF URL ingestion failed url={url[:80]} error={err[:100]}")
-                return f"Could not extract text from PDF URL: {url} (Error: {err})"
-
-            text = (result.get("text") or "").strip()
-            if not text:
-                self.logger.warning(f"PDF URL ingestion produced no text url={url[:80]}")
-                return f"Could not extract text from PDF URL: {url}"
-
-            # Use a generic label; the aggregator already includes per-item headers
-            # with a human-readable name, so this mirrors the attachment path.
-            return f"PDF content from URL {url}: {text}"
-
-        except Exception as e:
-            self.logger.error(
-                f"PDF URL ingestion exception url={url[:80]} error={e}",
-                exc_info=True,
-            )
-            return "Failed to process PDF document from URL."
+    @staticmethod
+    def _document_text(name: str, result: dict[str, Any]) -> str:
+        if not result["text"]:
+            return f"Could not read {name}: {result['error']}"
+        return f"Content of {name}:\n{fit_prompt(result['text'])}"
 
     async def _handle_pdf_ocr(self, item: InputItem, message: Message | None = None) -> str:
         """Handle PDF documents that require OCR processing.
@@ -6754,7 +6614,9 @@ class Router:
                                 "detail": {"bucket": "DOC", "url": url[:200]},
                             },
                         )
-                        return await self._handle_document_url(url, classified, message)
+                        document = await self._handle_document_url(url, classified)
+                        if document:
+                            return document
 
                     if classified.bucket == AttachmentBucket.AUDIO:
                         # Audio URL → STT pipeline
@@ -7625,59 +7487,12 @@ class Router:
     # URL-based media/document handlers (routes URLs through attachment pipelines) [CA][REH]
     # ---------------------------------------------------------------------------
 
-    async def _handle_document_url(
-        self,
-        url: str,
-        classified: ClassifiedURL,
-        message: Message | None = None,
-    ) -> str:
-        """Handle document URLs (PDF, DOCX, etc.) by downloading and processing through
-        the document ingestion pipeline.
-
-        Args:
-            url: The document URL
-            classified: Classification result with MIME type and filename
-            message: Optional Discord message for context
-
-        Returns:
-            Extracted document text or error message
-
-        """
-        try:
-            from .document_ingest import ingest_document_from_url
-
-            self.logger.info(
-                f"doc.url.start url={url[:80]} content_type={classified.content_type}",
-                extra={
-                    "subsys": "doc",
-                    "event": "doc.url.start",
-                    "detail": {
-                        "url": url[:200],
-                        "content_type": classified.content_type,
-                        "filename": classified.filename,
-                    },
-                },
-            )
-
-            result = await ingest_document_from_url(url)
-
-            if result.get("error"):
-                self.logger.warning(f"doc.url.failed url={url[:80]} error={result['error'][:100]}")
-                # Fall through to web scraping silently - don't surface error to user
-                return ""
-
-            text = result.get("text", "")
-            if text:
-                filename = classified.filename or "document"
-                self.logger.info(f"doc.url.success url={url[:80]} chars={len(text)}")
-                return f"[DOCUMENT: {filename}]\n{text}"
-
-            # No text extracted - fall through silently
+    async def _handle_document_url(self, url: str, classified: ClassifiedURL) -> str:
+        """Text of a linked document, or "" when it cannot be read and the page reader should try."""
+        result = await ingest_document_from_url(url)
+        if not result["text"]:
             return ""
-
-        except Exception as e:
-            self.logger.error(f"doc.url.exception url={url[:80]} error={e}", exc_info=True)
-            return ""
+        return f"[DOCUMENT: {classified.filename or 'document'}]\n{fit_prompt(result['text'])}"
 
     async def _handle_audio_url(
         self,
@@ -9215,99 +9030,18 @@ class Router:
                 error=True,
             )
 
-    async def _flow_process_attachments_legacy(self, message: Message, attachment=None) -> BotAction:
-        """DEPRECATED: Legacy attachment processor (has .txt short-circuit bug). Use _flow_process_attachments_multimodal instead."""
-        # Accept either a Discord Attachment object or a placeholder (e.g., "" from compat path)
-        if not hasattr(attachment, "filename"):
-            try:
-                attachments = getattr(message, "attachments", None)
-                if attachments and len(attachments) > 0:
-                    # Prefer first non-text attachment; skip .txt/text/* so text ingestion can handle them
-                    non_text = None
-                    for a in attachments:
-                        if not is_text_attachment(a):
-                            non_text = a
-                            break
-                    attachment = non_text or attachments[0]
-                else:
-                    self.logger.warning(f"No attachments available to process (msg_id: {message.id})")
-                    return BotAction(content="I didn't receive a file to process.")
-            except Exception:  # noqa: BLE001
-                self.logger.warning(f"Attachment placeholder received but unable to access message.attachments (msg_id: {message.id})")
-                return BotAction(content="I didn't receive a file to process.")
-
-        self.logger.info(f"Processing attachment: {attachment.filename} (msg_id: {message.id})")
-
-        content_type = getattr(attachment, "content_type", None)
-        filename = (getattr(attachment, "filename", "") or "").lower()
-
-        # If this is a .txt/text/* attachment, avoid marking unsupported here.
-        try:
-            ctype_l = (content_type or "").lower()
-            if filename.endswith(".txt") or ctype_l.startswith("text/"):
-                # Try to select a different attachment from the message for processing; otherwise, exit quietly.
-                try:
-                    attachments = list(getattr(message, "attachments", []) or [])
-                    alt = next(
-                        (
-                            a
-                            for a in attachments
-                            if (
-                                getattr(a, "filename", "")
-                                .lower()
-                                .endswith(
-                                    (
-                                        ".png",
-                                        ".jpg",
-                                        ".jpeg",
-                                        ".webp",
-                                        ".gif",
-                                        ".bmp",
-                                        ".pdf",
-                                        ".mp4",
-                                        ".mov",
-                                        ".mkv",
-                                        ".webm",
-                                        ".avi",
-                                        ".m4v",
-                                        ".mp3",
-                                        ".wav",
-                                        ".ogg",
-                                        ".m4a",
-                                        ".flac",
-                                    )
-                                )
-                                and a.id != getattr(attachment, "id", None)
-                            )
-                        ),
-                        None,
-                    )
-                except Exception as exc:  # noqa: BLE001
-                    self.logger.debug(f"alternative attachment search failed: {exc}")
-                    alt = None
-                if alt is not None:
-                    attachment = alt
-                    filename = (getattr(attachment, "filename", "") or "").lower()
-                    content_type = getattr(attachment, "content_type", None)
-                else:
-                    # Nothing else to process; leave text ingestion to the normal path.
-                    return BotAction(content="I didn't receive a file to process.")
-        except Exception as exc:  # noqa: BLE001
-            self.logger.debug(f"attachment type check failed: {exc}")
-
-        # Process image attachments
-        if (content_type and content_type.startswith("image/")) or any(filename.endswith(ext) for ext in (".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp")):
-            return await self._process_image_attachment(message, attachment)
-
-        # Process document attachments
-        if filename.endswith(".pdf") and self.pdf_processor:
-            return await self._process_pdf_attachment(message, attachment)
-
-        # Avoid emitting unsupported for plain text attachments; let text path handle them.
-        if filename.endswith(".txt") or (content_type or "").lower().startswith("text/"):
-            return BotAction(content="I didn't receive a file to process.")
-        self.logger.warning(f"Unsupported attachment type: {filename} (msg_id: {message.id})")
-        return BotAction(content="I can't process that type of file attachment.")
+    async def _read_text_files(self, attachments: list[discord.Attachment]) -> str:
+        """The text of attached text files. With several, each one gets its name."""
+        parts = []
+        for attachment in attachments:
+            text = await read_attachment_text(attachment)
+            self.logger.info(f"attachments.txt size={getattr(attachment, 'size', 0)} read={bool(text)}")
+            name = getattr(attachment, "filename", "file")
+            if not text:
+                parts.append(f"[{name}: could not be read as text]")
+            else:
+                parts.append(fit_prompt(text) if len(attachments) == 1 else f"[{name}]\n{fit_prompt(text)}")
+        return "\n\n".join(parts)
 
     @staticmethod
     def _vl_prompt_with_caption(vl_prompt: str, user_caption: str, intent: str = "") -> str:
@@ -9498,25 +9232,6 @@ class Router:
             if os.path.exists(tmp_path):
                 os.unlink(tmp_path)
 
-    async def _process_pdf_attachment(self, message: Message, attachment) -> BotAction:
-        self.logger.info(f"📄 Processing PDF attachment: {attachment.filename} (msg_id: {message.id})")
-        with tempfile.NamedTemporaryFile(delete=False, suffix=".pdf") as tmp_file:
-            tmp_path = tmp_file.name
-        try:
-            await attachment.save(tmp_path)
-            text_content = await self.pdf_processor.process(tmp_path)
-            if not text_content:
-                return BotAction(content="I couldn't extract any text from that PDF.")
-
-            final_prompt = f"User uploaded a PDF document. Here is the text content:\n\n{text_content}"
-            return await brain_infer(final_prompt)
-        except Exception as e:
-            self.logger.error(f"❌ PDF processing failed: {e} (msg_id: {message.id})", exc_info=True)
-            return BotAction(content="⚠️ An error occurred while processing this PDF.", error=True)
-        finally:
-            if os.path.exists(tmp_path):
-                os.unlink(tmp_path)
-
     async def _flow_process_attachments_multimodal(self, message: Message, raw_content: str | None = None) -> BotAction:
         """Process all attachments with per-file classification (no .txt short-circuit).
 
@@ -9539,34 +9254,18 @@ class Router:
         evidence_parts = []
         user_caption = (raw_content if raw_content is not None else (message.content or "")).strip()
 
-        # 1. TXT_PROMPT: Append first .txt to evidence
+        # 1. TXT_PROMPT: the text files
         txt_atts = get_by_bucket(classified, AttachmentBucket.TXT_PROMPT)
         if txt_atts:
-            try:
-                txt_content = await read_attachment_text(txt_atts[0].attachment)
-                if txt_content:
-                    evidence_parts.append(f"[TXT FILE]\n{txt_content}")
-                    self.logger.info(f"Loaded .txt file: {len(txt_content)} chars")
-                else:
-                    self.logger.info("attachments.txt_reject reason=invalid_or_oversize")
-            except Exception as e:  # noqa: BLE001
-                self.logger.warning(f"Failed to read .txt file: {e}")
+            evidence_parts.append(f"[TXT FILE]\n{await self._read_text_files([t.attachment for t in txt_atts])}")
 
-        # 2. DOC: Extract text from documents (PDF, DOCX, RTF, MD)
-        doc_atts = get_by_bucket(classified, AttachmentBucket.DOC)
-        for doc_att in doc_atts:
-            try:
-                result = await ingest_document_attachment(doc_att.attachment)
-                if result.get("text"):
-                    evidence_parts.append(f"[DOCUMENT: {doc_att.filename}]\n{result['text']}")
-                    self.logger.info(f"Extracted document: {doc_att.filename} → {len(result['text'])} chars")
-                elif result.get("error"):
-                    self.logger.warning(f"Document extraction failed for {doc_att.filename}: {result['error']}")
-            except Exception as e:
-                self.logger.error(
-                    f"Document ingestion error for {doc_att.filename}: {e}",
-                    exc_info=True,
-                )
+        # 2. DOC: text from documents (PDF, Word, e-books, code, CSV)
+        for doc_att in get_by_bucket(classified, AttachmentBucket.DOC):
+            result = await ingest_document_attachment(doc_att.attachment)
+            if result["text"]:
+                evidence_parts.append(f"[DOCUMENT: {doc_att.filename}]\n{fit_prompt(result['text'])}")
+            else:
+                evidence_parts.append(f"[{doc_att.filename}: could not be read: {result['error']}]")
 
         # 3. AUDIO/VIDEO: Transcribe via STT (including voice messages)
         audio_atts = get_by_bucket(classified, AttachmentBucket.AUDIO)
@@ -9648,7 +9347,7 @@ class Router:
         # No processable attachments found
         other_count = len(get_by_bucket(classified, AttachmentBucket.OTHER))
         if other_count > 0:
-            return BotAction(content=f"I couldn't process {other_count} unsupported file type(s). I support images, audio/video, PDFs, and documents (DOCX/RTF/MD).")
+            return BotAction(content=f"I couldn't process {other_count} unsupported file type(s). I support images, audio/video, PDFs, Word files (DOCX), e-books (EPUB) and text files.")
 
         return BotAction(content="I couldn't process any of the attachments.")
 

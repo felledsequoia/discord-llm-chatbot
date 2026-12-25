@@ -34,6 +34,7 @@ from typing import (
 
 import psutil
 
+from .attachment_classifier import is_voice_message
 from .config import load_config
 from .exceptions import InferenceError, NoAudioStreamError
 from .stt_module.multimodal_fallback import multimodal_fallback_provider
@@ -2315,7 +2316,7 @@ async def _ensure_local_audio(
 def _is_voice_note(attachment: discord.Attachment | None) -> bool:
     if attachment is None:
         return False
-    if getattr(attachment, "voice_message", False) or getattr(attachment, "is_voice_message", False):
+    if is_voice_message(attachment):
         return True
     content_type = (getattr(attachment, "content_type", "") or "").lower()
     if content_type in {

@@ -1,14 +1,19 @@
-"""PDF processing utilities for the Discord bot, using PyMuPDF (fitz)."""
+"""Read PDFs: text with PyMuPDF, scanned pages with Tesseract."""
 
-import asyncio
-import io
-import logging
+import os
 import shutil
+import subprocess  # nosec B404
 import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import BinaryIO
+from typing import Any
 
-# PyMuPDF
+from .time_budget import remaining_seconds
+from .utils.logging import get_logger
+
+logger = get_logger(__name__)
+
 try:
     import fitz  # PyMuPDF
 
@@ -16,31 +21,33 @@ try:
 except ImportError:
     fitz = None
     PYMUPDF_AVAILABLE = False
-    logging.warning("PyMuPDF (fitz) is not installed. PDF processing is disabled.")
+    logger.warning("PyMuPDF (fitz) is not installed. PDF processing is disabled.")
 
-# Try to import OCR libraries
-try:
-    import pytesseract
-    from PIL import Image
+TESSERACT = shutil.which("tesseract")
+if TESSERACT is None:
+    logger.warning("Tesseract is not in PATH. Scanned PDFs cannot be read.")
 
-    # Check if tesseract executable is available in PATH
-    TESSERACT_EXECUTABLE = shutil.which("tesseract")
-    TESSERACT_AVAILABLE = TESSERACT_EXECUTABLE is not None
-
-    if not TESSERACT_AVAILABLE:
-        logging.warning("Tesseract OCR executable not found in PATH. Image-based PDFs will not be processed.")
-    else:
-        logging.debug(f"Found Tesseract OCR at: {TESSERACT_EXECUTABLE}")
-
-except ImportError:
-    pytesseract = None
-    Image = None
-    TESSERACT_AVAILABLE = False
-    logging.warning("Tesseract OCR Python libraries not installed. Image-based PDFs will not be processed.")
-
-
-# PyMuPDF does not support several threads at once. [REH]
+# PyMuPDF does not support several threads at once: hold this for every call into it. [REH]
 _READ_LOCK = threading.Lock()
+
+# Scanned pages [CMV]
+_SCAN_DPI = 300  # small print needs it: at 200 dpi up to 29% of the words were lost
+_SCAN_MAX_SIDE_PX = 5000  # a poster at 300 dpi takes hundreds of MB [RM]
+_SCAN_WORKERS = 2  # half of the NAS's cores; 3 or 4 gain little
+_SCAN_BUDGET_S = 90.0  # what is read by then is used [REH]
+_REPLY_RESERVE_S = 60.0  # left for writing the answer
+
+
+def _tesseract_env() -> dict[str, str]:
+    """One thread per page, since pages run side by side, and where the language files are.
+
+    Entware's Tesseract looks for those in the current folder, so no scan could be read. [REH][PA]
+    """
+    env = {**os.environ, "OMP_THREAD_LIMIT": "1"}
+    language_files = Path(TESSERACT or "").resolve().parent.parent / "share" / "tessdata"
+    if TESSERACT and language_files.is_dir():
+        env.setdefault("TESSDATA_PREFIX", str(language_files))
+    return env
 
 
 def read_pdf_text(data: bytes, max_chars: int) -> str:
@@ -55,146 +62,114 @@ def read_pdf_text(data: bytes, max_chars: int) -> str:
                 if sum(map(len, parts)) >= max_chars:
                     break
     except (RuntimeError, ValueError) as exc:
-        logging.info("pdf.unreadable error=%s", exc)
+        logger.info("pdf.unreadable error=%s", exc)
     return "".join(parts)[:max_chars].strip()
 
 
+def _scanned_pages(doc: "fitz.Document", texts: list[str]) -> list[int]:
+    """Pages that are only a picture of text: all of them when the file has next to no text,
+    else the empty ones when they are at least half (a scan behind a typed cover page).
+    """
+    if sum(len(text.strip()) for text in texts) < 100:
+        return list(range(len(texts)))
+    empty = [n for n, text in enumerate(texts) if len(text.strip()) < 20 and doc[n].get_images()]
+    return empty if 2 * len(empty) >= len(texts) else []
+
+
+def _read_scan(doc: "fitz.Document", number: int, env: dict[str, str], deadline: float) -> str | None:
+    """Text on one scanned page, or None when the time is up."""
+    if time.monotonic() >= deadline:
+        return None
+    with _READ_LOCK:
+        page = doc.load_page(number)
+        dpi = min(_SCAN_DPI, int(72 * _SCAN_MAX_SIDE_PX / max(page.rect.width, page.rect.height)))
+        image = page.get_pixmap(dpi=dpi, colorspace=fitz.csGRAY).tobytes("pnm")
+    left = max(1.0, deadline - time.monotonic())
+    try:
+        done = subprocess.run(  # nosec B603
+            [TESSERACT, "stdin", "stdout", "--dpi", str(dpi)], input=image, capture_output=True, timeout=left, env=env, check=False
+        )
+    except subprocess.TimeoutExpired:
+        return None
+    if done.returncode != 0:
+        raise RuntimeError(f"Tesseract failed: {done.stderr.decode(errors='replace').strip()[:200]}")
+    return done.stdout.decode("utf-8", errors="replace")
+
+
+def _read_scans(doc: "fitz.Document", numbers: list[int]) -> dict[int, str]:
+    """Text of the scanned pages, first page first, as many as the time allows."""
+    left = remaining_seconds()
+    budget = _SCAN_BUDGET_S if left is None else min(_SCAN_BUDGET_S, left - _REPLY_RESERVE_S)
+    deadline = time.monotonic() + budget
+    env = _tesseract_env()
+    pool = ThreadPoolExecutor(_SCAN_WORKERS, thread_name_prefix="scan")
+    try:
+        found = pool.map(lambda number: _read_scan(doc, number, env, deadline), numbers)
+        return {number: text for number, text in zip(numbers, found, strict=True) if text is not None}
+    finally:
+        pool.shutdown(cancel_futures=True)
+
+
+def _join_pages(texts: list[str], unread: int) -> str:
+    """All page texts, with page numbers when there are several, and how many scans are missing."""
+    if len(texts) == 1:
+        return texts[0].strip()
+    parts = [f"[Page {number}]\n{text.strip()}" for number, text in enumerate(texts, start=1) if text.strip()]
+    if parts and unread:
+        parts.append(f"[{unread} of the {len(texts)} pages are scans there was no time to read.]")
+    return "\n\n".join(parts)
+
+
 class PDFProcessor:
-    """Class to handle PDF processing operations using PyMuPDF."""
+    """Text and metadata of a PDF file."""
 
     def __init__(self) -> None:
         self.supported = PYMUPDF_AVAILABLE
-        self.loop = None
 
-    def is_pdf(self, file_path: str | Path | BinaryIO) -> bool:
-        """Check if a file is a PDF by its magic number."""
-        try:
-            if hasattr(file_path, "read"):
-                pos = file_path.tell()
-                header = file_path.read(4)
-                file_path.seek(pos)
-                return header == b"%PDF"
-            with open(file_path, "rb") as f:
-                return f.read(4) == b"%PDF"
-        except Exception as e:
-            logging.exception(f"Error checking if file is PDF: {e}")
-            return False
-
-    def _open_pdf(self, file_path: str | Path | BinaryIO) -> "fitz.Document":
-        """Helper to open a PDF from a path or file-like object."""
-        if hasattr(file_path, "read"):
-            # It's a file-like object
-            file_path.seek(0)
-            stream = file_path.read()
-            return fitz.open(stream=stream, filetype="pdf")
-        # It's a path
-        return fitz.open(file_path)
-
-    def extract_text(self, doc: "fitz.Document") -> str:
-        """Extract all text from a PyMuPDF document."""
-        try:
-            return "".join(page.get_text() for page in doc)
-        except Exception as e:
-            logging.exception(f"Error extracting text with PyMuPDF: {e}")
-            return ""
-
-    def extract_text_from_image_pdf(self, doc: "fitz.Document", dpi: int = 300) -> str:
-        """Extract text from a scanned/image-based PDF using OCR."""
-        if not TESSERACT_AVAILABLE:
-            logging.warning("Cannot perform OCR: Tesseract is not available.")
-            return ""
-
-        text_parts = []
-        try:
-            for page_num in range(len(doc)):
-                page = doc.load_page(page_num)
-                pix = page.get_pixmap(dpi=dpi)
-                img_data = pix.tobytes("png")
-                img = Image.open(io.BytesIO(img_data))
-                page_text = pytesseract.image_to_string(img)
-                text_parts.append(page_text)
-            return "\n\n".join(text_parts)
-        except Exception as e:
-            logging.exception(f"Error during OCR extraction: {e}")
-            return ""
-
-    def get_metadata(self, doc: "fitz.Document") -> dict[str, any]:
-        """Extract metadata from a PyMuPDF document."""
+    def extract_all(self, file_path: str | Path) -> dict[str, Any]:
+        """Read a PDF. "error" says why there is no text."""
+        result: dict[str, Any] = {"text": "", "metadata": {}, "is_scanned": False, "page_count": 0, "extraction_method": "none", "error": None}
         if not self.supported:
-            return {}
+            return result | {"error": "PyMuPDF (fitz) is not installed."}
         try:
-            metadata = doc.metadata
-            metadata["page_count"] = doc.page_count
-            return metadata
-        except Exception as e:
-            logging.exception(f"Error extracting PDF metadata with PyMuPDF: {e}")
-            return {}
+            with open(file_path, "rb") as file:
+                if b"%PDF" not in file.read(1024):
+                    return result | {"error": "Not a valid PDF file"}
+            with _READ_LOCK:
+                doc = fitz.open(file_path, filetype="pdf")
+            try:
+                self._read(doc, result)
+            finally:
+                with _READ_LOCK:
+                    doc.close()
+        except (OSError, RuntimeError, ValueError) as exc:
+            logger.warning(f"pdf.failed error={exc}")
+            result["error"] = str(exc)
+        return result
 
-    def is_scanned_pdf(self, doc: "fitz.Document") -> bool:
-        """Check if a PDF is scanned/image-based by checking for text content."""
-        text = self.extract_text(doc)
-        # If the text is very short, it's likely scanned.
-        return len(text.strip()) < 100
-
-    def extract_all(self, file_path: str | Path | BinaryIO, extract_images: bool = False) -> dict[str, any]:
-        """Extract all available information from a PDF using PyMuPDF."""
-        result = {
-            "text": "",
-            "metadata": {},
-            "is_scanned": False,
-            "page_count": 0,
-            "extraction_method": "none",
-            "error": None,
-        }
-
-        if not self.supported:
-            result["error"] = "PyMuPDF (fitz) is not installed."
-            return result
-
-        try:
-            if not self.is_pdf(file_path):
-                result["error"] = "Not a valid PDF file"
-                return result
-
-            doc = self._open_pdf(file_path)
-
-            result["metadata"] = self.get_metadata(doc)
-            result["page_count"] = doc.page_count
-
-            if self.is_scanned_pdf(doc):
-                result["is_scanned"] = True
-                if TESSERACT_AVAILABLE:
-                    result["text"] = self.extract_text_from_image_pdf(doc)
-                    result["extraction_method"] = "pymupdf_ocr"
-                else:
-                    result["error"] = "Scanned PDF detected but OCR is not available"
-            else:
-                result["text"] = self.extract_text(doc)
-                result["extraction_method"] = "pymupdf"
-
-            if not result["text"].strip() and not result["error"]:
-                result["error"] = "Could not extract text from PDF"
-
-            doc.close()
-            return result
-
-        except Exception as e:
-            logging.error(f"Error processing PDF with PyMuPDF: {e}", exc_info=True)
-            result["error"] = str(e)
-            return result
-
-    async def process(self, file_path: str | Path | BinaryIO, extract_images: bool = False) -> dict[str, any]:
-        """Asynchronously process a PDF file by running the synchronous extract_all
-        method in an executor to avoid blocking the event loop.
-        """
-        loop = self.loop or asyncio.get_running_loop()
-        return await loop.run_in_executor(
-            None,  # Use the default executor
-            self.extract_all,
-            file_path,
-            extract_images,
-        )
-
-
-# Legacy-compatible singleton instance expected by some tests
-pdf_processor = PDFProcessor()
+    def _read(self, doc: "fitz.Document", result: dict[str, Any]) -> None:
+        with _READ_LOCK:
+            if doc.needs_pass:
+                result["error"] = "The PDF is locked with a password"
+                return
+            texts = [page.get_text() for page in doc]
+            result.update(metadata={**(doc.metadata or {}), "page_count": len(texts)}, page_count=len(texts), extraction_method="pymupdf")
+            scans = _scanned_pages(doc, texts)
+        unread = len(scans)
+        if scans and TESSERACT is None:
+            result["error"] = "Scanned PDF, and Tesseract (text recognition) is not installed"
+        elif scans:
+            result.update(is_scanned=True, extraction_method="ocr")
+            try:
+                found = _read_scans(doc, scans)
+                unread -= len(found)
+                for number, text in found.items():
+                    texts[number] = max(texts[number], text, key=lambda t: len(t.strip()))
+            except (OSError, RuntimeError) as exc:
+                logger.warning(f"pdf.scan_failed error={exc}")
+                result["error"] = str(exc)
+        result["text"] = _join_pages(texts, unread)
+        if result["text"]:
+            result["error"] = None
+        elif not result["error"]:
+            result["error"] = "There was no time to read this scan" if unread else "Could not extract text from PDF"

@@ -398,15 +398,13 @@ class TestHandlerMethods:
     @pytest.mark.asyncio
     async def test_handle_pdf_attachment(self, router, mock_pdf_attachment) -> None:
         """Test PDF handler with attachment."""
-        router.pdf_processor = MagicMock()
-        router.pdf_processor.process = AsyncMock(return_value="PDF text content")
-
         item = InputItem("attachment", mock_pdf_attachment, 0)
+        read = AsyncMock(return_value={"text": "PDF text content", "metadata": {}, "error": None})
 
-        result = await router._handle_pdf(item)
+        with patch("bot.router.ingest_document_attachment", read):
+            result = await router._handle_pdf(item)
 
-        assert "PDF content" in result
-        assert "PDF text content" in result
+        assert result == f"Content of {mock_pdf_attachment.filename}:\nPDF text content"
 
     @pytest.mark.asyncio
     async def test_handle_general_url(self, router) -> None:

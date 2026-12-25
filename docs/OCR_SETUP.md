@@ -1,135 +1,36 @@
-# OCR Setup Guide
+# Reading scanned PDFs
 
-This document provides instructions for setting up Optical Character Recognition (OCR) functionality in the Discord bot.
+A PDF that is only pictures of pages is read with Tesseract. Nothing else in the bot uses it: pictures go to a vision model.
 
-## Overview
+## Install
 
-The bot uses Tesseract OCR to extract text from images and scanned PDFs. This enables the following capabilities:
+Only the program and its language files are needed, no Python package.
 
-1. Processing image-based PDFs
-2. Extracting text from images sent in Discord
-3. Converting scanned documents to text for LLM processing
+| System | Command |
+| --- | --- |
+| Arch | `sudo pacman -S tesseract tesseract-data-eng` |
+| Debian, Ubuntu | `sudo apt-get install -y tesseract-ocr` |
+| macOS | `brew install tesseract` |
+| Synology (Entware) | `opkg install tesseract tesseract-data-eng` |
 
-## Requirements
+Check it with `tesseract --list-langs`: `eng` has to be in the list.
 
-- Tesseract OCR binary (system package)
-- pytesseract Python package (Python binding)
+Entware's Tesseract looks for its language files in the current folder. The bot tells it where they are
+(`../share/tessdata` next to the program), so nothing needs setting. `TESSDATA_PREFIX` wins when you do set it.
 
-## Installation
+## How it works
 
-### Arch Linux
+- Pages are read at 300 dpi in grey, two at a time. On the NAS a page takes about 1.3 seconds.
+- It stops after 90 seconds, or a minute before the reply's own time limit. What was read by then is used, and the
+  model is told how many pages are missing.
+- In a PDF with both, typed pages are read directly and only the scanned ones go through Tesseract.
 
-```bash
-# Install Tesseract OCR binary
-sudo pacman -Sy tesseract tesseract-data-eng
+## When it does not work
 
-# Install additional language data (optional)
-# sudo pacman -Sy tesseract-data-deu tesseract-data-fra tesseract-data-spa
+The reason is in the log as `doc.parse.failed`, and the model gets it too:
 
-# Install Python binding in virtual environment
-source .venv/bin/activate
-uv pip install pytesseract
-```
-
-### Debian/Ubuntu
-
-```bash
-# Install Tesseract OCR binary
-sudo apt-get update
-sudo apt-get install -y tesseract-ocr
-
-# Install additional language data (optional)
-# sudo apt-get install -y tesseract-ocr-deu tesseract-ocr-fra tesseract-ocr-spa
-
-# Install Python binding in virtual environment
-source .venv/bin/activate
-uv pip install pytesseract
-```
-
-### macOS
-
-```bash
-# Install Tesseract OCR binary
-brew install tesseract
-
-# Install additional language data (optional)
-# brew install tesseract-lang
-
-# Install Python binding in virtual environment
-source .venv/bin/activate
-uv pip install pytesseract
-```
-
-## Verification
-
-To verify that OCR is properly set up, run:
-
-```bash
-source .venv/bin/activate
-python -c "from bot.ocr_utils import check_ocr_dependencies; print(check_ocr_dependencies())"
-```
-
-This should output `(True, {'tesseract_binary': True, 'pytesseract': True})` if OCR is properly configured.
-
-## Troubleshooting
-
-### OCR Not Available Warning
-
-If you see the warning "OCR is not available on this server" when uploading image-based PDFs:
-
-1. Check if Tesseract is installed:
-   ```bash
-   which tesseract
-   tesseract --version
-   ```
-
-2. Check if pytesseract is installed:
-   ```bash
-   source .venv/bin/activate
-   python -c "import pytesseract; print(pytesseract.__version__)"
-   ```
-
-3. Verify the Tesseract path is correctly set:
-   ```bash
-   source .venv/bin/activate
-   python -c "import pytesseract; print(pytesseract.get_tesseract_cmd())"
-   ```
-
-### Poor OCR Quality
-
-If OCR quality is poor:
-
-1. Ensure you have the appropriate language data installed
-2. Try preprocessing images before OCR (the bot does this automatically)
-3. Consider using a more recent version of Tesseract (5.x+ recommended)
-
-## Advanced Configuration
-
-### Custom Tesseract Path
-
-If Tesseract is installed in a non-standard location, you can set the path in your `.env` file:
-
-```
-TESSERACT_CMD=/path/to/tesseract
-```
-
-### Additional Languages
-
-To support OCR for additional languages:
-
-1. Install the appropriate language data for Tesseract
-2. Set the language in your `.env` file:
-
-```
-TESSERACT_LANG=eng+deu+fra
-```
-
-## Monitoring
-
-The bot logs OCR-related events:
-
-- INFO level: OCR initialization and availability
-- WARNING level: Missing OCR dependencies
-- DEBUG level: OCR processing details and timing
-
-Monitor these logs to diagnose any issues with OCR functionality.
+| Reason | Fix |
+| --- | --- |
+| `Tesseract (text recognition) is not installed` | Install it, make sure the bot's `PATH` has it, restart the bot |
+| `Tesseract failed: Error opening data file` | The language files are missing |
+| `There was no time to read this scan` | The rest of the message used up the time; send the file on its own |

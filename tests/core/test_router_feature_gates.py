@@ -5,13 +5,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-import bot.router as router_module
 from bot.router import ResponseMessage, Router
-
-
-@pytest.fixture(autouse=True)
-def disable_router_pdf_support(monkeypatch) -> None:
-    monkeypatch.setattr(router_module, "PDF_SUPPORT", False, raising=False)
 
 
 @pytest.fixture

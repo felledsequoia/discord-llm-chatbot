@@ -32,5 +32,6 @@ class UnknownHandler(RouteHandler):
                 payload_type,
             )
 
-        text = f"Unsupported input type detected: {source}. Unable to process this item."
+        filename = getattr(ctx.payload, "filename", None)
+        text = f"{filename}: this type of file cannot be read." if filename else f"Unsupported input type detected: {source}. Unable to process this item."
         return RouteResult.text_only(text)

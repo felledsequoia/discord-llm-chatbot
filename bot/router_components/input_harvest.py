@@ -25,7 +25,8 @@ def is_text_attachment(attachment: Any) -> bool:
         ctype = (getattr(attachment, "content_type", "") or "").lower()
     except (AttributeError, TypeError, ValueError):
         return False
-    return name.endswith(".txt") or ctype.startswith("text/")
+    # Discord gives a charset to every text type it knows, such as application/json.
+    return name.endswith(".txt") or ctype.startswith("text/") or "charset=" in ctype
 
 
 def all_attachments_are_text(attachments: Any) -> bool:
