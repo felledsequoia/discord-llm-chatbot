@@ -1,7 +1,9 @@
 """System prompt loading from files."""
 
 import os
-from datetime import UTC, datetime
+import re
+from datetime import UTC, datetime, tzinfo
+from functools import lru_cache
 from pathlib import Path
 
 from bot.utils.logging import get_logger
@@ -12,14 +14,46 @@ logger = get_logger(__name__)
 # because prompts are cached for the life of the process. [CMV]
 DATE_PLACEHOLDER = "{current_date}"
 TIME_PLACEHOLDER = "{current_time_utc}"
+# The clock of one place: {current_date:America/New_York}, {current_time:America/New_York}.
+# A persona that lives somewhere needs it: free models convert time zones wrong, and
+# every evening in New York the UTC date is already tomorrow's. [IV]
+_ZONED_RE = re.compile(r"\{current_(date|time):([\w+/-]{1,64})\}")
+
+
+@lru_cache(maxsize=16)
+def _zone(name: str) -> tzinfo:
+    """The named zone, or UTC (with one warning) when the prompt file misspells it. [REH]"""
+    from bot.reminders.timezones import load_zone
+
+    try:
+        return load_zone(name)
+    except (ValueError, OSError):
+        logger.warning("prompt.unknown_timezone name=%s using=UTC", name)
+        return UTC
+
+
+def _date(when: datetime) -> str:
+    return when.strftime("%A %Y-%m-%d").lower()
 
 
 def render_prompt_vars(text: str, now: datetime | None = None) -> str:
-    """Fill date/time placeholders in a system prompt. Plain replace, so other braces are safe."""
+    """Fill date/time placeholders in a system prompt. Any other braces are left alone."""
     if not text or "{current_" not in text:
         return text
     now = now or datetime.now(UTC)
-    return text.replace(DATE_PLACEHOLDER, now.strftime("%A %Y-%m-%d").lower()).replace(TIME_PLACEHOLDER, now.strftime("%H:%M"))
+
+    def zoned(match: re.Match[str]) -> str:
+        local = now.astimezone(_zone(match[2]))
+        return _date(local) if match[1] == "date" else local.strftime("%-I:%M %p").lower()
+
+    text = text.replace(DATE_PLACEHOLDER, _date(now)).replace(TIME_PLACEHOLDER, now.strftime("%H:%M"))
+    return _ZONED_RE.sub(zoned, text)
+
+
+def home_now(text: str | None, now: datetime | None = None) -> datetime:
+    """Now in the zone of the prompt's own clock (UTC if it names none), so other text agrees on the day. [IV]"""
+    zoned = _ZONED_RE.search(text or "")
+    return (now or datetime.now(UTC)).astimezone(_zone(zoned[2]) if zoned else UTC)
 
 
 def load_system_prompts() -> dict[str, str]:

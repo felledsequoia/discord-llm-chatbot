@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 from bot.reminders import timezones
-from bot.tools.builtins.local_time import get_local_time
+from bot.tools.builtins.local_time import asked_time, get_local_time
 from bot.tools.types import ToolContext
 
 # Saturday 7 Nov 2026, 18:30 UTC.
@@ -80,6 +80,41 @@ def test_zones_load_from_pinned_tzdata_not_host(monkeypatch):
     finally:
         monkeypatch.undo()
         timezones._iana_zone.cache_clear()
+
+
+@pytest.mark.parametrize(
+    ("question", "zone"),
+    [
+        ("what time is it in tokyo right now?", "Asia/Tokyo"),
+        ("yo whats the time in dubai rn", "Asia/Dubai"),
+        ("time in sydney?", "Australia/Sydney"),
+        ("time rn in the uk", "Europe/London"),
+        ("tell me the current time in New York", "America/New_York"),
+        ("what day is it in japan", "Asia/Tokyo"),
+        ("is it too late to call my mom in manila", "Asia/Manila"),
+        ("what time is it, in the morning in tokyo?", "Asia/Tokyo"),
+        ("what time is it in america", "America/Los_Angeles"),
+    ],
+)
+async def test_time_question_is_answered_without_the_model(question, zone):
+    assert zone in (await asked_time(question, ToolContext()) or "")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "",
+        "what time is it",
+        "what time is it in there",
+        "my first time in new york",
+        "we have all the time in the world",
+        "remember the time i was in tokyo",
+        "i live in london",
+        "what time is it in tokyo " + "blah " * 60,
+    ],
+)
+async def test_other_messages_get_no_clock(text):
+    assert await asked_time(text, ToolContext()) is None
 
 
 async def test_registered_in_allowlist():

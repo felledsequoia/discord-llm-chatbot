@@ -28,8 +28,10 @@ from typing import Any
 import httpx
 
 from bot import openrouter_quota, reasoning_policy
+from bot.config.prompts import home_now, render_prompt_vars
 from bot.utils.logging import get_logger
 
+from .builtins.local_time import asked_time
 from .hedge import first_reply
 from .registry import ALLOWED_TOOL_NAMES, execute_tool, get_registry
 from bot.core.refusals import is_refusal
@@ -254,15 +256,14 @@ async def run_textual_calls(calls: list[TextualCall], ctx: ToolContext) -> str:
 
 
 def _default_system_prompt(cfg: dict[str, Any]) -> str | None:
-    """Fall back to the configured persona file so tool replies stay in voice."""
+    """The configured persona file, so tool replies stay in voice. ``_build_messages`` fills in its clock."""
     path = cfg.get("PROMPT_FILE")
     if not path:
         return None
     try:
-        from bot.config.prompts import render_prompt_vars
         from bot.openai_backend import _load_prompt_cached
 
-        return render_prompt_vars(_load_prompt_cached(path))
+        return _load_prompt_cached(path)
     except Exception as exc:  # [REH] a missing persona must not block the loop  # noqa: BLE001
         logger.debug("tools.prompt_file_unavailable error=%s", exc)
         return None
@@ -316,13 +317,15 @@ FINAL_ANSWER_DIRECTIVE = (
 )
 
 
-def _build_messages(prompt: str, system_prompt: str | None, context: str | None) -> list[dict[str, Any]]:
+def _build_messages(prompt: str, system_prompt: str | None, context: str | None, looked_up: str | None = None) -> list[dict[str, Any]]:
     messages: list[dict[str, Any]] = []
     if system_prompt:
-        messages.append({"role": "system", "content": system_prompt})
-    messages.append({"role": "system", "content": _tool_directive()})
+        messages.append({"role": "system", "content": render_prompt_vars(system_prompt)})
+    messages.append({"role": "system", "content": _tool_directive(home_now(system_prompt))})
     if context:
         messages.append({"role": "system", "content": f"PREVIOUS_CONVERSATION_HISTORY:\n{context}"})
+    if looked_up:
+        messages.append({"role": "system", "content": f"Looked up just now, use it as it is: {looked_up}"})
     messages.append({"role": "user", "content": prompt})
     return messages
 
@@ -665,7 +668,7 @@ async def run_tool_conversation(
         return None
     client = _routing_client(client, config, timeout_s)
 
-    messages = _build_messages(prompt, system_prompt or _default_system_prompt(config), context)
+    messages = _build_messages(prompt, system_prompt or _default_system_prompt(config), context, await asked_time(prompt, ctx))
     base_size = _transcript_size(messages)
     max_tokens = config.get("MAX_RESPONSE_TOKENS", 1000)
     extra_body = _reasoning_extra_body(config)

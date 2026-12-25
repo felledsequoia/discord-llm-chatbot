@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from datetime import datetime
 from types import SimpleNamespace
 
 import pytest
@@ -101,6 +102,24 @@ async def test_executes_tool_then_answers(monkeypatch):
     assert second[-2]["tool_calls"][0]["function"]["name"] == "get_current_time"
     assert second[-1]["role"] == "tool"
     assert "UTC" in second[-1]["content"]
+
+
+async def test_asked_time_sits_right_before_the_question(monkeypatch):
+    client = _install(monkeypatch, [_response(content="10 am"), _response(content="yo")])
+    await inference.run_tool_conversation(prompt="what time is it in tokyo", ctx=ToolContext(), cfg=CFG, context="old chat")
+    *_, clock, question = client.chat.completions.calls[0]["messages"]
+    assert question == {"role": "user", "content": "what time is it in tokyo"}
+    assert clock["role"] == "system" and "Asia/Tokyo" in clock["content"]
+
+    await inference.run_tool_conversation(prompt="hi", ctx=ToolContext(), cfg=CFG)
+    assert "Looked up" not in str(client.chat.completions.calls[1]["messages"])
+
+
+@pytest.mark.parametrize("zone", ["Pacific/Kiritimati", "Pacific/Pago_Pago"])  # never on the same day
+def test_directive_and_persona_agree_on_the_day(zone):
+    persona, directive, _ = inference._build_messages("q", f"it's {{current_date:{zone}}}", None)
+    day = datetime.strptime(persona["content"].split()[-1], "%Y-%m-%d")
+    assert f"Today is {day:%A %d %B %Y}" in directive["content"]
 
 
 async def test_multiple_tool_calls_in_one_turn(monkeypatch):
