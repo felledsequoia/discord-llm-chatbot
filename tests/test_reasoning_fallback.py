@@ -78,8 +78,15 @@ async def test_mandatory_reasoning_error_retries_with_fallback_and_remembers():
     assert sent[2]["extra_body"] == {"reasoning": {"effort": "low"}}
 
 
-async def test_unsupported_reasoning_param_retries_without_params():
-    err = _HTTPError(400, "Validation: Unsupported parameter(s): `chat_template_kwargs`")
+@pytest.mark.parametrize(
+    "refusal",
+    [
+        "Validation: Unsupported parameter(s): `chat_template_kwargs`",
+        "chat_template is not supported for Mistral tokenizers. (parameter=chat_template)",  # Cloudflare, 2026-12-25
+    ],
+)
+async def test_unsupported_reasoning_param_retries_without_params(refusal: str):
+    err = _HTTPError(400, refusal)
     create, sent = _recorder(err, _resp("pong"))
     out = await rp.create_with_reasoning_fallback(create, "nvidia", "step", CFG, model="step", messages=[], extra_body={"top_k": 5})
     assert out.choices[0].message.content == "pong"

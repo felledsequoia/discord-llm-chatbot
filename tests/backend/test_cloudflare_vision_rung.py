@@ -31,14 +31,18 @@ CF_QUOTA_429 = "Error code: 429 - {'errors': [{'message': 'you have used up your
 CF_BAD_KEY_401 = "Error code: 401 - {'success': False, 'errors': [{'code': 10000, 'message': 'Authentication error'}]}"
 
 
-def _ladder(monkeypatch, *, discovery: str = "1", env_models: str = "nvidia|nim-vl", **config) -> list[str]:
+def _rungs(monkeypatch, *, discovery: str = "1", env_models: str = "nvidia|nim-vl", **config) -> list[ProviderConfig]:
     """The vision ladder a fresh manager builds from this config."""
     monkeypatch.setenv("VISION_AUTO_DISCOVERY", discovery)
     monkeypatch.setenv("VISION_FALLBACK_MODELS", env_models)
     monkeypatch.setattr("bot.vision.free_model_discovery.get_cached_free_vision_models", lambda: ["gemma:free"] if discovery == "1" else [])
     monkeypatch.setattr("bot.enhanced_retry._drop_quarantined", lambda ladder: ladder)
     monkeypatch.setattr("bot.enhanced_retry.load_config", lambda: config)
-    return [f"{pc.name}|{pc.model}" for pc in EnhancedRetryManager().provider_configs["vision"]]
+    return EnhancedRetryManager().provider_configs["vision"]
+
+
+def _ladder(monkeypatch, **config) -> list[str]:
+    return [f"{pc.name}|{pc.model}" for pc in _rungs(monkeypatch, **config)]
 
 
 def test_cloudflare_leads_the_ladder_when_its_keys_are_set(monkeypatch) -> None:
@@ -60,6 +64,13 @@ def test_env_ladder_decides_where_a_cloudflare_rung_goes(monkeypatch) -> None:
 
 def test_env_ladder_stays_exact_when_discovery_is_off(monkeypatch) -> None:
     assert _ladder(monkeypatch, discovery="0", **CF_KEYS) == ["nvidia|nim-vl"]
+
+
+def test_a_long_description_is_not_cut_off(monkeypatch) -> None:
+    """Live 2026-12-25: a wide screenshot takes Cloudflare 15-31 s. It got 20, and then the only model that worked was benched."""
+    monkeypatch.setenv("VISION_FALLBACK_TIMEOUTS", "12.0,15.0,18.0")  # as in .env.example
+    slowest_live_read_s = 47.5  # of 42
+    assert _rungs(monkeypatch, **CF_KEYS)[0].timeout > slowest_live_read_s
 
 
 @pytest.fixture

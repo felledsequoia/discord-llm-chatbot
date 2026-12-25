@@ -125,6 +125,12 @@ def _discovered_vision_ladder(timeouts_env: str | None) -> list["ProviderConfig"
     return ladder
 
 
+# Longer than any real read (slowest of 42 on live: 47.5 s). A wide screenshot takes Cloudflare
+# 15-31 s; 20 s cut it off and then benched the only model that worked. Nobody waits longer for
+# it: the next model is asked after LADDER_HEDGE_AFTER_S. [CMV][REH]
+CLOUDFLARE_VISION_TIMEOUT_S = 60.0
+
+
 def _with_cloudflare_vision(ladder: list["ProviderConfig"], config: dict[str, Any]) -> list["ProviderConfig"]:
     """Put Cloudflare's free vision model first when its keys are set. [REH][PA]
 
@@ -147,7 +153,7 @@ def _with_cloudflare_vision(ladder: list["ProviderConfig"], config: dict[str, An
         return ladder
     if not is_enabled():
         return ladder
-    return [ProviderConfig("cloudflare", model, timeout=DISCOVERED_VISION_TIMEOUT_S), *ladder]
+    return [ProviderConfig("cloudflare", model, timeout=CLOUDFLARE_VISION_TIMEOUT_S), *ladder]
 
 
 # Default per-attempt timeout for auto-discovered text rungs (seconds). [CMV]
@@ -1260,12 +1266,12 @@ class EnhancedRetryManager:
                     # A timeout already consumed this provider's full attempt
                     # window out of the shared budget. Spending a second window on
                     # the same hung model starves every untried rung below it, so
-                    # fall through instead. The last rung keeps its retries —
-                    # there is nothing left to fall through to. [PA][REH]
-                    if has_next_provider and attempt < provider_config.max_attempts - 1 and self._is_timeout_error(e) and _timeout_skips_provider_retry():
-                        logger.warning(
-                            f"⏭️ Timeout on {provider_key} after {attempt_timeout:.1f}s; skipping its remaining attempts to leave budget for the next provider",
-                        )
+                    # fall through instead. Below the others it only keeps the user
+                    # waiting: on live no second window was ever answered. A model
+                    # that is alone keeps its retries. [PA][REH]
+                    others = has_next_provider or request.fallback_occurred
+                    if others and attempt < provider_config.max_attempts - 1 and self._is_timeout_error(e) and _timeout_skips_provider_retry():
+                        logger.warning(f"⏭️ Timeout on {provider_key} after {attempt_timeout:.1f}s; not asking it again")
                         break
 
                     # Same logic for rate limits: the provider said it's saturated,

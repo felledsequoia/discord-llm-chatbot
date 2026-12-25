@@ -65,8 +65,8 @@ class TestTimeoutDoesNotStarveFallbacks:
         assert attempts.count("poolside/laguna-s-2.1:free") == 1
         assert attempts[-1] == "nvidia/deepseek-v4-pro"
 
-    async def test_last_rung_keeps_its_retries(self) -> None:
-        """With nothing left to fall through to, retrying is still the best move."""
+    async def test_an_only_model_keeps_its_retries(self) -> None:
+        """With no other model to ask, retrying is still the best move."""
         mgr = EnhancedRetryManager()
         mgr.provider_configs["text"] = [
             ProviderConfig("openrouter", "only-model", timeout=0.2, max_attempts=2, base_delay=0.0, jitter=False),
@@ -86,6 +86,28 @@ class TestTimeoutDoesNotStarveFallbacks:
 
         assert result.success is True
         assert attempts == ["only-model", "only-model"]
+
+    @pytest.mark.parametrize("hedge_after", [0.0, 0.05])
+    async def test_a_hang_of_the_last_model_ends_the_ladder(self, hedge_after: float) -> None:
+        """Live gave a hung last picture model a second 60 s four times. It never answered; the user waited."""
+        mgr = EnhancedRetryManager()
+        mgr.provider_configs["text"] = [ProviderConfig("p", model, timeout=0.2, max_attempts=2, base_delay=0.0, jitter=False) for model in ("busy", "hung")]
+        attempts: list[str] = []
+
+        def factory(provider_config):
+            async def run():
+                attempts.append(provider_config.model)
+                if provider_config.model == "busy":
+                    raise APIError("Error code: 429 - Provider returned error")
+                await asyncio.sleep(30)
+
+            return run
+
+        result = await mgr.run_with_fallback("text", factory, per_item_budget=5.0, hedge_after=hedge_after)
+
+        assert not result.success
+        assert attempts == ["busy", "hung"]
+        assert not mgr.is_benched("p:hung")  # nothing better to ask instead
 
     async def test_opt_out_restores_in_place_retry(self, monkeypatch) -> None:
         monkeypatch.setenv("LADDER_TIMEOUT_SKIPS_RETRY", "0")

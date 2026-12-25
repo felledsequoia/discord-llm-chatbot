@@ -7,7 +7,8 @@ OpenRouter: reasoning.effort=none). Some models break when reasoning is off:
    (OpenRouter: "Reasoning is mandatory for this endpoint and cannot be disabled").
    -> retry the same model with REASONING_FALLBACK_EFFORT and remember it.
 2. The provider rejects the reasoning parameter itself (live 2026-12-14:
-   step-5 on NIM, 400 "Unsupported parameter(s): `reasoning_budget`").
+   step-5 on NIM, 400 "Unsupported parameter(s): `reasoning_budget`"; 2026-12-25:
+   Mistral on Cloudflare, 400 "chat_template is not supported for Mistral tokenizers").
    -> retry the same model with no reasoning parameters and remember it.
 3. The model answers with empty content while reasoning is off.
    -> retry once with reasoning on; remember only if that retry returns text
@@ -41,7 +42,7 @@ _REQUIRED_RE = re.compile(
     r"(reasoning|thinking) can ?not be (turned )?off",
     re.I,
 )
-_PARAM_RE = re.compile(r"reasoning_effort|reasoning_budget|enable_thinking|chat_template_kwargs|\breasoning\b", re.I)
+_PARAM_RE = re.compile(r"reasoning_effort|reasoning_budget|enable_thinking|chat_template|\breasoning\b", re.I)
 _REJECT_RE = re.compile(r"unsupported|not supported|invalid|unrecognized|unknown|extra (inputs|fields)|not permitted|validation", re.I)
 
 _memory: dict[tuple[str, str], tuple[str, float]] = {}
