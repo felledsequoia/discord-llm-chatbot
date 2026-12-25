@@ -372,6 +372,7 @@ async def sync_thread_archive(store: ServerArchiveStore, thread: Any, *, force: 
 
 
 def _guild_sync_targets(guild: Any) -> list[Any]:
+    """Every channel and active thread with messages, once. discord.py keeps the active threads in ``guild.threads``."""
     targets: list[Any] = []
     seen: set[str] = set()
     for collection_name in ("text_channels", "channels", "threads"):
@@ -380,16 +381,6 @@ def _guild_sync_targets(guild: Any) -> list[Any]:
             if item_id and item_id not in seen and hasattr(item, "history"):
                 targets.append(item)
                 seen.add(item_id)
-    active_threads = getattr(guild, "active_threads", None)
-    if callable(active_threads):
-        try:
-            for thread in list(active_threads()) or []:
-                thread_id = _id(getattr(thread, "id", None))
-                if thread_id and thread_id not in seen and hasattr(thread, "history"):
-                    targets.append(thread)
-                    seen.add(thread_id)
-        except Exception:  # noqa: BLE001
-            logger.debug("Server archive active_threads lookup failed", exc_info=True)
     return targets
 
 
