@@ -320,7 +320,6 @@ class VisionGateway:
         """
         # Exception-safe scoping - initialize at top level
         job_id = None
-        reservation = None
 
         try:
             # Submit job
@@ -383,10 +382,9 @@ class VisionGateway:
                 user_message="An unexpected error occurred during generation.",
             ) from e
         finally:
-            # Clean up in finally block - safe to reference job_id here
-            if reservation is not None:
-                # Release reservation if it existed (future budget integration)
-                pass
+            # A failed, timed-out or cancelled job used to stay tracked forever. [RM]
+            if job_id is not None:
+                self.active_jobs.pop(job_id, None)
 
     async def get_job_status(self, job_id: str) -> dict[str, Any] | None:
         """Get current job status through unified adapter [PA].
@@ -468,6 +466,8 @@ class VisionGateway:
             self.logger.info(f"Job {job_id} completed successfully; assets_saved={len(saved_artifacts)}/{len(assets_urls)} dir={artifacts_dir}")
             return response
 
+        except VisionError:
+            raise  # carries the provider's reason; generate() shows it and drops the job
         except Exception as e:
             self.logger.exception(f"Failed to get result for job {job_id}: {e}")
             # Clean up failed job with thread-safe access

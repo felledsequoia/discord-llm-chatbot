@@ -414,7 +414,8 @@ class TestHandlerMethods:
         item = InputItem("url", "https://example.com", 0)
 
         with patch("bot.router.process_url") as mock_process:
-            mock_process.return_value = "Web page content"
+            mock_process.return_value = "Web page content. " * 100  # long enough to count as an article
+            router.config = {}
 
             result = await router._handle_general_url(item)
 

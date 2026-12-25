@@ -167,19 +167,23 @@ def test_chunking_strategies() -> None:
         ("html", "Header Content\n\nThis is HTML-derived content. " * 10),
         ("pdf", "[Page 1]\nThis is PDF content. " * 10),
         ("epub", "[Chapter 1]\nThis is EPUB content. " * 10),
+        ("docx", "\n\n".join(f"{i}. Section {i} says something worth keeping. " + "More words. " * 9 for i in range(1, 9))),
     ]
 
     for file_type, content in test_cases:
-        try:
-            chunker = create_chunker(file_type, config)
-            result = chunker.chunk_text(content)
+        result = create_chunker(file_type, config).chunk_text(content)
+        assert result.chunks, file_type
 
-            # Show first chunk preview
-            if result.chunks:
-                preview = result.chunks[0][:80].replace("\n", " ")
 
-        except Exception as e:  # noqa: BLE001
-            pass
+def test_chunker_gets_past_text_without_spaces() -> None:
+    """A space just before a long unbroken run used to loop forever and freeze the bot."""
+    from bot.rag.text_chunker import TextChunker
+    from bot.rag.vector_schema import HybridSearchConfig
+
+    chunker = TextChunker(HybridSearchConfig(chunk_size=512, chunk_overlap=50, min_chunk_size=100))
+    chunks = chunker._sliding_window_chunk("some words here " * 40 + "x" * 3000)
+
+    assert sum(chunk.count("x") for chunk in chunks) >= 3000
 
 
 def main() -> None:

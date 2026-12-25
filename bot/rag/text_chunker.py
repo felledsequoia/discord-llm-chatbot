@@ -181,13 +181,43 @@ class TextChunker:
                     end = last_space
 
             chunk = text[start:end].strip()
-            if len(chunk) >= self.config.min_chunk_size:
+            # A short page is still content; only drop scraps that follow a kept chunk.
+            if chunk and (not chunks or len(chunk) >= self.config.min_chunk_size):
                 chunks.append(chunk)
 
-            # Move start position with overlap
-            start = end - self.config.chunk_overlap
-            if start <= 0:
-                start = end
+            # Step back for the overlap, but always move forward: a space just before a
+            # long unbroken run (Chinese, base64) used to loop here forever. [REH]
+            overlapped = end - self.config.chunk_overlap
+            start = overlapped if overlapped > start else end
+
+        return chunks
+
+    def _process_parts(self, parts: list[str]) -> list[str]:
+        """Pack split parts into chunks, cutting any part that is too big on its own."""
+        chunks = []
+        current_chunk = ""
+
+        for part in parts:
+            if len(current_chunk) + len(part) > self.config.chunk_size:
+                if current_chunk:
+                    chunks.append(current_chunk.strip())
+
+                # Start a new chunk
+                if len(part) > self.config.chunk_size:
+                    # Part is too large, use sliding window
+                    sub_chunks = self._sliding_window_chunk(part)
+                    chunks.extend(sub_chunks)
+                    current_chunk = ""
+                else:
+                    current_chunk = part
+            elif current_chunk:
+                current_chunk += "\n\n" + part
+            else:
+                current_chunk = part
+
+        # Add the last chunk if it exists
+        if current_chunk:
+            chunks.append(current_chunk.strip())
 
         return chunks
 
@@ -324,35 +354,6 @@ class HTMLChunker(TextChunker):
             metadata.update(source_metadata)
 
         return ChunkingResult.create(text, chunks, metadata)
-
-    def _process_parts(self, parts: list[str]) -> list[str]:
-        """Process parts of HTML content into chunks."""
-        chunks = []
-        current_chunk = ""
-
-        for part in parts:
-            if len(current_chunk) + len(part) > self.config.chunk_size:
-                if current_chunk:
-                    chunks.append(current_chunk.strip())
-
-                # Start a new chunk
-                if len(part) > self.config.chunk_size:
-                    # Part is too large, use sliding window
-                    sub_chunks = self._sliding_window_chunk(part)
-                    chunks.extend(sub_chunks)
-                    current_chunk = ""
-                else:
-                    current_chunk = part
-            elif current_chunk:
-                current_chunk += "\n\n" + part
-            else:
-                current_chunk = part
-
-        # Add the last chunk if it exists
-        if current_chunk:
-            chunks.append(current_chunk.strip())
-
-        return chunks
 
 
 class PDFChunker(TextChunker):

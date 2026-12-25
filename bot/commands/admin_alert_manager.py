@@ -155,20 +155,21 @@ class AdminAlertManager:
             embed.description = embed.description[:4093] + "..."
         if len(embed.fields) > 25:
             truncated = len(embed.fields) - 24
-            embed.fields = embed.fields[:24]
+            for _ in range(truncated):
+                embed.remove_field(24)
             embed.add_field(name="Truncated", value=f"...and {truncated} more fields", inline=False)
-        for field in embed.fields:
-            if len(field.name) > 256:
-                field.name = field.name[:253] + "..."
-            if len(field.value) > 1024:
-                field.value = field.value[:1021] + "..."
-        if embed.footer and len(embed.footer.text) > 2048:
+        for i, field in enumerate(embed.fields):
+            # embed.fields hands out copies, so write the short text back. [REH]
+            name = field.name if len(field.name) <= 256 else field.name[:253] + "..."
+            value = field.value if len(field.value) <= 1024 else field.value[:1021] + "..."
+            embed.set_field_at(i, name=name, value=value, inline=field.inline)
+        if embed.footer and len(embed.footer.text or "") > 2048:
             embed.set_footer(text=embed.footer.text[:2045] + "...")
         total = len(embed.title or "") + len(embed.description or "")
         for f in embed.fields:
             total += len(f.name) + len(f.value)
         if embed.footer:
-            total += len(embed.footer.text)
+            total += len(embed.footer.text or "")
         if total > 6000:
             self.logger.warning(f"Embed exceeds 6000 chars ({total}), may cause errors")
         return embed

@@ -218,8 +218,8 @@ def _build_config(env_getter: Callable[[str, str | None], str | None]) -> dict[s
 
     """
     # Centralized VISION flags with robust parsing and defaults [CA]
-    _ve_raw = _clean_env_value(env_getter("VISION_ENABLED"))
-    _t2i_raw = _clean_env_value(env_getter("VISION_T2I_ENABLED"))
+    _ve_raw = _clean_env_value(env_getter("VISION_ENABLED", None))
+    _t2i_raw = _clean_env_value(env_getter("VISION_T2I_ENABLED", None))
     _ve = _parse_bool_str(_ve_raw, True)  # default ON when unset
     _t2i = _parse_bool_str(_t2i_raw, True)  # default ON when unset
 

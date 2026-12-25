@@ -7,6 +7,8 @@ import pytest
 from discord.ext import commands
 
 from bot.commands.memory_extended_cmds import ExtendedMemoryCommands
+from bot.memory.persistent_store import PersistentMemoryStore
+from bot.memory.semantic_store import CuratedMemorySemanticStore
 
 
 @pytest.fixture
@@ -39,15 +41,15 @@ def test_memory_status_command_is_registered() -> None:
 
 
 @pytest.mark.asyncio
-async def test_memory_status_command_sends_embed(memory_cog, mock_ctx, monkeypatch) -> None:
+async def test_memory_status_command_sends_embed(memory_cog, mock_ctx, monkeypatch, tmp_path) -> None:
     fake_service = MagicMock()
     fake_service.enabled = True
     fake_service.queue = MagicMock()
     fake_service.queue._queue = [1, 2, 3]
-    fake_service.semantic_store = MagicMock()
-    fake_service.semantic_store._collection = object()
-    fake_service.store = MagicMock()
-    fake_service.store._conn = object()
+    # The real classes, so a renamed attribute fails here instead of showing "unknown". [REH]
+    fake_service.semantic_store = CuratedMemorySemanticStore(tmp_path / "chroma")
+    fake_service.store = PersistentMemoryStore(tmp_path / "memory.db")
+    await fake_service.store.initialize()
 
     monkeypatch.setattr(
         "bot.commands.memory_extended_cmds.get_memory_service",
@@ -60,7 +62,10 @@ async def test_memory_status_command_sends_embed(memory_cog, mock_ctx, monkeypat
     embed = mock_ctx.send.call_args.kwargs["embed"]
     assert isinstance(embed, discord.Embed)
     assert embed.title == "Memory Service Status"
-    assert any(field.name == "Enabled" and field.value == "True" for field in embed.fields)
+    shown = {field.name: field.value for field in embed.fields}
+    assert shown["Enabled"] == "True"
+    assert shown["Vector Store"] == "initializing"
+    assert shown["SQLite Store"] == "ready"
 
 
 @pytest.mark.asyncio

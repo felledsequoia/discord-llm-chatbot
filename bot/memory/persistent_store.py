@@ -59,6 +59,10 @@ class PersistentMemoryStore:
         self._lock = threading.RLock()
         self._initialized = False
 
+    @property
+    def initialized(self) -> bool:
+        return self._initialized
+
     async def initialize(self) -> None:
         if self._initialized:
             return

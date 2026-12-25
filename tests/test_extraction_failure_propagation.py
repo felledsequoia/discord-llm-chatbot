@@ -202,8 +202,8 @@ def test_all_failed_item_with_only_whitespace_original_text() -> None:
 
 
 def test_failed_item_with_meaningful_original_text_still_routes() -> None:
-    """When there IS meaningful original text alongside failed items,
-    the prompt should be non-empty so text flow can still answer the user text.
+    """The question goes through together with why the link failed. Without the reason
+    the model makes up a refusal ("I can't open links") instead of the real problem.
     """
     agg = ResultAggregator()
     agg.add_result(
@@ -216,8 +216,8 @@ def test_failed_item_with_meaningful_original_text_still_routes() -> None:
     prompt = agg.get_aggregated_prompt("what do you think about this?")
     # Should include the original question — user asked a real question
     assert "what do you think" in prompt
-    # Should NOT include the failed extraction content
-    assert "Could not extract" not in prompt
+    assert "Could not extract content" in prompt
+    assert "could not be retrieved" in prompt
 
 
 def test_mixed_failure_prompts_only_successful_content() -> None:

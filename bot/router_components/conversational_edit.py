@@ -213,7 +213,7 @@ EDIT_FLAGS_HELP_TEXT = (
     "**Image edit usage**\n"
     "`@Bot edit: <prompt>` or `@Bot edit <prompt>` — attach an image, reply to "
     "one, or include a direct image URL.\n"
-    "Optional flags (same ranges as `/imgedit`):\n"
+    "Optional flags:\n"
     "`-seed <int>` `-steps <10-50>` `-strength <0.1-1.0>` `-guidance <1-20>` "
     "`-negative <text>` `-provider <together|novita|auto>` `-use <model>`\n"
     "Example: `@Bot edit: make him a superhero -steps 20 -strength 0.6`"

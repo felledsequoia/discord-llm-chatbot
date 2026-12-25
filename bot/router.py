@@ -3479,7 +3479,7 @@ class Router:
 
     def _bind_flow_methods(self, flow_overrides: dict[str, Callable] | None = None) -> None:
         """Binds flow methods to the instance, allowing for overrides for testing."""
-        self._flows = {
+        self._flows: dict[str, Callable[..., Awaitable[Any]]] = {
             "process_text": self._flow_process_text,
             "process_url": self._flow_process_url,
             "process_audio": self._flow_process_audio,
@@ -6261,7 +6261,7 @@ class Router:
                         self.logger.debug(f"x.syndication.probe.failed | {e}")
                 self.logger.info(f"🐦 No video in Twitter URL; routing to syndication/API path: {url}")
                 # Fallback: general URL handler which has X syndication logic
-                return await self._handle_general_url(InputItem(source_type="url", payload=url))
+                return await self._handle_general_url(InputItem(source_type="url", payload=url, order_index=0))
 
             # For non-Twitter URLs, try reading the page as an article before giving up [REH]
             self.logger.info(f"ℹ️ Video processing: {ve}")
@@ -8847,8 +8847,10 @@ class Router:
                     # Extract relevant content from search results (List[HybridSearchResult])
                     rag_context_parts = []
                     for _i, result in enumerate(rag_results[:5]):  # Limit to top 5 results
-                        # HybridSearchResult should have content attribute or similar
-                        if hasattr(result, "content"):
+                        # HybridSearchResult keeps its text in `snippet`; str() would hand the model a Python repr. [REH]
+                        if hasattr(result, "snippet"):
+                            chunk_content = result.snippet.strip()
+                        elif hasattr(result, "content"):
                             chunk_content = result.content.strip()
                         elif hasattr(result, "text"):
                             chunk_content = result.text.strip()
@@ -9665,10 +9667,12 @@ class Router:
         txt_atts = get_by_bucket(classified, AttachmentBucket.TXT_PROMPT)
         if txt_atts:
             try:
-                txt_content = await read_attachment_text(txt_atts[0].attachment, max_bytes=50000)
+                txt_content = await read_attachment_text(txt_atts[0].attachment)
                 if txt_content:
                     evidence_parts.append(f"[TXT FILE]\n{txt_content}")
                     self.logger.info(f"Loaded .txt file: {len(txt_content)} chars")
+                else:
+                    self.logger.info("attachments.txt_reject reason=invalid_or_oversize")
             except Exception as e:  # noqa: BLE001
                 self.logger.warning(f"Failed to read .txt file: {e}")
 
@@ -11438,9 +11442,10 @@ class Router:
             if total_length > 1500:  # Hard cap for compact working card
                 self.logger.warning(f"⚠️ Working embed exceeds 1500 chars ({total_length}), truncating")
                 # Truncate prompt further if needed
-                for field in embed.fields:
+                for i, field in enumerate(embed.fields):
                     if field.name == "Prompt" and len(field.value) > 100:
-                        field.value = field.value[:97] + "..."
+                        # embed.fields hands out copies, so write the short one back. [REH]
+                        embed.set_field_at(i, name=field.name, value=field.value[:97] + "...", inline=field.inline)
                         break
 
         return embed

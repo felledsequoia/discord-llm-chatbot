@@ -50,16 +50,10 @@ class ExtendedMemoryCommands(commands.Cog):
                 queue_size = service.queue.qsize()
                 embed.add_field(name="Queue Depth", value=str(queue_size), inline=True)
 
-                try:
-                    chroma_status = "ready" if service.semantic_store._collection else "initializing"
-                except AttributeError:
-                    chroma_status = "unknown"
+                chroma_status = "ready" if service.semantic_store.collection is not None else "initializing"
                 embed.add_field(name="Vector Store", value=chroma_status, inline=True)
 
-                try:
-                    store_status = "connected" if service.store._conn else "disconnected"
-                except AttributeError:
-                    store_status = "unknown"
+                store_status = "ready" if service.store.initialized else "initializing"
                 embed.add_field(name="SQLite Store", value=store_status, inline=True)
             else:
                 embed.add_field(

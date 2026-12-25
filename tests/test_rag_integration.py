@@ -1,5 +1,6 @@
 """Integration tests for the RAG (Retrieval Augmented Generation) system."""
 
+import os
 import tempfile
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -405,6 +406,14 @@ class TestRAGConfiguration:
             assert len(issues) > 0
             assert any("does not exist" in issue for issue in issues)
             assert any("must be between" in issue for issue in issues)
+
+    def test_a_default_setup_is_valid(self, tmp_path, monkeypatch) -> None:
+        """Unset numbers were checked as 0.5, so every untouched setup was "invalid"."""
+        for name in [n for n in os.environ if n.startswith("RAG_")]:
+            monkeypatch.delenv(name)
+        monkeypatch.setenv("ENABLE_RAG", "true")
+        monkeypatch.setenv("RAG_KB_PATH", str(tmp_path))
+        assert validate_rag_environment() == (True, [])
 
 
 # Synthetic test queries for regression testing

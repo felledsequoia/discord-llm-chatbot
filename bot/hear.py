@@ -991,7 +991,7 @@ def _store_pcm_cache_from_temp(
             cache_key[:12],
             total_samples,
         )
-    except (OSError, json.JSONEncodeError, TypeError) as exc:
+    except (OSError, TypeError, ValueError) as exc:
         logger.warning("⚠️ Failed to write PCM cache metadata %s: %s", meta_path, exc)
 
 
@@ -1096,7 +1096,7 @@ def _store_transcript_cache(cache_key: str, result: TranscriptResult) -> None:
     try:
         with path.open("w", encoding="utf-8") as fh:
             json.dump(payload, fh)
-    except (OSError, json.JSONEncodeError, TypeError) as exc:
+    except (OSError, TypeError, ValueError) as exc:
         logger.warning("⚠️ Failed to store transcript cache %s: %s", path, exc)
 
 

@@ -266,15 +266,6 @@ class VisionOrchestrator:
                 self._ensure_money(job.request.estimated_cost),
             )
 
-        # Try to cancel with provider
-        if job.provider_assigned and job.response and job.response.provider_job_id:
-            try:
-                provider = self.gateway.providers.get(job.provider_assigned)
-                if provider:
-                    await provider.cancel_job(job.response.provider_job_id)
-            except Exception as e:  # noqa: BLE001
-                self.logger.debug(f"Provider cancellation failed: {e}")
-
         self.logger.info(f"Job {job_id[:8]} cancelled by user {user_id}")
         return True
 

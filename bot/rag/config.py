@@ -152,8 +152,11 @@ def validate_rag_environment() -> tuple[bool, list[str]]:
     }
 
     for param, (min_val, max_val) in numeric_params.items():
+        raw = os.getenv(param)
+        if raw is None:
+            continue  # unset: the built-in default applies
         try:
-            value = float(os.getenv(param, "0.5"))
+            value = float(raw)
             if not min_val <= value <= max_val:
                 issues.append(f"{param} must be between {min_val} and {max_val}, got {value}")
         except ValueError:

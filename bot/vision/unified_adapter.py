@@ -2808,26 +2808,25 @@ class UnifiedVisionAdapter:
 
     async def fetch_result(self, full_job_id: str) -> UnifiedResult:
         """Fetch final result from provider."""
+        provider_name, _, job_id = full_job_id.partition(":")
+        provider = self.providers.get(provider_name)
+        if not provider or not job_id:
+            raise VisionError(
+                error_type=VisionErrorType.PROVIDER_ERROR,
+                message=f"No provider for job {full_job_id}",
+                user_message="The image provider is not available. Please try again.",
+            )
         try:
-            provider_name, job_id = full_job_id.split(":", 1)
-            provider = self.providers.get(provider_name)
-
-            if not provider:
-                msg = f"Provider {provider_name} not available"
-                raise VisionError(
-                    msg,
-                    VisionErrorType.PROVIDER_ERROR,
-                )
-
             return await provider.fetch_result(job_id)
-
-        except ValueError:
-            msg = "Invalid job ID format"
-            raise VisionError(msg, VisionErrorType.VALIDATION_ERROR) from None
+        except VisionError:
+            raise  # the provider already said what went wrong
         except Exception as e:
             self.logger.exception(f"Failed to fetch result for {full_job_id}: {e}")
-            msg = f"Result fetch failed: {e}"
-            raise VisionError(msg, VisionErrorType.PROVIDER_ERROR) from e
+            raise VisionError(
+                error_type=VisionErrorType.PROVIDER_ERROR,
+                message=f"Result fetch failed: {e}",
+                user_message="The image was made but could not be downloaded. Please try again.",
+            ) from e
 
     async def cancel(self, full_job_id: str) -> bool:
         """Cancel job if provider supports it."""
