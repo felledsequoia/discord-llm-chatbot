@@ -11,9 +11,9 @@ from unittest.mock import AsyncMock, MagicMock, PropertyMock
 import discord
 import pytest
 
+from bot.action import BotAction
 from bot.core.bot import LLMBot
 from bot.public_output import sanitize_public_text
-from bot.router import ResponseMessage
 
 
 # Complete mock implementation
@@ -71,7 +71,7 @@ def bot():
 
     # Mock router and other components
     mock_bot.router = MagicMock()
-    mock_bot.router.dispatch_message = AsyncMock(return_value=ResponseMessage(content="Test response"))
+    mock_bot.router.dispatch_message = AsyncMock(return_value=BotAction(content="Test response"))
     mock_bot.router.is_duplicate = AsyncMock(return_value=False)
     mock_bot.logger = logging.getLogger("test_logger")
     mock_bot.logger.setLevel(logging.DEBUG)
@@ -183,7 +183,7 @@ async def test_empty_response_handling(bot, mock_message) -> None:
 async def test_openai_empty_response_handling(bot, mock_message) -> None:
     """Verify empty responses from OpenAI are converted to error messages."""
     # Mock the brain_infer to return an empty string
-    bot.router.dispatch_message = AsyncMock(return_value=ResponseMessage(content=""))
+    bot.router.dispatch_message = AsyncMock(return_value=BotAction(content=""))
 
     await bot.on_message(mock_message)
 
@@ -224,7 +224,7 @@ async def test_duplicate_suppression(bot, mock_message) -> None:
 async def test_tts_unavailable(bot, mock_message) -> None:
     """Verify when TTS is unavailable, a single embed is sent."""
     bot.tts_available = False
-    bot.router.dispatch_message.return_value = ResponseMessage(content="TTS is currently unavailable. Please try again later.")
+    bot.router.dispatch_message.return_value = BotAction(content="TTS is currently unavailable. Please try again later.")
 
     await bot.on_message(mock_message)
 
@@ -237,8 +237,8 @@ async def test_tts_unavailable(bot, mock_message) -> None:
 
 @pytest.mark.asyncio
 async def test_normalization_layer(bot, mock_message) -> None:
-    """Verify flow results are normalized to ResponseMessage format."""
-    bot.router.dispatch_message.return_value = ResponseMessage(content="Raw response")
+    """Verify flow results are normalized to BotAction format."""
+    bot.router.dispatch_message.return_value = BotAction(content="Raw response")
 
     await bot.on_message(mock_message)
 
@@ -249,7 +249,7 @@ async def test_normalization_layer(bot, mock_message) -> None:
 @pytest.mark.asyncio
 async def test_mode_preamble_regression_send_path(bot, mock_message) -> None:
     """Regression: a normal chat response must not leak a leading MODE preamble via the send path."""
-    bot.router.dispatch_message.return_value = ResponseMessage(content="MODE: NORMAL\n\nchilling. what's the move?")
+    bot.router.dispatch_message.return_value = BotAction(content="MODE: NORMAL\n\nchilling. what's the move?")
     await bot.on_message(mock_message)
 
     sent = mock_message.reply.call_args
@@ -282,7 +282,7 @@ async def test_message_handler_debug_output(bot) -> None:
 @pytest.mark.asyncio
 async def test_dm_message_processing(bot, mock_dm_message) -> None:
     """Verify DM messages are processed correctly with proper logging."""
-    bot.router.dispatch_message.return_value = ResponseMessage(content="DM response")
+    bot.router.dispatch_message.return_value = BotAction(content="DM response")
 
     await bot.on_message(mock_dm_message)
 
@@ -310,7 +310,7 @@ async def test_dm_error_handling(bot, mock_dm_message) -> None:
 @pytest.mark.asyncio
 async def test_dm_metrics_tracking(bot, mock_dm_message) -> None:
     """Verify DM messages increment metrics counters."""
-    bot.router.dispatch_message.return_value = ResponseMessage(content="DM metrics test")
+    bot.router.dispatch_message.return_value = BotAction(content="DM metrics test")
 
     await bot.on_message(mock_dm_message)
 
@@ -334,7 +334,7 @@ async def test_dm_logging_output(bot, mock_dm_message) -> None:
     bot.logger.setLevel(logging.DEBUG)  # Ensure logger is at DEBUG
 
     # Trigger DM message processing
-    bot.router.dispatch_message.return_value = ResponseMessage(content="DM log test")
+    bot.router.dispatch_message.return_value = BotAction(content="DM log test")
     await bot.on_message(mock_dm_message)
 
     # Retrieve logs

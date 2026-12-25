@@ -2360,34 +2360,6 @@
     "coercions": [],
     "sensitivity": "normal"
   },
-  "COMMAND_PREFIX": {
-    "uses": [
-      {
-        "key": "COMMAND_PREFIX",
-        "source": "getenv",
-        "file": "bot/config.py",
-        "line": 271,
-        "default": "'!'",
-        "coerced_as": null,
-        "notes": null
-      },
-      {
-        "key": "COMMAND_PREFIX",
-        "source": "getenv",
-        "file": "build/lib/bot/config.py",
-        "line": 242,
-        "default": "'!'",
-        "coerced_as": null,
-        "notes": null
-      }
-    ],
-    "count": 2,
-    "defaults": [
-      "'!'"
-    ],
-    "coercions": [],
-    "sensitivity": "normal"
-  },
   "OWNER_IDS": {
     "uses": [
       {

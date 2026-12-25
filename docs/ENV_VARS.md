@@ -25,7 +25,7 @@
 | `AMBIENT_REPLY_PROBABILITY` | `0.002` | Configuration for ambient reply probability. |
 | `AMBIENT_REPLY_QUIET_HOURS` | `—` | Configuration for ambient reply quiet hours. |
 | `ANTHROPIC_API_KEY` | `—` | API setting for anthropic key. |
-| `BOT_PREFIX` | `!` | Configuration for bot prefix. |
+| `BOT_PREFIX` | `!` | What stands before a command's name. Commas between more than one: !,? |
 | `BOT_REPLY_ALLOWLIST` | `—` | Configuration for bot reply allowlist. |
 | `BOT_REPLY_ALLOWLIST_ENABLED` | `—` | Enable or disable bot reply allowlist. |
 | `BOT_REPLY_MAX_PER_WINDOW` | `—` | Configuration for bot reply max per window. |
@@ -44,7 +44,6 @@
 | `CLOUDFLARE_API_TOKEN` | `—` | API setting for cloudflare token. |
 | `CLOUDFLARE_IMAGE_EDIT_MODEL` | `—` | Configuration for cloudflare image edit model. |
 | `CLOUDFLARE_VISION_MODEL` | `—` | Configuration for cloudflare vision model. |
-| `COMMAND_PREFIX` | `!` | Configuration for command prefix. |
 | `CONTEXT_DERIVED_MAX_CHARS_PER_NOTE` | `1500` | transcript cannot explode prompt size; identity + head/tail are preserved. |
 | `CONTEXT_DERIVED_MAX_NOTES_PER_TURN` | `8` | Configuration for context derived max notes per turn. |
 | `CONTEXT_IGNORE_BOT_CONTINUATION_CHUNKS` | `—` | Configuration for context ignore bot continuation chunks. |

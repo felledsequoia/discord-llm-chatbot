@@ -97,3 +97,12 @@ def _keep_the_word_model_out(monkeypatch):
         raise RuntimeError("no word model in tests")
 
     monkeypatch.setattr("bot.memory.scoring._embedder", refuse)
+
+
+@pytest.fixture
+async def live_bot(monkeypatch, tmp_path):
+    """The real bot, with only Discord, the model and the network faked."""
+    from tests.live_bot import running
+
+    async with running(monkeypatch, tmp_path) as live:
+        yield live

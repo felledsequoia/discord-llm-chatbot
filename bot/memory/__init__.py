@@ -14,6 +14,7 @@ from .profiles import (
     save_all_server_profiles,
     save_profile,
     save_server_profile,
+    server_memories,
     server_profiles,
     user_profiles,
 )
@@ -76,6 +77,7 @@ __all__ = [
     "save_profile",
     "save_server_profile",
     "search_user_memories",
+    "server_memories",
     "server_profiles",
     "start_memory_distiller",
     "start_memory_service",

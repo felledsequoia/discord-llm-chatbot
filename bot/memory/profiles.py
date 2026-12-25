@@ -335,20 +335,24 @@ def ensure_server_profile_schema(profile: dict, guild_id: str | None = None) -> 
     return default
 
 
-def get_server_profile(guild_id: str, force_reload: bool = False) -> dict:
-    """Get or create a server profile.
+def get_server_profile(guild_id: int | str) -> dict:
+    """A copy of one server's profile, new when it has none. Change the copy, then give it to ``save_server_profile``.
+
+    An id can come as a number (discord.py) or as text (the files). Both must find the same entry: with two entries,
+    what one half of the bot saved stayed unseen by the other half until a restart.
 
     [REH] Corruption recovery via load_json_with_recovery
     [SFT] Validation before loading into cache
     """
+    gid = str(guild_id)
     with server_lock:
-        if guild_id in server_cache and not force_reload:
-            return server_cache[guild_id].copy()
+        if gid in server_cache:
+            return server_cache[gid].copy()
 
     from bot.config import load_config
 
     config = load_config()
-    profile_path = config["SERVER_PROFILE_DIR"] / f"{guild_id}.json"
+    profile_path = config["SERVER_PROFILE_DIR"] / f"{gid}.json"
 
     profile = load_json_with_recovery(
         profile_path,
@@ -359,22 +363,27 @@ def get_server_profile(guild_id: str, force_reload: bool = False) -> dict:
     if profile is not None:
         is_valid, error_msg = validate_profile_integrity(profile)
         if is_valid:
-            profile = ensure_server_profile_schema(profile, guild_id)
+            profile = ensure_server_profile_schema(profile, gid)
             with server_lock:
-                server_cache[guild_id] = profile
+                server_cache[gid] = profile
             return profile.copy()
-        logging.warning(f"Corrupted server profile for guild {guild_id}: {error_msg}")
+        logging.warning(f"Corrupted server profile for guild {gid}: {error_msg}")
 
-    profile = default_server_profile(guild_id)
+    profile = default_server_profile(gid)
     with server_lock:
-        server_cache[guild_id] = profile
+        server_cache[gid] = profile
     return profile.copy()
 
 
-def save_server_profile(guild_id, force: bool = False) -> bool:
+def server_memories(guild_id: int | str) -> list[dict]:
+    """What admins saved with `!server-memory add`, oldest first."""
+    return [memory for memory in get_server_profile(guild_id)["memories"] if isinstance(memory, dict) and memory.get("content")]
+
+
+def save_server_profile(guild_id: dict | int | str) -> bool:
     """Save a server profile to disk using atomic writes with corruption recovery.
 
-    Accepts either a guild_id/server_id string, or a full profile dict.
+    Give it the changed profile. An id saves again what is in memory for that server.
 
     [REH] Atomic writes ensure readers see only complete writes
     [SFT] Automatic backup and recovery on failure
@@ -397,7 +406,7 @@ def save_server_profile(guild_id, force: bool = False) -> bool:
 
             if cached_profile is None:
                 logging.warning(f"Server profile for guild {gid} not in cache; loading/creating before save")
-                cached_profile = get_server_profile(gid, force_reload=True)
+                cached_profile = get_server_profile(gid)
                 if cached_profile is None:
                     logging.error(f"Failed to load server profile for guild {gid}")
                     return False
@@ -621,7 +630,7 @@ def save_all_server_profiles() -> bool:
 
     for guild_id in guild_ids:
         try:
-            if not save_server_profile(guild_id, force=True):
+            if not save_server_profile(guild_id):
                 success = False
                 logging.error(f"Failed to save server profile for guild {guild_id}")
         except Exception as e:

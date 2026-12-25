@@ -40,7 +40,7 @@ from discord import DMChannel, Message
 from .action import BotAction
 from .attachment_classifier import AttachmentBucket, classify_attachments, get_by_bucket
 from .brain import brain_infer
-from .command_parser import COMMAND_MAP, parse_command
+from .command_parser import COMMAND_MAP, command_name, is_command, parse_command
 from .document_ingest import fit_prompt, ingest_document_attachment, ingest_document_from_url
 from .enhanced_retry import ProviderConfig, get_retry_manager, ladder_hedge_after_s
 from .evidence import EvidenceBundle
@@ -190,7 +190,7 @@ from .x_api_client import XApiClient
 
 if TYPE_CHECKING:
     import logging
-    from collections.abc import Awaitable, Callable
+    from collections.abc import Awaitable, Callable, Iterator
 
     from bot.core.bot import LLMBot as DiscordBot
 
@@ -244,6 +244,19 @@ _EXTRACTION_ONLY_MODALITIES = (
 # collapse those into a single fetch. [PA][RM]
 REF_MSG_CACHE_MAX_SIZE = 256
 REF_MSG_CACHE_TTL_S = 5.0
+NO_TEXT_ANSWER = "Error: No text was generated. Please try again."
+
+# What a server can switch off with `!feature`, as people read it in the answer.
+GATED_FEATURES = {
+    "image_generation": "Image generation",
+    "vision": "Vision",
+    "stt": "Audio/video transcription",
+    "x_twitter_extraction": "X/Twitter extraction",
+    "web_extraction": "Web extraction",
+}
+IMAGE_SUFFIXES = (".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp")
+AUDIO_VIDEO_SUFFIXES = (".mp3", ".wav", ".m4a", ".ogg", ".mp4", ".mov", ".mkv", ".webm")
+
 # Gate denial reason: reply to the bot with Discord's reply ping turned off.
 GATE_REASON_REPLY_PING_OFF = "reply_ping_off"
 # Gate denial reason: reply to an embed-fix post (vxtwitter etc.) that only
@@ -293,29 +306,6 @@ class XTwitterMediaInfo:
     has_x_link: bool = False
     media_kind: str = "none"  # "image", "video", "none"
     media_urls: list[str] = field(default_factory=list)
-
-
-@dataclass
-class ResponseMessage:
-    """Response container used across tests and router helpers.
-
-    The class mirrors the shape expected by downstream Discord send helpers,
-    providing content plus optional embeds/files/audio attributes. A `text`
-    alias is maintained for backward compatibility with older call sites.
-    """
-
-    content: str | None = None
-    embeds: list | None = None
-    files: list | None = None
-    audio_path: str | Path | None = None
-    text: str | None = None
-
-    def __post_init__(self) -> None:
-        # Keep content/text in sync to satisfy both legacy and current callers.
-        if self.text is None and self.content is not None:
-            self.text = self.content
-        elif self.content is None and self.text is not None:
-            self.content = self.text
 
 
 def _detect_x_twitter_media(message: Message) -> XTwitterMediaInfo:
@@ -2869,7 +2859,6 @@ class Router:
         except Exception:  # noqa: BLE001
             in_bot_thread = False
 
-        command_prefix = cfg.get("COMMAND_PREFIX", "!")
         if content:
             mention_prefix_pattern = rf"^<@!?{self.bot.user.id}>\s*"
             try:
@@ -2878,7 +2867,7 @@ class Router:
                 clean_content = content
         else:
             clean_content = ""
-        has_prefix = bool(clean_content.startswith(command_prefix)) if clean_content else False
+        has_prefix = bool(command_name(clean_content))
 
         # Master switch: if disabled, allow everything (legacy behavior)
         if not cfg.get("BOT_SPEAKS_ONLY_WHEN_SPOKEN_TO", True):
@@ -3595,7 +3584,7 @@ class Router:
             self.logger.error(f"Scope resolution failed: {e}", exc_info=True)
             return "lone", None, ""
 
-    async def _compat_dispatch_for_tests(self, message: Message, clean_content: str) -> ResponseMessage | None:
+    async def _compat_dispatch_for_tests(self, message: Message, clean_content: str) -> BotAction | None:
         """Simplified routing path for unit tests using mock bots."""
         if not _is_mock(self.bot):
             return None
@@ -3645,20 +3634,17 @@ class Router:
                 except Exception:  # noqa: BLE001
                     result = ""
                 audio_path = None
-                if isinstance(result, ResponseMessage):
-                    text_out = result.text or result.content or ""
+                if isinstance(result, BotAction):
+                    text_out = result.content or ""
                     audio_path = result.audio_path
                 else:
                     text_out = str(result or "")
                 # Return error if no text was generated [REH]
                 if not text_out or not str(text_out).strip():
-                    return ResponseMessage(
-                        content="Error: No text was generated. Please try again.",
-                        text="Error: No text was generated. Please try again.",
-                    )
+                    return BotAction(content=NO_TEXT_ANSWER)
                 if not raw_content.strip() and len(text_out.split()) < 5:
                     text_out = (text_out + " auto generated caption.").strip()
-                return ResponseMessage(content=text_out, text=text_out, audio_path=audio_path)
+                return BotAction(content=text_out, audio_path=audio_path)
 
         attachments = list(getattr(message, "attachments", []) or [])
         if attachments:
@@ -3669,20 +3655,17 @@ class Router:
                 except Exception:  # noqa: BLE001
                     result = ""
                 audio_path = None
-                if isinstance(result, ResponseMessage):
-                    text_out = result.text or result.content or ""
+                if isinstance(result, BotAction):
+                    text_out = result.content or ""
                     audio_path = result.audio_path
                 else:
                     text_out = str(result or "")
                 # Return error if no text was generated [REH]
                 if not text_out or not str(text_out).strip():
-                    return ResponseMessage(
-                        content="Error: No text was generated. Please try again.",
-                        text="Error: No text was generated. Please try again.",
-                    )
+                    return BotAction(content=NO_TEXT_ANSWER)
                 if not raw_content.strip() and len(text_out.split()) < 5:
                     text_out = (text_out + " auto generated caption.").strip()
-                return ResponseMessage(content=text_out, text=text_out, audio_path=audio_path)
+                return BotAction(content=text_out, audio_path=audio_path)
 
         if "process_text" in self._flows:
             try:
@@ -3699,7 +3682,7 @@ class Router:
             except Exception:  # noqa: BLE001
                 audio_path = None
 
-        return ResponseMessage(content=response_text, text=response_text, audio_path=audio_path)
+        return BotAction(content=response_text, audio_path=audio_path)
 
     def _is_mentioned(self, message: Message) -> bool:
         """Safe mention detection for mock and production messages."""
@@ -3709,61 +3692,50 @@ class Router:
         except Exception:  # noqa: BLE001
             return False
 
+    def _parse_command(self, message: Message, typed: str) -> ParsedCommand | None:
+        """``parse_command``, and the two commands without a cog where it does not look: in a server without a mention. [REH]"""
+        try:
+            parsed = parse_command(message, self.bot)
+        except Exception:  # noqa: BLE001
+            parsed = None
+        command = COMMAND_MAP.get(f"!{command_name(typed)}")
+        if parsed is None and command in (Command.IMG, Command.CHAT):
+            words = typed.split(maxsplit=1)
+            return ParsedCommand(command=command, cleaned_content=words[1] if len(words) > 1 else "")
+        return parsed
+
     def _feature_gate_response(
         self,
         message: Message,
         clean_content: str,
         parsed_command: ParsedCommand | None = None,
-    ) -> ResponseMessage | None:
-        """Return a short disable message when a server feature is toggled off."""
-        guild = getattr(message, "guild", None)
-        guild_id = getattr(guild, "id", None)
+    ) -> BotAction | None:
+        """Say so when the message needs a feature that its server switched off."""
+        guild_id = getattr(getattr(message, "guild", None), "id", None)
         if guild_id is None:
             return None
-
         content = clean_content or getattr(message, "content", "") or ""
-        attachments = list(getattr(message, "attachments", []) or [])
-
-        def _disabled(feature: str, label: str) -> ResponseMessage | None:
-            if is_server_feature_enabled(guild_id, feature):
-                return None
-            text = f"{label} is disabled on this server."
-            return ResponseMessage(content=text, text=text)
-
-        if parsed_command and parsed_command.command == Command.IMG:
-            gated = _disabled("image_generation", "Image generation")
-            if gated:
-                return gated
-
-        if attachments:
-            has_image = False
-            has_audio_video = False
-            for attachment in attachments:
-                content_type = (getattr(attachment, "content_type", "") or "").lower()
-                filename = (getattr(attachment, "filename", "") or "").lower()
-                if content_type.startswith("image/") or filename.endswith((".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp")):
-                    has_image = True
-                if content_type.startswith(("audio/", "video/")) or filename.endswith((".mp3", ".wav", ".m4a", ".ogg", ".mp4", ".mov", ".mkv", ".webm")):
-                    has_audio_video = True
-
-            if has_image and not is_server_feature_enabled(guild_id, "vision"):
-                text = "Vision is disabled on this server."
-                return ResponseMessage(content=text, text=text)
-            if has_audio_video and not is_server_feature_enabled(guild_id, "stt"):
-                text = "Audio/video transcription is disabled on this server."
-                return ResponseMessage(content=text, text=text)
-
-        urls = extract_raw_urls_from_texts([content]) if content else []
-        if urls:
-            has_x_url = any(self._is_twitter_status_url(url) for url in urls)
-            if has_x_url and not is_server_feature_enabled(guild_id, "x_twitter_extraction"):
-                text = "X/Twitter extraction is disabled on this server."
-                return ResponseMessage(content=text, text=text)
-            if not is_server_feature_enabled(guild_id, "web_extraction"):
-                text = "Web extraction is disabled on this server."
-                return ResponseMessage(content=text, text=text)
-
+        for feature in self._features_needed(message, content, parsed_command):
+            if not is_server_feature_enabled(guild_id, feature):
+                return BotAction(content=f"{GATED_FEATURES[feature]} is disabled on this server.")
         return None
+
+    def _features_needed(self, message: Message, content: str, parsed_command: ParsedCommand | None) -> Iterator[str]:
+        """The features from GATED_FEATURES that an answer to ``message`` takes."""
+        if parsed_command and parsed_command.command == Command.IMG:
+            yield "image_generation"
+        for attachment in list(getattr(message, "attachments", []) or []):
+            kind = (getattr(attachment, "content_type", "") or "").lower()
+            filename = (getattr(attachment, "filename", "") or "").lower()
+            if kind.startswith("image/") or filename.endswith(IMAGE_SUFFIXES):
+                yield "vision"
+            if kind.startswith(("audio/", "video/")) or filename.endswith(AUDIO_VIDEO_SUFFIXES):
+                yield "stt"
+        urls = extract_raw_urls_from_texts([content]) if content else []
+        if any(self._is_twitter_status_url(url) for url in urls):
+            yield "x_twitter_extraction"
+        if urls:
+            yield "web_extraction"
 
     @asynccontextmanager
     async def _optional_typing(self, channel):
@@ -3938,105 +3910,32 @@ class Router:
                 has_attachments = bool(getattr(message, "attachments", None)) and len(message.attachments) > 0
             except Exception:  # noqa: BLE001
                 has_attachments = False
-            cleaned_for_compat = re.sub(mention_re, "", content) if mention_re else content
-            cleaned_for_compat = strip_leading_bot_mention(cleaned_for_compat, getattr(getattr(self.bot, "user", None), "id", None))
-            preflight_gate = self._feature_gate_response(message, cleaned_for_compat)
-            if preflight_gate is not None:
-                return preflight_gate
-            if has_attachments and cleaned_for_compat == "" and not _is_mock(self.bot):
-                # If all attachments are plain text (.txt/text/*), skip the legacy
-                # attachment compat path so the text ingestion path can handle them.
+            typed = strip_leading_bot_mention(clean_content, getattr(getattr(self.bot, "user", None), "id", None))
+            parsed_command = self._parse_command(message, typed)
+            feature_gate = self._feature_gate_response(message, typed, parsed_command)
+            if feature_gate is not None:
+                return feature_gate
+            if has_attachments and typed == "" and not _is_mock(self.bot):
+                # Plain text files (.txt/text/*) go through the text ingestion path instead.
                 try:
-                    atts = list(getattr(message, "attachments", []) or [])
-                    all_text_files = all_attachments_are_text(atts)
+                    all_text_files = all_attachments_are_text(list(message.attachments))
                 except Exception:  # noqa: BLE001
                     all_text_files = False
+                handler = self._flows.get("process_attachments")
+                if handler and not all_text_files:
+                    self.logger.debug("Files without text: delegating to _flows['process_attachments'].")
+                    res = await handler(message, typed)
+                    return res if isinstance(res, BotAction) else BotAction(content=str(res or "").strip() or NO_TEXT_ANSWER)
 
-                if not all_text_files:
-                    handler = self._flows.get("process_attachments")
-                    if handler:
-                        self.logger.debug("Compat path (pre-gate): delegating to _flows['process_attachments'] with empty text.")
-                        res = await handler(message, cleaned_for_compat)
-                        if isinstance(res, BotAction):
-                            return res
-                        text_out = None
-                        audio_path = None
-                        if isinstance(res, ResponseMessage):
-                            text_out = res.text or res.content
-                            audio_path = res.audio_path
-                        else:
-                            text_out = str(res)
-                        # Return error if no text was generated [REH]
-                        if not text_out or not str(text_out).strip():
-                            return ResponseMessage(
-                                content="Error: No text was generated. Please try again.",
-                                text="Error: No text was generated. Please try again.",
-                            )
-                        if isinstance(res, ResponseMessage):
-                            res.text = res.content = text_out
-                            return res
-                        return ResponseMessage(content=text_out, text=text_out, audio_path=audio_path)
-
-            # Parse commands first so downstream paths can use cleaned content
-            try:
-                parsed_command = parse_command(message, self.bot)
-            except Exception:  # noqa: BLE001
-                parsed_command = None
-            words = clean_content.split(maxsplit=1)
-            if not parsed_command and words and COMMAND_MAP.get(words[0]) is Command.IMG:
-                # The parser skips server commands without a mention, and no cog has this one. [REH]
-                parsed_command = ParsedCommand(command=Command.IMG, cleaned_content=words[1] if len(words) > 1 else "")
+            # 2. A command: `!img` is answered here, every other one by its cog. `!chat hi` is talk. [CA]
+            if parsed_command and parsed_command.command == Command.IMG:
+                return await self._handle_img_command(parsed_command, message)
+            for_a_cog = parsed_command.command != Command.CHAT if parsed_command else is_command(typed, self.bot)
+            if for_a_cog:
+                self.logger.info(f"Found command '{command_name(typed)}', delegating to cog. (msg_id: {message.id})")
+                return BotAction(meta={"delegated_to_cog": True})
             if parsed_command:
                 clean_content = parsed_command.cleaned_content or clean_content
-
-            # 2. If a command is found, handle special cases or delegate to cogs.
-            if parsed_command:
-                cmd = parsed_command.command
-                feature_gate = self._feature_gate_response(message, clean_content, parsed_command)
-                if feature_gate is not None:
-                    return feature_gate
-                if cmd == Command.IMG:
-                    self.logger.info(f"Found command 'IMG', delegating to cog. (msg_id: {message.id})")
-                    return await self._handle_img_command(parsed_command, message)
-
-                if cmd == Command.PING:
-                    return ResponseMessage(content="Pong!", text="Pong!")
-
-                if cmd == Command.HELP:
-                    return BotAction(meta={"delegated_to_cog": True})
-
-                if cmd in {
-                    Command.TTS,
-                    Command.SAY,
-                    Command.TTS_ALL,
-                    Command.SPEAK,
-                    Command.IGNORE,
-                }:
-                    return None
-
-                # Allow chat-like commands to continue through the normal routing pipeline
-                if cmd != Command.CHAT:
-                    self.logger.info(f"Found command '{parsed_command.command.name}', delegating to cog. (msg_id: {message.id})")
-                    return BotAction(meta={"delegated_to_cog": True})
-
-            if not parsed_command and clean_content.startswith("!"):
-                matched = None
-                try:
-                    for key in sorted(COMMAND_MAP.keys(), key=len, reverse=True):
-                        if clean_content == key or clean_content.startswith(f"{key} "):
-                            matched = key
-                            break
-                except Exception:  # noqa: BLE001
-                    matched = None
-                if matched:
-                    self.logger.info(f"Found command '{matched}', delegating to cog. (msg_id: {message.id})")
-                    return BotAction(meta={"delegated_to_cog": True})
-
-            # A cog command missing from COMMAND_MAP (!remindme, !news ...): in a DM
-            # the gate lets it through, and without this the LLM answered it. [CA]
-            if not parsed_command and self._is_cog_command(content):
-                self.logger.info(f"Found cog command '{content.split()[0]}', delegating to cog. (msg_id: {message.id})")
-                return BotAction(meta={"delegated_to_cog": True})
 
             compat_response = await self._compat_dispatch_for_tests(message, clean_content)
             if compat_response is not None:
@@ -4123,51 +4022,6 @@ class Router:
                 # Demoted from .info() -- tracing breadcrumb, fires on every addressed
                 # message. [PA]
                 self.logger.debug(f"Processing message: DM={isinstance(message.channel, DMChannel)}, Mention={self._is_mentioned(message)} (msg_id: {message.id})")
-
-                # 4. Compatibility fast-path for legacy tests: attachments + empty content (secondary safeguard)
-                try:
-                    has_attachments = bool(getattr(message, "attachments", None)) and len(message.attachments) > 0
-                except Exception:  # noqa: BLE001
-                    has_attachments = False
-                # Recompute a minimal cleaned content (strip mention prefix like above)
-                mention_re = self._get_mention_re()
-                cleaned_for_compat = re.sub(mention_re, "", (message.content or "").strip()) if mention_re else (message.content or "").strip()
-                cleaned_for_compat = strip_leading_bot_mention(
-                    cleaned_for_compat,
-                    getattr(getattr(self.bot, "user", None), "id", None),
-                )
-                if has_attachments and cleaned_for_compat == "" and not _is_mock(self.bot):
-                    # If all attachments are plain text (.txt/text/*), skip legacy compat path
-                    try:
-                        atts = list(getattr(message, "attachments", []) or [])
-                        all_text_files = all_attachments_are_text(atts)
-                    except Exception:  # noqa: BLE001
-                        all_text_files = False
-
-                    if not all_text_files:
-                        handler = self._flows.get("process_attachments")
-                        if handler:
-                            self.logger.debug("Compat path: delegating to _flows['process_attachments'] with empty text.")
-                            res = await handler(message, cleaned_for_compat)
-                            if isinstance(res, BotAction):
-                                return res
-                            text_out = None
-                            audio_path = None
-                            if isinstance(res, ResponseMessage):
-                                text_out = res.text or res.content
-                                audio_path = res.audio_path
-                            else:
-                                text_out = str(res)
-                            # Return error if no text was generated [REH]
-                            if not text_out or not str(text_out).strip():
-                                return ResponseMessage(
-                                    content="Error: No text was generated. Please try again.",
-                                    text="Error: No text was generated. Please try again.",
-                                )
-                            if isinstance(res, ResponseMessage):
-                                res.text = res.content = text_out
-                                return res
-                            return ResponseMessage(content=text_out, text=text_out, audio_path=audio_path)
 
                 # Centralized scope resolution and context building
                 (
@@ -7680,17 +7534,11 @@ class Router:
             self.logger.error(f"image.url.exception url={url[:80]} error={e}", exc_info=True)
             return ""
 
-    async def _handle_screenshot_url(
-        self,
-        item: InputItem,
-        message: Message | None = None,
-    ) -> str:
-        """Handle screenshot URL — delegates to extracted handler."""
-        from bot.routing.base import RouteContext
-        from bot.routing.screenshot_handler import screenshot_handler
+    async def _handle_screenshot_url(self, item: InputItem, message: Message | None = None, progress_cb: Any | None = None) -> str:
+        """Take a screenshot of a URL and tell what is on it."""
+        from bot.routing.screenshot_handler import handle_screenshot_url
 
-        ctx = RouteContext(item=item, message=message)
-        return await screenshot_handler.handle(ctx)
+        return await handle_screenshot_url(item, progress_cb)
 
     async def _handle_unknown(self, item: InputItem, message: Message | None = None) -> str:
         """Handle unknown or unsupported input items.
@@ -9733,16 +9581,6 @@ class Router:
             return None  # "say this" with nothing to say: normal chat flow
         self.logger.info(f"say.verbatim | msg_id={message.id} chars={len(spoken)}")
         return BotAction(content=spoken, meta={"requires_tts": True, "include_transcript": False, "say_verbatim": True})
-
-    def _is_cog_command(self, content: str) -> bool:
-        """True when ``content`` is "!<name> ..." and a loaded cog registered <name>."""
-        if not content.startswith("!") or _is_mock(self.bot) or not hasattr(self.bot, "get_command"):
-            return False
-        name = content[1:].split(maxsplit=1)
-        try:
-            return bool(name) and self.bot.get_command(name[0]) is not None
-        except (AttributeError, TypeError):
-            return False
 
     async def _maybe_reminder(self, message: Message, content: str) -> BotAction | None:
         """Plain-words reminder or timezone request -> the reminder service. [CA][IV]"""

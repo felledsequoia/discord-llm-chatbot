@@ -492,7 +492,7 @@ async def test_no_raw_transcript_is_injected_into_prompt(service, make_record) -
 async def test_bot_message_handling_does_not_await_slow_memory_writes(monkeypatch) -> None:
     bot = LLMBot.__new__(LLMBot)
     bot.enhanced_context_manager = AsyncMock()
-    bot._message_is_command = AsyncMock(return_value=False)
+    bot.all_commands = {}
     bot.router = SimpleNamespace(
         dispatch_message=AsyncMock(return_value=None),
         get_dispatch_metadata=MagicMock(return_value={}),

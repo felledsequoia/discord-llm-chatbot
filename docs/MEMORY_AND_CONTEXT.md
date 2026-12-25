@@ -39,8 +39,9 @@ This guide explains how the bot manages conversation context (ephemeral), user m
   - One person has a few dozen short facts, so there is no index: as long as they all fit in the prompt (`PERSISTENT_MEMORY_MAX_PROMPT_CHARS`) they all go in, and nothing is searched. When they don't fit, and for `!memory-search`, each fact is compared with the words by a small local model.
 
 - **Server Memory (Persistent):**
-  - Shared knowledge captured at the guild/server level (e.g., channel conventions, team norms).
-  - Size limited by `MAX_SERVER_MEMORY`.
+  - What the admins of a server want the bot to know about it (e.g., channel conventions, team norms): saved with `!server-memory add`.
+  - Goes into the prompt of every answer in that server, newest first, up to `PERSISTENT_MEMORY_MAX_PROMPT_CHARS`. Never into a DM or another server.
+  - Kept in `SERVER_PROFILE_DIR`, one JSON file per server, and saved at once. Over `MAX_SERVER_MEMORY`, the oldest go.
 
 > Note [KBT]: The exact storage engine/files may vary by deployment. If an environment key is not yet wired in your build, treat this document as the authoritative specification for intended behavior.
 
@@ -96,7 +97,7 @@ This guide explains how the bot manages conversation context (ephemeral), user m
 
 - **User/Server Memory Updates**
   - After every `MEMORY_PROFILE_EXTRACT_EVERY` messages to the bot, or `MEMORY_PROFILE_IDLE_S` seconds after the last one, new facts are learned from the user's own messages.
-  - Server memories are saved by a background task at `MEMORY_SAVE_INTERVAL`.
+  - Server memories are only what admins save with `!server-memory add`; the bot learns none by itself.
 
 - **Privacy Controls**
   - `!context_reset` forgets the chat it is sent in. `!privacy_optout` deletes the sender's messages and the bot's answers to them from every chat, and stores no new ones; `!privacy_optin` undoes it. `!context_stats` shows what is stored. All of them save at once.

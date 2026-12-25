@@ -82,7 +82,3 @@ class BotAction:
     @property
     def file(self):
         return self.files[0] if self.files else None
-
-
-# Transitional alias for compatibility
-ResponseMessage = BotAction

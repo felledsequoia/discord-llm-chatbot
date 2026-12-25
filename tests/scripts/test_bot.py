@@ -89,7 +89,7 @@ class TestMemory(unittest.IsolatedAsyncioTestCase):
 
         # Modify and save the profile
         profile["preferences"] = {"tts_enabled": True}
-        save_server_profile(profile, force=True)
+        save_server_profile(profile)
 
         # Retrieve it again and verify
         loaded_profile = get_server_profile(self.test_server_id)

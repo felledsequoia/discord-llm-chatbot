@@ -20,7 +20,6 @@ BASE_CONFIG = {
     "REPLY_TRIGGERS": ["dm", "mention", "reply", "bot_threads", "owner", "command_prefix"],
     "REQUIRE_MENTION_IN_GUILDS": True,
     "DM_REQUIRE_MENTION": False,
-    "COMMAND_PREFIX": "!",
 }
 CARD = [SimpleNamespace(url="https://ppv.to/live/x")]
 

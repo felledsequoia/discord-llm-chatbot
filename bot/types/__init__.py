@@ -1,14 +1,7 @@
-"""Compatibility package for tests expecting `bot.types` to be a module that
-provides Command/ParsedCommand/ResponseMessage/InputModality/OutputModality
-and a `money` submodule exposing Money.
-
-Prefer importing canonical symbols directly in production code, but keep this
-package to avoid breaking legacy tests. [CA][REH]
-"""
+"""What a typed message can be: the commands, and one parsed command. `money` is a submodule with Money. [CA]"""
 
 from dataclasses import dataclass
 from enum import Enum, auto
-from pathlib import Path
 
 # Re-export InputModality from the dedicated modality module to maintain
 # backward compatibility for legacy imports (e.g., tests importing from bot.types)
@@ -39,7 +32,6 @@ class Command(Enum):
     RAG_STATUS = auto()  # Show RAG system status
     ALERT = auto()  # Admin DM alert system
     IMG = auto()  # Image generation command
-    IGNORE = auto()  # A command to signify that the message should be ignored
 
 
 @dataclass
@@ -50,30 +42,9 @@ class ParsedCommand:
     cleaned_content: str
 
 
-@dataclass
-class ResponseMessage:
-    """Data class to hold response content."""
-
-    text: str | None = None
-    audio_path: Path | None = None
-
-
-class OutputModality(Enum):
-    """Defines the type of output the bot should produce.
-
-    This mirrors the enum used for router output while avoiding circular imports
-    during module initialization. [REH]
-    """
-
-    TEXT = auto()
-    TTS = auto()
-
-
 __all__ = [
     "Command",
     "InputModality",
-    "OutputModality",
     "ParsedCommand",
-    "ResponseMessage",
     "money",
 ]

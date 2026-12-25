@@ -32,7 +32,6 @@ def mock_ctx(mock_bot):
     ctx.guild = MagicMock()
     ctx.guild.id = 54321
     ctx.send = AsyncMock()
-    ctx.send_help = AsyncMock()
     ctx.bot = mock_bot
     return ctx
 
@@ -40,10 +39,7 @@ def mock_ctx(mock_bot):
 @pytest.fixture
 def memory_cog(mock_bot):
     """Fixture for the MemoryCommands cog."""
-    cog = MemoryCommands(mock_bot)
-    # Patch the config to avoid loading a real file
-    cog.config = {"MAX_MEMORIES": 50, "MAX_SERVER_MEMORIES": 100}
-    return cog
+    return MemoryCommands(mock_bot)
 
 
 @pytest.fixture
@@ -135,16 +131,8 @@ async def test_clear_without_a_yes_keeps_everything(memory_cog, mock_ctx, saved)
     mock_ctx.bot.wait_for.side_effect = asyncio.TimeoutError
     mock_ctx.send.return_value = confirm_msg = AsyncMock()
     await _type(memory_cog, mock_ctx, "clear_memories_cmd")
-    confirm_msg.edit.assert_called_once_with(content="Memory clear cancelled due to timeout.")
+    assert "Cancelled" in confirm_msg.edit.call_args.kwargs["content"]
     assert await saved() == ["i play the cello"]
-
-
-@pytest.mark.asyncio
-async def test_memory_group_no_subcommand(memory_cog, mock_ctx) -> None:
-    """Verify that the help command is sent when no subcommand is given."""
-    mock_ctx.invoked_subcommand = None
-    await memory_cog.memory_group.callback(memory_cog, mock_ctx)
-    mock_ctx.send_help.assert_called_once_with(mock_ctx.command)
 
 
 # --- Server Memory Command Tests ---
@@ -157,65 +145,55 @@ def mock_admin_ctx(mock_ctx):
     return mock_ctx
 
 
-@pytest.mark.asyncio
-async def test_server_memory_add_success(memory_cog, mock_admin_ctx, monkeypatch) -> None:
-    """Verify an admin can successfully add a server memory."""
-    mock_get = MagicMock(return_value={"memories": []})
-    mock_save = MagicMock(return_value=True)
-    monkeypatch.setattr("bot.commands.memory_cmds.get_server_profile", mock_get)
-    monkeypatch.setattr("bot.commands.memory_cmds.save_server_profile", mock_save)
+@pytest.fixture
+def server(tmp_path, monkeypatch):
+    """The real profile store; ``server()`` is what a restarted bot would know about the server."""
+    monkeypatch.setattr("bot.config.load_config", lambda: {"SERVER_PROFILE_DIR": tmp_path})
+    monkeypatch.setattr(profiles, "server_cache", {})
 
-    content = "This is a new server memory."
-    await memory_cog.server_memory_add.callback(memory_cog, mock_admin_ctx, content=content)
+    def _server() -> list[str]:
+        profiles.server_cache.clear()
+        return [memory["content"] for memory in profiles.server_memories(54321)]
 
-    mock_get.assert_called_once_with(str(mock_admin_ctx.guild.id), mock_admin_ctx.guild.name)
-    mock_save.assert_called_once()
-    saved_profile = mock_save.call_args[0][1]
-    assert len(saved_profile["memories"]) == 1
-    assert saved_profile["memories"][0]["content"] == content
-    mock_admin_ctx.send.assert_called_once_with("✅ Server memory added! There are now 1 server memories.")
+    return _server
 
 
-@pytest.mark.asyncio
-async def test_server_memory_list_success(memory_cog, mock_admin_ctx, monkeypatch) -> None:
-    """Verify an admin can successfully list server memories."""
-    memories = [{"content": "server memory 1"}]
-    mock_get = MagicMock(return_value={"memories": memories})
-    monkeypatch.setattr("bot.commands.memory_cmds.get_server_profile", mock_get)
+async def test_server_memories_are_added_listed_and_cleared(memory_cog, mock_admin_ctx, server, tmp_path) -> None:
+    for content in ("we meet on fridays", "the server is about chess"):
+        await _type(memory_cog, mock_admin_ctx, "server_memory_add", content=content)
+    assert server() == ["we meet on fridays", "the server is about chess"]
+    mock_admin_ctx.send.assert_called_with("✅ Server memory added! There are now 2 server memories.")
 
-    await memory_cog.server_memory_list.callback(memory_cog, mock_admin_ctx)
+    await _type(memory_cog, mock_admin_ctx, "server_memory_list")
+    shown = [field.value for field in mock_admin_ctx.send.call_args.kwargs["embed"].fields]
+    assert ["chess" in shown[0], "fridays" in shown[1]] == [True, True]  # newest first
 
-    mock_get.assert_called_once_with(str(mock_admin_ctx.guild.id))
-    mock_admin_ctx.send.assert_called_once()
-    assert isinstance(mock_admin_ctx.send.call_args[1]["embed"], discord.Embed)
+    await _type(memory_cog, mock_admin_ctx, "server_memory_clear")
+    mock_admin_ctx.send.assert_called_with("✅ Successfully cleared 2 server memories.")
+    assert server() == []
+    assert not [path for path in tmp_path.rglob("*") if path.is_file() and "fridays" in path.read_text()]  # not in a backup copy either
 
 
-@pytest.mark.asyncio
-async def test_server_memory_list_no_memories(memory_cog, mock_admin_ctx, monkeypatch) -> None:
-    """Verify the response when a server has no memories."""
-    mock_get = MagicMock(return_value={"memories": []})
-    monkeypatch.setattr("bot.commands.memory_cmds.get_server_profile", mock_get)
+@pytest.mark.parametrize("content", ["  ", "we MEET on fridays", "x" * 2001, "my api key is sk-abcdefghijklmnopqrstuvwxyz123456"])
+async def test_what_a_server_memory_cannot_be(memory_cog, mock_admin_ctx, server, content: str) -> None:
+    await _type(memory_cog, mock_admin_ctx, "server_memory_add", content="we meet on fridays")
+    await _type(memory_cog, mock_admin_ctx, "server_memory_add", content=content)
+    assert mock_admin_ctx.send.call_args.args[0].startswith("❌")
+    assert server() == ["we meet on fridays"]
 
-    await memory_cog.server_memory_list.callback(memory_cog, mock_admin_ctx)
 
+async def test_a_long_list_of_server_memories_still_fits_discord(memory_cog, mock_admin_ctx, server) -> None:
+    for number in range(30):
+        await _type(memory_cog, mock_admin_ctx, "server_memory_add", content=f"{number} " + "x" * 1500)
+    await _type(memory_cog, mock_admin_ctx, "server_memory_list")
+    embed = mock_admin_ctx.send.call_args.kwargs["embed"]
+    assert len(embed) <= 6000
+    assert all(len(field.value) <= 1024 for field in embed.fields)
+
+
+async def test_server_memory_list_when_there_are_none(memory_cog, mock_admin_ctx, server) -> None:
+    await _type(memory_cog, mock_admin_ctx, "server_memory_list")
     mock_admin_ctx.send.assert_called_once_with("No server memories found. Use `!server-memory add <content>` to add one!")
-
-
-@pytest.mark.asyncio
-async def test_server_memory_clear_confirmed(memory_cog, mock_admin_ctx, monkeypatch) -> None:
-    """Verify that server memories are cleared after admin confirmation."""
-    mock_get = MagicMock(return_value={"memories": [{"content": "a memory"}]})
-    mock_save = MagicMock(return_value=True)
-    monkeypatch.setattr("bot.commands.memory_cmds.get_server_profile", mock_get)
-    monkeypatch.setattr("bot.commands.memory_cmds.save_server_profile", mock_save)
-
-    mock_admin_ctx.bot.wait_for.return_value = MagicMock()
-
-    await memory_cog.server_memory_clear.callback(memory_cog, mock_admin_ctx)
-
-    saved_profile = mock_save.call_args[0][1]
-    assert saved_profile["memories"] == []
-    mock_admin_ctx.send.assert_called_with("✅ Successfully cleared 1 server memories.")
 
 
 @pytest.mark.asyncio
@@ -310,11 +288,3 @@ async def test_memory_distill_dryrun_toggle(memory_cog, mock_admin_ctx, monkeypa
 
     assert fake.dry_run is False
     mock_admin_ctx.send.assert_called_once_with("✅ Memory distiller dry-run set to `False`.")
-
-
-@pytest.mark.asyncio
-async def test_server_memory_group_no_subcommand(memory_cog, mock_admin_ctx) -> None:
-    """Verify help is sent when no server-memory subcommand is given."""
-    mock_admin_ctx.invoked_subcommand = None
-    await memory_cog.server_memory_group.callback(memory_cog, mock_admin_ctx)
-    mock_admin_ctx.send_help.assert_called_once_with(mock_admin_ctx.command)

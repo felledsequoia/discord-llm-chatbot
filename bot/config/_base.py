@@ -550,7 +550,6 @@ def _build_config(env_getter: Callable[[str, str | None], str | None]) -> dict[s
         "FREQUENCY_PENALTY": _safe_float(env_getter("FREQUENCY_PENALTY", None), "0.0", "FREQUENCY_PENALTY"),
         "PRESENCE_PENALTY": _safe_float(env_getter("PRESENCE_PENALTY", None), "0.0", "PRESENCE_PENALTY"),
         "LOG_LEVEL": env_getter("LOG_LEVEL", "INFO"),
-        "COMMAND_PREFIX": env_getter("COMMAND_PREFIX", "!"),
         "OWNER_IDS": [int(id.strip()) for id in env_getter("OWNER_IDS", "").split(",") if id.strip()],
         "LOG_FILE": env_getter("LOG_FILE", "logs/bot.jsonl"),
         # ADMIN ALERT SYSTEM [CA][CMV]

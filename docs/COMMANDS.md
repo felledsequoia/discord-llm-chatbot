@@ -3,6 +3,7 @@
 | Command | Description | Options | Example | Required Perms | Cooldown | Notes |
 | ------- | ----------- | ------- | ------- | -------------- | -------- | ----- |
 | `!img <prompt>` | Generate images from text | `prompt` | `!img sunset` | Send Messages | 5s | alias `!image` |
+| `!chat <text>` | Talk to the bot without a mention | `text` | `!chat hello` | Send Messages | 0 | |
 | `!search <query>` | Search the web | `query` | `!search docs` | Send Messages | 3s | |
 | `!ss <url>` | Screenshot a webpage | `url` | `!ss https://example.com` | Send Messages, Attach Files | 3s | Requires Playwright |
 | `!watch <url>` | Transcribe video/audio | `url` | `!watch https://youtu.be/...` | Send Messages | 10s | aliases `!transcribe`,`!listen` |
@@ -16,7 +17,7 @@
 | `!memory-del <id or words>` | Erase one of your memories for good | the id that `!memory list` shows, or words from it | `!memory-del a1b2c3d4` | Send Messages | 0 | several matches: it lists them and erases none |
 | `!memory-wipe` | Erase all your memories for good, without asking first | – | `!memory-wipe` | Send Messages | 120s | |
 | `!memory-disable` / `!memory-enable` | Stop or restart learning, saving and using memories about you | – | `!memory-disable` | in a server: Admin; in a DM: everyone | 0 | |
-| `!server-memory add/list/clear` | Manage server memories | `content` | `!server-memory list` | Manage Guild | 3s | admin |
+| `!server-memory add/list/clear` | Save something the bot should know in every answer in this server, list it, or erase it all | `content` | `!server-memory add we meet on fridays` | Administrator | 0 | `clear` asks you to type `yes` |
 | `!context_reset` | Forget the stored messages of this chat | – | `!context_reset` | Send Messages | 0 | |
 | `!context_stats` | Show what is stored of this chat | – | `!context_stats` | Send Messages | 0 | |
 | `!context_help` | Explain the chat history | – | `!context_help` | Send Messages | 0 | |

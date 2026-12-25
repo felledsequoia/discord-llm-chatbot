@@ -8,7 +8,9 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from bot.command_parser import is_command
 from bot.config import load_config
+from bot.router_components.gating import strip_leading_bot_mention
 
 from .ingestion_queue import ArchiveIngestionQueue
 from .store import ServerArchiveStore
@@ -132,16 +134,12 @@ class ServerArchiveService:
             return True
         if not getattr(message, "content", "") and not getattr(message, "attachments", None):
             return True
-        return bool(self._looks_like_command(message))
+        return self._is_command(message)
 
-    def _looks_like_command(self, message: Any) -> bool:
-        content = str(getattr(message, "content", "") or "").lstrip()
-        if not content:
-            return False
-        prefixes = getattr(self.bot, "command_prefix", "!") if self.bot is not None else "!"
-        if isinstance(prefixes, (list, tuple, set)):
-            return any(prefix and content.startswith(prefix) for prefix in prefixes)
-        return bool(prefixes and content.startswith(str(prefixes)))
+    def _is_command(self, message: Any) -> bool:
+        """A command to this bot is not talk between people, and can hold what someone saves about themselves. [SFT]"""
+        bot_id = getattr(getattr(self.bot, "user", None), "id", None)
+        return self.bot is not None and is_command(strip_leading_bot_mention(message.content, bot_id), self.bot)
 
     async def enqueue_live_message(self, message: Any) -> bool:
         if not self.enabled or self._paused or self._should_skip_message(message):

@@ -14,6 +14,7 @@ import re
 import time
 from typing import Any, Protocol
 
+from bot.command_parser import command_name
 from bot.utils.bounded_lru import BoundedDict
 
 
@@ -138,7 +139,7 @@ def _author_gate(message: Any, config: dict[str, Any]) -> str | None:
     if msg_type is not None and getattr(msg_type, "value", msg_type) != 0:
         return REASON_SYSTEM_MESSAGE
     content: str = (getattr(message, "content", "") or "").strip()
-    if content.startswith(config.get("COMMAND_PREFIX", "!")):
+    if command_name(content):
         return REASON_COMMAND
     # Bot mentions route normally via the main gate.
     if any(getattr(u, "bot", False) for u in (getattr(message, "mentions", []) or [])):

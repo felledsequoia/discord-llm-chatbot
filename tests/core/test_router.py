@@ -4,7 +4,8 @@ import discord
 import pytest
 
 from bot.command_parser import ParsedCommand
-from bot.router import ResponseMessage, Router
+from bot.action import BotAction
+from bot.router import Router
 from bot.types import Command
 
 
@@ -55,45 +56,9 @@ async def test_dispatch_text_only_message(router, mock_bot, mock_flows) -> None:
 
     # Assert the correct flow was called and response is correct
     mock_flows["process_text"].assert_called_once_with("Hello bot")
-    assert isinstance(response, ResponseMessage)
+    assert isinstance(response, BotAction)
     assert response.text == "AI response text"
     assert response.audio_path is None
-
-
-@pytest.mark.asyncio
-async def test_dispatch_ping_command(router, mock_bot) -> None:
-    """Verify that a !ping command is handled directly."""
-    message = MagicMock(spec=discord.Message)
-    message.id = 222
-
-    with pytest.MonkeyPatch.context() as m:
-        m.setattr(
-            "bot.router.parse_command",
-            MagicMock(return_value=ParsedCommand(command=Command.PING, cleaned_content="")),
-        )
-        response = await router.dispatch_message(message)
-
-    assert isinstance(response, ResponseMessage)
-    assert response.text == "Pong!"
-    assert response.audio_path is None
-
-
-@pytest.mark.asyncio
-async def test_dispatch_tts_command(router, mock_bot, mock_flows) -> None:
-    """Verify a TTS command is dispatched to the TTS generator."""
-    message = MagicMock(spec=discord.Message)
-    message.id = 333
-    message.author.id = 987
-
-    with pytest.MonkeyPatch.context() as m:
-        m.setattr(
-            "bot.router.parse_command",
-            MagicMock(return_value=ParsedCommand(command=Command.SAY, cleaned_content="speak this")),
-        )
-        response = await router.dispatch_message(message)
-
-    assert response is None, "Router should ignore SAY command and return None"
-    mock_flows["generate_tts"].assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -116,6 +81,6 @@ async def test_dispatch_image_attachment(router, mock_bot, mock_flows) -> None:
         response = await router.dispatch_message(message)
 
     mock_flows["process_attachments"].assert_called_once_with(message, "what is this?")
-    assert isinstance(response, ResponseMessage)
+    assert isinstance(response, BotAction)
     assert response.text == "AI response for attachment"
     assert response.audio_path is None

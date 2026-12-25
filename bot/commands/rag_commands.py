@@ -8,6 +8,7 @@ from pathlib import Path
 import discord
 from discord.ext import commands
 
+from bot.core.confirm import confirmed
 from bot.core.output import safe_send
 from bot.rag.config import validate_rag_environment
 from bot.rag.hybrid_search import get_hybrid_search
@@ -189,64 +190,17 @@ class RAGCommands(commands.Cog):
     @rag_group.command(name="wipe")
     @is_admin_user()
     async def rag_wipe(self, ctx) -> None:
-        """Wipe the entire RAG database. ⚠️ This action is irreversible!"""
+        """Delete everything in the knowledge base, after you confirm."""
         try:
-            # Check bot permissions first
-            if ctx.guild:
-                bot_member = ctx.guild.get_member(self.bot.user.id)
-                if not bot_member:
-                    await ctx.send("❌ **Error**: Bot member not found in guild.")
-                    return
-
-                required_perms = [
-                    "send_messages",
-                    "embed_links",
-                    "add_reactions",
-                    "read_message_history",
-                    "use_external_emojis",
-                ]
-
-                missing_perms = []
-                bot_perms = ctx.channel.permissions_for(bot_member)
-
-                for perm in required_perms:
-                    if not getattr(bot_perms, perm, False):
-                        missing_perms.append(perm.replace("_", " ").title())
-
-                if missing_perms:
-                    perm_list = ", ".join(missing_perms)
-                    error_msg = f"❌ **Missing Permissions**: The bot needs the following permissions: {perm_list}"
-                    try:
-                        await ctx.send(error_msg)
-                    except discord.Forbidden:
-                        logger.exception("[RAG Commands] Cannot send permission error message - missing Send Messages permission")
-                    return
-
-            # Verify hybrid search is initialized
-            if not self.hybrid_search:
-                self.hybrid_search = await get_hybrid_search()
-
-            # Wipe the collection
-            success = await self.hybrid_search.wipe_collection()
-
-            if success:
-                embed = discord.Embed(
-                    title="🗑️ Database Wiped",
-                    description="The RAG database has been successfully wiped.",
-                    color=discord.Color.green(),
-                )
-            else:
-                embed = discord.Embed(
-                    title="❌ Wipe Failed",
-                    description="Failed to wipe the RAG database.",
-                    color=discord.Color.red(),
-                )
-
-            await ctx.send(embed=embed)
+            engine = await self._engine(ctx)
+            if engine is None or not await confirmed(ctx, "Delete everything in the knowledge base?"):
+                return
+            wiped = await engine.wipe_collection()
+            await safe_send(ctx, "✅ The knowledge base is empty now." if wiped else "❌ I could not empty the knowledge base. Check the log.")
 
         except Exception as e:
             logger.exception(f"[RAG Commands] Wipe command failed: {e}")
-            await ctx.send(f"❌ **Error:** {safe_embed_value(str(e))}")
+            await safe_send(ctx, f"❌ **Error:** {safe_embed_value(str(e))}")
 
     @commands.command(name="index")
     @commands.cooldown(2, 120, type=commands.BucketType.user)

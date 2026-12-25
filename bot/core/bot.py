@@ -17,10 +17,11 @@ from rich.console import Console
 from rich.panel import Panel
 from rich.tree import Tree
 
+from bot.command_parser import command_name, command_prefixes, is_command
 from bot.config import load_system_prompts
 from bot.config_reload import add_reload_callback
 from bot.enhanced_retry import get_retry_manager
-from bot.events import setup_command_error_handler
+from bot.events import on_command_error
 from bot.http_client import cleanup_http_client
 from bot.memory import (
     enqueue_inferred_memory,
@@ -44,6 +45,7 @@ from bot.public_output import (
 )
 from bot.embed_fix import maybe_fix_embeds, might_have_fixable_link
 from bot.embed_fix import on_message_update as embed_fix_on_message_update
+from bot.router_components import strip_leading_bot_mention
 from bot.server_archive import start_server_archive_service, stop_server_archive_service
 from bot.tts.errors import SynthesisError
 from bot.tts.state import apply_tts_preference
@@ -51,6 +53,7 @@ from bot.voice import transcripts as voice_transcripts
 from bot.utils.logging import get_logger
 from bot.voice import VoiceMessagePublisher
 
+from .confirm import was_a_yes
 from .message_processor import MessageProcessor
 from .text_chunking import (
     DISCORD_ERR_INVALID_FORM_BODY,
@@ -166,6 +169,10 @@ COMMAND_COGS = (
 )
 
 
+# These can take minutes. They run beside the person's queue, so what they write next does not wait.
+SLOW_COMMANDS = {("rag", "scan"), ("rag", "bootstrap")}
+
+
 class LLMBot(commands.Bot):
     """Main bot class that extends the base Bot class with LLM capabilities."""
 
@@ -175,8 +182,8 @@ class LLMBot(commands.Bot):
 
         _install_typing_guard()
         # Provide sensible defaults for tests if not supplied
-        if "command_prefix" not in kwargs:
-            kwargs["command_prefix"] = os.getenv("COMMAND_PREFIX", "!")
+        kwargs.setdefault("command_prefix", command_prefixes())
+        kwargs.setdefault("case_insensitive", True)  # phones start a message with a capital
         if "intents" not in kwargs:
             try:
                 intents = discord.Intents.none()
@@ -213,9 +220,7 @@ class LLMBot(commands.Bot):
         self._typing_suppressed_until: dict[int, float] = {}
 
         # Track active long-running tasks for cancellation
-        self._active_long_running_tasks: dict[str, asyncio.Task] = {}  # task_id -> task
-        self._task_metadata: dict[str, dict[str, Any]] = {}  # task_id -> metadata
-        self._task_lock = asyncio.Lock()  # [BUGFIX] prevent callback race on task tracking dicts
+        self._active_long_running_tasks: dict[str, asyncio.Task] = {}  # task name -> task
 
         # Idempotency guard to prevent duplicate initialization [DRY][REH]
         self._boot_completed = False
@@ -458,32 +463,11 @@ class LLMBot(commands.Bot):
                 with suppress(Exception):
                     await ctx.__aexit__(None, None, None)
 
-    async def process_commands(self, message: discord.Message) -> Any | None:
-        """Short-circuit non-command messages before invoking Discord's command pipeline.
-        Prevents CommandNotFound surfacing for plain text that should be routed elsewhere.
-        """
-        content = (getattr(message, "content", "") or "").strip()
-        try:
-            prefixes = await self.get_prefix(message)
-        except (discord.HTTPException, discord.NotFound, discord.Forbidden, AttributeError):
-            prefixes = self.command_prefix
-        if prefixes is None:
-            prefix_list: list[str] = []
-        elif isinstance(prefixes, (list, tuple)):
-            prefix_list = [str(p) for p in prefixes if p is not None]
-        else:
-            prefix_list = [str(prefixes)]
-        if not any(content.startswith(p) for p in prefix_list if p):
-            return None
-
+    async def process_commands(self, message: discord.Message) -> None:
+        """Run the command in ``message``, if it has one: for other text discord.py would raise CommandNotFound."""
         ctx = await self.get_context(message)
-        if not getattr(ctx, "command", None):
-            return None
-
-        try:
-            return await super().process_commands(message)
-        except commands.errors.CommandNotFound:
-            return None
+        if ctx.command and not message.author.bot:
+            await self.invoke(ctx)
 
     async def setup_hook(self) -> None:
         """Asynchronous setup phase for the bot."""
@@ -969,9 +953,7 @@ class LLMBot(commands.Bot):
             await self.load_extensions()
             self.logger.info("✅ Command extensions loaded")
 
-            # Setup global command error handler
-            self.command_error_handler = await setup_command_error_handler(self)
-            self.logger.info("✅ Global command error handler configured")
+            self.event(on_command_error)
 
             self._track_background_task(asyncio.create_task(self._gateway_watchdog(), name="gateway_watchdog"))
 
@@ -1056,15 +1038,12 @@ class LLMBot(commands.Bot):
     async def _process_single_message(self, message: discord.Message) -> None:
         """Process a single message through the full pipeline."""
         try:
-            if self.enhanced_context_manager:
+            if self.enhanced_context_manager and not self._is_for_a_cog(message):
                 await self.enhanced_context_manager.append_message(message, role="user")
 
             # Best-effort curated memory ingestion must never block the hot path.
-            try:
-                is_command = await self._message_is_command(message)
-            except (AttributeError, TypeError, discord.HTTPException, discord.NotFound, discord.Forbidden):
-                is_command = False
-            if not is_command and getattr(message, "content", "").strip():
+            typed = self._typed(message)
+            if typed and not command_name(typed):  # "!play a song" is not talk either: it is for another bot
                 # No pre-filter here: MemoryCurator.curate_inferred_candidate owns the
                 # raw-text policy (too_short / sensitive / internal_noise / denylist,
                 # durability classification, then computed importance+confidence against
@@ -1164,10 +1143,10 @@ class LLMBot(commands.Bot):
                         if stream_ctx and stream_ctx.get("task"):
                             await self._stop_streaming_status(stream_ctx, final_label="🚫 No response generated")
                         gate_reason = self.router.pop_gate_denied_reason(message.id) if self.router else None
-                        is_cmd = await self._message_is_command(message)
+                        is_cmd = self._is_command(message)
                         if gate_reason and not is_cmd:
                             return  # the router logged it as gate.block
-                        if await self._message_is_command(message):
+                        if is_cmd:
                             self.logger.info(f"Router returned no action for msg {message.id}; falling back to command processing.")
                             await self.process_commands(message)
                         else:
@@ -2296,128 +2275,29 @@ class LLMBot(commands.Bot):
         """
         return split_for_discord(content, _DISCORD_MAX_CONTENT_LEN)
 
-    def _is_long_running_admin_command(self, message: discord.Message) -> bool:
-        """Check if this is a long-running admin command that should run out-of-band."""
-        if not message.content:
-            return False
+    def _typed(self, message: discord.Message) -> str:
+        """What the person wrote, without a mention of the bot in front."""
+        return strip_leading_bot_mention(message.content, getattr(self.user, "id", None))
 
-        content = message.content.strip().lower()
-        prefix = getattr(self, "command_prefix", "!")
+    def _is_command(self, message: discord.Message) -> bool:
+        """``@bot hello`` used to count as a command too, so the bot never learned from it and it skipped the gate. [CA]"""
+        return is_command(self._typed(message), self)
 
-        # List of long-running admin commands that should not block user queues
-        long_running_commands = [
-            f"{prefix}rag bootstrap",
-            f"{prefix}rag refresh",
-            f"{prefix}rag update",
-            f"{prefix}rag scan",
-            f"{prefix}archive-sync",
-            f"{prefix}archive-sync-channel",
-            # Add other potentially long-running commands here
-        ]
+    def _is_for_a_cog(self, message: discord.Message) -> bool:
+        """These stay out of the chat history. The answer is not in it either, so the model saw a question that
+        nobody answered; and what `!memory clear` deleted went on to the model as "previous conversation". [SFT]
+        """
+        return self.get_command(command_name(self._typed(message))) is not None
 
-        return any(content.startswith(cmd) for cmd in long_running_commands)
+    def _is_slow_command(self, message: discord.Message) -> bool:
+        typed = self._typed(message)
+        return (command_name(typed), *typed.lower().split()[1:2]) in SLOW_COMMANDS
 
-    async def _message_is_command(self, message: discord.Message) -> bool:
-        """Determine if a message should be treated as a command fallback candidate."""
-        if not message.content:
-            return False
-
-        try:
-            prefixes = await self.get_prefix(message)
-            if isinstance(prefixes, (list, tuple)):
-                return any(prefix and message.content.startswith(prefix) for prefix in prefixes)
-            if prefixes:
-                return message.content.startswith(prefixes)
-        except (discord.HTTPException, discord.NotFound, discord.Forbidden, AttributeError) as e:
-            self.logger.debug(f"command_prefix_check_failed | {e}")
-        return False
-
-    def _generate_task_id(self, message: discord.Message) -> str:
-        """Generate a unique task ID for tracking."""
-        return f"{message.author.id}_{message.id}_{message.content.split()[0] if message.content else 'unknown'}"
-
-    def _register_long_running_task(self, task_id: str, task: asyncio.Task, message: discord.Message, command: str) -> None:
-        """Register a long-running task for tracking and cancellation."""
-        self._active_long_running_tasks[task_id] = task
-        self._task_metadata[task_id] = {
-            "user_id": message.author.id,
-            "channel_id": message.channel.id,
-            "guild_id": message.guild.id if message.guild else None,
-            "command": command,
-            "started_at": asyncio.get_event_loop().time(),
-            "message_id": message.id,
-        }
-
-        # Add callback to clean up when task completes
-        def cleanup_task(future) -> None:
-            # [BUGFIX] Use threadsafe deletion from done callback to avoid race with cancel_task
-            self._active_long_running_tasks.pop(task_id, None)
-            self._task_metadata.pop(task_id, None)
-
-        task.add_done_callback(cleanup_task)
-
-        self.logger.info(f"Registered long-running task: {task_id} for command: {command}")
-
-    def get_active_tasks_for_user(self, user_id: int) -> list[tuple[str, dict[str, Any]]]:
-        """Get all active long-running tasks for a specific user."""
-        user_tasks = []
-        for task_id, metadata in self._task_metadata.items():
-            if metadata["user_id"] == user_id:
-                user_tasks.append((task_id, metadata))
-        return user_tasks
-
-    async def cancel_task(self, task_id: str) -> bool:
-        """Cancel a long-running task gracefully."""
-        if task_id not in self._active_long_running_tasks:
-            return False
-
-        task = self._active_long_running_tasks[task_id]
-        metadata = self._task_metadata.get(task_id, {})
-
-        self.logger.info(f"Cancelling long-running task: {task_id} (command: {metadata.get('command', 'unknown')})")
-
-        # Cancel the task
-        task.cancel()
-
-        try:
-            # Wait a bit for graceful cancellation
-            await asyncio.wait_for(task, timeout=5.0)
-        except (TimeoutError, asyncio.CancelledError):
-            # Expected - task was cancelled or timed out
-            pass
-        except (RuntimeError, OSError) as e:
-            self.logger.warning(f"Error during task cancellation: {e}")
-
-        # Clean up tracking
-        if task_id in self._active_long_running_tasks:
-            del self._active_long_running_tasks[task_id]
-        if task_id in self._task_metadata:
-            del self._task_metadata[task_id]
-
-        return True
-
-    async def _execute_out_of_band_command(self, message: discord.Message) -> None:
-        """Execute a long-running command outside the user's message queue."""
-        try:
-            guild_info = "DM" if isinstance(message.channel, discord.DMChannel) else f"guild:{message.guild.id}"
-            self.logger.info(f"Executing out-of-band command: msg_id:{message.id} author:{message.author.id} in:{guild_info} cmd:{message.content[:50]}...")
-
-            # Process the command directly without queuing
-            await self._process_single_message(message)
-
-        except Exception as e:
-            self.logger.error(
-                f"Error in out-of-band command execution for {message.id}: {e}",
-                exc_info=True,
-            )
-            # Send error message to user
-            try:
-                await message.reply(
-                    f"❌ Error executing command: {str(e)[:100]}...",
-                    mention_author=True,
-                )
-            except (discord.HTTPException, discord.NotFound, discord.Forbidden) as exc:
-                self.logger.debug(f"Error reply failed: {exc}")
+    def _run_beside_the_queue(self, message: discord.Message) -> None:
+        """What the person writes next does not wait for this message. [PA]"""
+        task = asyncio.create_task(self._process_single_message(message), name=f"slow_command:{message.id}")
+        self._active_long_running_tasks[task.get_name()] = task
+        task.add_done_callback(lambda done: self._active_long_running_tasks.pop(done.get_name(), None))
 
     def _is_ignored_bot(self, user: object) -> bool:
         """A bot we never ping or address; allowlisted peer bots count as people. [SFT]"""
@@ -2438,6 +2318,9 @@ class LLMBot(commands.Bot):
             with suppress(Exception):
                 self._track_background_task(asyncio.create_task(self._record_dm_message(message)))
 
+        if was_a_yes(message):
+            return
+
         # Early filtering returns False for messages that should be dropped
         if not await self.message_processor.on_message(message):
             return
@@ -2449,39 +2332,21 @@ class LLMBot(commands.Bot):
 
         # --- SSOT gate: check gating before enqueuing heavy work [IV] ---
         try:
-            if self.router is not None and not self._is_long_running_admin_command(message):
-                is_command_msg = False
-                try:
-                    prefixes = await self.get_prefix(message)
-                    if isinstance(prefixes, (list, tuple)):
-                        is_command_msg = any(prefix and message.content.startswith(prefix) for prefix in prefixes)
-                    elif prefixes:
-                        is_command_msg = message.content.startswith(prefixes)
-                except (discord.HTTPException, discord.NotFound, discord.Forbidden, AttributeError) as e:
-                    self.logger.debug(f"prefix_check_failed | {e}")
-
-                if not is_command_msg:
-                    gate_allowed = self.router._should_process_message(message)
-                    if gate_allowed:
-                        self.router.record_gate_hint(message.id, True)
-                    else:
-                        self.router.pop_gate_denied_reason(message.id)  # the router logged it as gate.block
-                        return
+            if self.router is not None and not self._is_command(message):
+                if self.router._should_process_message(message):
+                    self.router.record_gate_hint(message.id, True)
+                else:
+                    self.router.pop_gate_denied_reason(message.id)  # the router logged it as gate.block
+                    return
         except (AttributeError, TypeError, ValueError, RuntimeError) as e:
             self.logger.warning(f"Gate check failed for msg_id:{message.id}: {e}")
 
         await self._is_ready.wait()  # Wait until the bot is ready
 
-        # Check if this is a long-running admin command
-        if self._is_long_running_admin_command(message):
-            task_id = self._generate_task_id(message)
-            command = message.content.split()[0] if message.content else "unknown"
-            task = asyncio.create_task(self._execute_out_of_band_command(message))
-            self._register_long_running_task(task_id, task, message, command)
-            return
-
-        # Delegate regular message queueing to MessageProcessor
-        await self.message_processor.enqueue(message)
+        if self._is_slow_command(message):
+            self._run_beside_the_queue(message)
+        else:
+            await self.message_processor.enqueue(message)
 
     def _schedule_embed_fix(self, message: discord.Message) -> None:
         """Fire-and-track the embed-fix reply; cheap prefilter avoids a task per chat line."""

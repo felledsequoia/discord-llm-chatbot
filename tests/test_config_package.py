@@ -311,7 +311,6 @@ EXPECTED_CONFIG_KEYS = {
     "LOG_FILE",
     # Misc
     "DEBUG",
-    "COMMAND_PREFIX",
 }
 
 

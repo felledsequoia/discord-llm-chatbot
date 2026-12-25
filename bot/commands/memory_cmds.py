@@ -10,10 +10,10 @@ import discord
 from discord.ext import commands
 
 # Import bot modules
-from bot.config import load_config
+from bot.command_parser import usage
+from bot.core.confirm import confirmed
 from bot.core.output import safe_send
-from bot.logger import log_command
-from bot.memory import add_explicit_memory, delete_memory, get_memory_distiller, get_server_profile, list_user_memories, save_server_profile, search_user_memories, wipe_user_memories
+from bot.memory import add_explicit_memory, delete_memory, get_memory_distiller, get_server_profile, list_user_memories, save_server_profile, search_user_memories, server_memories, wipe_user_memories
 from bot.memory.curator import is_safe_memory_text
 from bot.memory.scoring import has_words
 from bot.memory.service import SEARCH_READ_LIMIT, CuratedMemoryService
@@ -23,6 +23,8 @@ logger = logging.getLogger(__name__)
 MAX_MEMORY_CHARS = 2000
 # The part of a memory's id that people see, and type back.
 SHOWN_ID_CHARS = 8
+MAX_LISTED = 25  # the most fields one Discord embed can have
+SHOWN_CHARS = 900  # of one memory in a list: a field holds 1024
 
 
 class MemoryCommands(commands.Cog):
@@ -30,9 +32,6 @@ class MemoryCommands(commands.Cog):
 
     def __init__(self, bot) -> None:
         self.bot = bot
-        self.config = load_config()
-        self.router = bot.router
-        self.prefix = self.config.get("COMMAND_PREFIX", "!")
         self._distill_once_tasks: dict[str, asyncio.Task] = {}
 
     async def _add_curated_memory(
@@ -67,14 +66,21 @@ class MemoryCommands(commands.Cog):
         await ctx.send(f"✅ Memory saved. ID: `{record.memory_id[:SHOWN_ID_CHARS]}`")
 
     @staticmethod
-    async def _why_not_saved(user_id: str, content: str) -> str | None:
-        """What to tell the user when this can't become a memory; None when it can."""
+    def _bad_text(content: str) -> str | None:
+        """Why this text can't become a memory, of a person or of a server; None when it can."""
         if not content:
             return "❌ Memory content cannot be empty."
         if len(content) > MAX_MEMORY_CHARS:
             return f"❌ Memory too long. Maximum length is {MAX_MEMORY_CHARS} characters."
         if not is_safe_memory_text(content):
             return "❌ That looks like a secret or internal/system text, not a memory. Not saved."
+        return None
+
+    @classmethod
+    async def _why_not_saved(cls, user_id: str, content: str) -> str | None:
+        """What to tell the user when this can't become a memory; None when it can."""
+        if refusal := cls._bad_text(content):
+            return refusal
         if not CuratedMemoryService.user_allows_memory(user_id):
             return "❌ Memory is off for you, so I saved nothing. `!memory-enable` turns it back on."
         words = content.casefold().split()
@@ -299,15 +305,8 @@ class MemoryCommands(commands.Cog):
 
     @commands.group(name="memory", invoke_without_command=True)
     async def memory_group(self, ctx) -> None:
-        """Memory management commands.
-
-        Usage:
-        !memory add <content> - Add a new memory
-        !memory list [limit] - List your recent memories (default: 5)
-        !memory clear - Clear all your memories
-        """
-        if ctx.invoked_subcommand is None:
-            await ctx.send_help(ctx.command)
+        """Save, list or delete what I remember about you."""
+        await safe_send(ctx, usage(ctx.command))
 
     @memory_group.command(name="add")
     @commands.cooldown(1, 10, commands.BucketType.user)  # [BUGFIX] Rate limit added
@@ -336,17 +335,8 @@ class MemoryCommands(commands.Cog):
     @memory_group.command(name="clear")
     async def clear_memories_cmd(self, ctx) -> None:
         """Delete all I remember about you, after you confirm."""
-        confirm_msg = await ctx.send("⚠️ Are you sure you want to delete ALL your memories? This cannot be undone. Type `yes` to confirm.")
-
-        def check(m):
-            return m.author == ctx.author and m.channel == ctx.channel and m.content.lower() == "yes"
-
-        try:
-            await ctx.bot.wait_for("message", check=check, timeout=30.0)
-        except TimeoutError:
-            await confirm_msg.edit(content="Memory clear cancelled due to timeout.")
-            return
-        await self._wipe_curated_memories(ctx)
+        if await confirmed(ctx, "Delete ALL your memories?"):
+            await self._wipe_curated_memories(ctx)
 
     @commands.group(
         name="server-memory",
@@ -356,163 +346,64 @@ class MemoryCommands(commands.Cog):
     @commands.guild_only()
     @commands.has_permissions(administrator=True)
     async def server_memory_group(self, ctx) -> None:
-        """Manage server memories (Admin only).
-
-        Subcommands:
-        add <content> - Add a server memory
-        list - List all server memories
-        clear - Clear all server memories
-        """
-        if ctx.invoked_subcommand is None:
-            await ctx.send_help(ctx.command)
+        """Save, list or delete what I know about this server. For admins."""
+        await safe_send(ctx, usage(ctx.command))
 
     @server_memory_group.command(name="add")
     @commands.has_permissions(administrator=True)
     async def server_memory_add(self, ctx, *, content: str) -> None:
-        """Add a memory to the server's profile."""
-        try:
-            # Input validation [REH][SFT] — mirror add_memory_cmd safety
-            if not content or not content.strip():
-                await ctx.send("❌ Memory content cannot be empty.")
-                return
-
-            content = content.strip()
-
-            # Length validation to prevent memory abuse [SFT]
-            MAX_MEMORY_LENGTH = 2000
-            if len(content) > MAX_MEMORY_LENGTH:
-                await ctx.send(f"❌ Memory too long. Maximum length is {MAX_MEMORY_LENGTH} characters.")
-                return
-
-            # Content validation - basic safety checks [SFT]
-            prohibited_patterns = ["<script", "javascript:", "data:", "vbscript:"]
-            content_lower = content.lower()
-            if any(pattern in content_lower for pattern in prohibited_patterns):
-                await ctx.send("❌ Memory contains prohibited content.")
-                return
-
-            # Reject secrets / internal noise so arbitrary text can't be
-            # saved as a server "memory" unfiltered [SFT][IV]
-            if not is_safe_memory_text(content):
-                await ctx.send("❌ That looks like a secret or internal/system text, not a memory. Not saved.")
-                return
-
-            # Get server profile
-            server_id = str(ctx.guild.id)
-            profile = get_server_profile(server_id, ctx.guild.name)
-
-            # Reject exact/near-duplicate memories already on file [CSD]
-            if any(existing.get("content", "").strip().lower() == content_lower for existing in profile.get("memories", [])):
-                await ctx.send("❌ That server memory is already saved.")
-                return
-
-            # Add the memory
-            memory = {
-                "content": content,
-                "timestamp": discord.utils.utcnow().isoformat(),
-                "added_by": str(ctx.author),
-                "context": f"Added in #{ctx.channel.name if hasattr(ctx.channel, 'name') else 'unknown'}",
-            }
-
-            if "memories" not in profile:
-                profile["memories"] = []
-
-            profile["memories"].append(memory)
-
-            # Enforce memory limit
-            if len(profile["memories"]) > self.config["MAX_SERVER_MEMORIES"]:
-                profile["memories"] = profile["memories"][-self.config["MAX_SERVER_MEMORIES"] :]
-
-            # Save the profile
-            if save_server_profile(server_id, profile):
-                await ctx.send(f"✅ Server memory added! There are now {len(profile['memories'])} server memories.")
-                log_command(ctx, f"Added server memory: {content[:50]}...")
-            else:
-                await ctx.send("❌ Failed to save server memory. Please try again.")
-
-        except Exception as e:
-            logging.error(f"Error adding server memory: {e!s}", exc_info=True)
-            await ctx.send("❌ An error occurred while adding the server memory.")
+        """Save something about this server that I should know in every answer here."""
+        content = content.strip()
+        saved = server_memories(ctx.guild.id)
+        if refusal := self._bad_text(content):
+            await ctx.send(refusal)
+            return
+        if any(memory["content"].casefold() == content.casefold() for memory in saved):
+            await ctx.send("❌ That server memory is already saved.")
+            return
+        memory = {
+            "content": content,
+            "timestamp": discord.utils.utcnow().isoformat(),
+            "added_by": str(ctx.author),
+            "context": f"Added in #{getattr(ctx.channel, 'name', 'unknown')}",
+        }
+        if not save_server_profile({**get_server_profile(ctx.guild.id), "memories": [*saved, memory]}):
+            await ctx.send("❌ Failed to save server memory. Please try again.")
+            return
+        await ctx.send(f"✅ Server memory added! There are now {len(server_memories(ctx.guild.id))} server memories.")
 
     @server_memory_group.command(name="list")
     @commands.has_permissions(administrator=True)
     async def server_memory_list(self, ctx) -> None:
-        """List all server memories."""
-        try:
-            profile = get_server_profile(str(ctx.guild.id))
-
-            if not profile or "memories" not in profile or not profile["memories"]:
-                await ctx.send("No server memories found. Use `!server-memory add <content>` to add one!")
-                return
-
-            # Create an embed to display memories
-            embed = discord.Embed(
-                title=f"Server Memories ({len(profile['memories'])} total)",
-                color=discord.Color.green(),
-            )
-
-            for i, memory in enumerate(reversed(profile["memories"]), 1):
-                added_by = memory.get("added_by", "Unknown")
-                timestamp = memory.get("timestamp", "Unknown")
-                context = memory.get("context", "No context")
-
-                embed.add_field(
-                    name=f"Memory #{i}",
-                    value=f"{memory['content']}\n*Added by {added_by} - {context} - {timestamp}*",
-                    inline=False,
-                )
-
-                # Discord has a limit of 25 fields per embed
-                if i >= 25:
-                    embed.set_footer(text=f"Showing 25 most recent of {len(profile['memories'])} memories.")
-                    break
-
-            await ctx.send(embed=embed)
-            log_command(ctx, "Listed server memories")
-
-        except Exception as e:
-            logging.error(f"Error listing server memories: {e!s}", exc_info=True)
-            await ctx.send("❌ An error occurred while retrieving server memories.")
+        """List what I know about this server, newest first."""
+        memories = server_memories(ctx.guild.id)
+        if not memories:
+            await ctx.send("No server memories found. Use `!server-memory add <content>` to add one!")
+            return
+        embed = discord.Embed(title=f"Server Memories ({len(memories)} total)", color=discord.Color.green())
+        for number, memory in enumerate(reversed(memories[-MAX_LISTED:]), 1):
+            origin = f"*Added by {memory.get('added_by', 'unknown')}, {str(memory.get('timestamp', ''))[:10]}*"
+            embed.add_field(name=f"Memory #{number}", value=f"{memory['content'][:SHOWN_CHARS]}\n{origin}", inline=False)
+        if len(memories) > MAX_LISTED:
+            embed.set_footer(text=f"Showing {MAX_LISTED} most recent of {len(memories)} memories.")
+        await safe_send(ctx, embed=embed)
 
     @server_memory_group.command(name="clear")
     @commands.has_permissions(administrator=True)
-    @commands.cooldown(1, 60, commands.BucketType.guild)
     async def server_memory_clear(self, ctx) -> None:
-        """Clear all server memories after confirmation."""
-        try:
-            # Ask for confirmation
-            confirm_msg = await ctx.send("⚠️ Are you sure you want to delete ALL server memories? This cannot be undone. Type `yes` to confirm.")
-
-            def check(m):
-                return m.author == ctx.author and m.channel == ctx.channel and m.content.lower() == "yes"
-
-            try:
-                await ctx.bot.wait_for("message", check=check, timeout=30.0)
-            except TimeoutError:
-                await confirm_msg.edit(content="Server memory clear cancelled due to timeout.")
-                return
-
-            # Clear server memories
-            profile = get_server_profile(str(ctx.guild.id))
-            if not profile or "memories" not in profile or not profile["memories"]:
-                await ctx.send("No server memories found to clear.")
-                return
-
-            memory_count = len(profile["memories"])
-            profile["memories"] = []
-
-            if save_server_profile(str(ctx.guild.id), profile):
-                await ctx.send(f"✅ Successfully cleared {memory_count} server memories.")
-                log_command(ctx, f"Cleared {memory_count} server memories")
-            else:
-                await ctx.send("❌ Failed to clear server memories. Please try again.")
-
-        except Exception as e:
-            logging.error(f"Error clearing server memories: {e!s}", exc_info=True)
-            await ctx.send("❌ An error occurred while clearing server memories.")
-        finally:
-            # Reset cooldown if command failed
-            self.server_memory_clear.reset_cooldown(ctx)
+        """Delete all I know about this server, after you confirm."""
+        if not server_memories(ctx.guild.id):
+            await ctx.send("No server memories found to clear.")
+            return
+        if not await confirmed(ctx, "Delete ALL memories of this server?"):
+            return
+        count = len(server_memories(ctx.guild.id))
+        # Twice: the first save moves the old file, with the memories in it, to the backup copy. [SFT]
+        emptied = {**get_server_profile(ctx.guild.id), "memories": []}
+        if save_server_profile(emptied) and save_server_profile(emptied):
+            await ctx.send(f"✅ Successfully cleared {count} server memories.")
+        else:
+            await ctx.send("❌ Failed to clear server memories. Please try again.")
 
 
 async def setup(bot) -> None:

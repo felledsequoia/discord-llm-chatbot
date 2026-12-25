@@ -12,7 +12,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import discord
 import pytest
 
-from bot.command_parser import ParsedCommand
+from bot.command_parser import COMMAND_MAP, ParsedCommand
 from bot.router import BotAction, InputModality, Router
 from bot.types import Command
 
@@ -55,55 +55,20 @@ def mock_message():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("command_type", "expected_text", "should_be_none", "should_delegate_to_cog"),
-    [
-        (Command.PING, "Pong!", False, False),
-        (Command.HELP, None, False, True),
-        (Command.CHAT, "Processed text", False, False),
-        (Command.TTS, None, True, False),
-        (Command.SAY, None, True, False),
-        (Command.TTS_ALL, None, True, False),
-        (Command.SPEAK, None, True, False),
-        (Command.ALERT, None, False, True),
-        (Command.IGNORE, None, True, False),
-    ],
-)
+@pytest.mark.parametrize("command", sorted(set(COMMAND_MAP.values()) - {Command.CHAT, Command.IMG}, key=lambda each: each.name))
 @patch("bot.router.parse_command")
-async def test_command_handling(
-    mock_parse_command,
-    router,
-    mock_message,
-    command_type,
-    expected_text,
-    should_be_none,
-    should_delegate_to_cog,
-) -> None:
-    """Test router's handling of static, cog, and ignored commands."""
-    mock_parse_command.return_value = ParsedCommand(command=command_type, cleaned_content="Hello")
+async def test_a_command_goes_to_its_cog(mock_parse_command, router, mock_message, command) -> None:
+    mock_parse_command.return_value = ParsedCommand(command=command, cleaned_content="Hello")
+    assert (await router.dispatch_message(mock_message)).meta == {"delegated_to_cog": True}
 
-    if command_type == Command.CHAT:
-        # For a standard chat, we need to mock the full flow
-        router._flows["process_text"] = AsyncMock(return_value=expected_text)
-        with patch.object(router, "_get_input_modality", return_value=InputModality.TEXT_ONLY):
-            response = await router.dispatch_message(mock_message)
-    else:
-        response = await router.dispatch_message(mock_message)
 
-    if should_be_none:
-        assert response is None, f"Expected None for command {command_type.name}, but got a response."
-    elif should_delegate_to_cog:
-        assert response is not None
-        assert isinstance(response, BotAction)
-        assert response.meta.get("delegated_to_cog") is True
-    else:
-        assert response is not None, f"Expected a response for command {command_type.name}, but got None."
-        # HELP is handled specially: just check it returns non-empty text.
-        if command_type == Command.HELP:
-            assert isinstance(response.text, str)
-            assert len(response.text.strip()) > 50
-        else:
-            assert response.text == expected_text
+@pytest.mark.asyncio
+@patch("bot.router.parse_command")
+async def test_chat_is_answered_by_the_model(mock_parse_command, router, mock_message) -> None:
+    mock_parse_command.return_value = ParsedCommand(command=Command.CHAT, cleaned_content="Hello")
+    router._flows["process_text"] = AsyncMock(return_value="Processed text")
+    with patch.object(router, "_get_input_modality", return_value=InputModality.TEXT_ONLY):
+        assert (await router.dispatch_message(mock_message)).text == "Processed text"
 
 
 @pytest.mark.asyncio
@@ -292,7 +257,7 @@ async def test_error_embed_generation(mock_parse_command, router, mock_message) 
 
 @pytest.mark.asyncio
 async def test_dm_plain_text_reply() -> None:
-    """Test that a plain text DM returns a ResponseMessage with content."""
+    """Test that a plain text DM returns a BotAction with content."""
     # Setup
     mock_bot = MagicMock()
     mock_logger = MagicMock()
@@ -340,7 +305,6 @@ async def test_guild_unmentioned_ignored() -> None:
         "ALLOW_REPLY_TO_BOT_WITHOUT_MENTION": True,
         "DM_REQUIRE_MENTION": False,
         "BOT_SPEAKS_ONLY_WHEN_SPOKEN_TO": True,
-        "COMMAND_PREFIX": "!",
     }
     mock_bot.user.id = 9999
     mock_logger = MagicMock(spec=logging.Logger)
@@ -387,7 +351,6 @@ async def test_ambient_reply_fires_when_mention_required(monkeypatch) -> None:
         "ALLOW_REPLY_TO_BOT_WITHOUT_MENTION": True,
         "DM_REQUIRE_MENTION": False,
         "BOT_SPEAKS_ONLY_WHEN_SPOKEN_TO": True,
-        "COMMAND_PREFIX": "!",
         "AMBIENT_REPLY_ENABLED": True,
         "AMBIENT_REPLY_PROBABILITY": 1.0,
         "AMBIENT_REPLY_MIN_CHARS": 1,

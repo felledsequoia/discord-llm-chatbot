@@ -152,6 +152,8 @@ class MessageProcessor:
                     )
                 finally:
                     queue.task_done()
+                if asyncio.current_task().cancelling():
+                    break  # discord.py keeps the cancel of a running command to itself [REH]
 
         except Exception:
             self.logger.error(f"User message processor for {user_id} failed", exc_info=True)
@@ -251,8 +253,8 @@ class MessageProcessor:
 
     async def shutdown(self) -> None:
         """Cancel all active user-processor tasks."""
-        for task in list(self._user_processors.values()):
-            task.cancel()
-            with suppress(Exception):
-                await task
+        workers = list(self._user_processors.values())
+        for worker in workers:
+            worker.cancel()
+        await asyncio.gather(*workers, return_exceptions=True)
         self._user_processors.clear()

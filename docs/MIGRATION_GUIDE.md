@@ -59,7 +59,7 @@ MEMORY_SAVE_INTERVAL=30 # How often to save profiles
 ```bash
 # ===== DISCORD BOT CONFIGURATION =====
 DISCORD_TOKEN=your_token
-COMMAND_PREFIX=!
+BOT_PREFIX=!
 
 # ===== AI BACKEND CONFIGURATION =====
 TEXT_BACKEND=openai

@@ -3,8 +3,8 @@ import types
 import pytest
 from discord.ext import commands
 
+from bot.action import BotAction
 from bot.core.bot import LLMBot
-from bot.router import ResponseMessage
 
 
 class TestRouterCog(commands.Cog):
@@ -35,13 +35,13 @@ class TestRouterCog(commands.Cog):
         # Guild message with mention but no !prefix
         if _is_mention(message) and not message.content.startswith("!"):
             # This should trigger TEXT→TEXT flow
-            response = ResponseMessage(text="test_response")
+            response = BotAction(content="test_response")
             assert response.text == "test_response", "TEXT→TEXT flow should return a valid response"
 
         # DM without !prefix
         if _is_dm(message) and not message.content.startswith("!"):
             # This should trigger TEXT→TEXT flow
-            response = ResponseMessage(text="dm_test_response")
+            response = BotAction(content="dm_test_response")
             assert response.text == "dm_test_response", "TEXT→TEXT flow in DM should return a valid response"
 
     # Minimal helper to fabricate a message-like object for tests
@@ -74,6 +74,8 @@ class TestRouterCog(commands.Cog):
 
 
 class FakeCtx:
+    command = None
+
     def __init__(self) -> None:
         self.responses = []
 

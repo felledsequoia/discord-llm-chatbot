@@ -71,15 +71,15 @@ class ScreenshotHandler(RouteHandler):
                 if progress_cb:
                     await progress_cb("analyze", 5)
 
-                analysis = await see_infer(
+                seen = await see_infer(
                     image_path=screenshot_path,
                     prompt=(f"Analyze this screenshot from {url}. Summarize the main content, visible text, and any important details. Be concise."),
                 )
 
-                if analysis:
+                if seen and seen.content:
                     if progress_cb:
                         await progress_cb("done", 6)
-                    return f"Screenshot content from {url}: {analysis}"
+                    return f"Screenshot content from {url}: {seen.content}"
                 if progress_cb:
                     await progress_cb("done", 6)
                 return f"Captured screenshot from {url}, but vision analysis returned no content."

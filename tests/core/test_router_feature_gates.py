@@ -5,7 +5,8 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from bot.router import ResponseMessage, Router
+from bot.action import BotAction
+from bot.router import Router
 
 
 @pytest.fixture
@@ -63,7 +64,7 @@ async def test_feature_gate_blocks_image_generation_before_command_handler(route
 
     result = await router.dispatch_message(guild_message)
 
-    assert isinstance(result, ResponseMessage)
+    assert isinstance(result, BotAction)
     assert "disabled on this server" in result.text.lower()
     router._handle_img_command.assert_not_called()
 
@@ -86,7 +87,7 @@ async def test_feature_gate_blocks_disabled_vision_before_attachment_flow(router
 
     result = await router.dispatch_message(message)
 
-    assert isinstance(result, ResponseMessage)
+    assert isinstance(result, BotAction)
     assert "vision is disabled" in result.text.lower()
     router._flows["process_attachments"].assert_not_called()
 
@@ -109,7 +110,7 @@ async def test_feature_gate_blocks_disabled_stt_before_attachment_flow(router, m
 
     result = await router.dispatch_message(message)
 
-    assert isinstance(result, ResponseMessage)
+    assert isinstance(result, BotAction)
     assert "audio/video transcription is disabled" in result.text.lower()
     router._flows["process_attachments"].assert_not_called()
 
@@ -131,7 +132,7 @@ async def test_feature_gate_blocks_disabled_web_extraction_before_url_flow(route
 
     result = await router.dispatch_message(message)
 
-    assert isinstance(result, ResponseMessage)
+    assert isinstance(result, BotAction)
     assert "web extraction is disabled" in result.text.lower()
 
 
@@ -160,5 +161,5 @@ async def test_feature_gate_blocks_disabled_x_extraction_before_url_flow(router,
 
     result = await router.dispatch_message(message)
 
-    assert isinstance(result, ResponseMessage)
+    assert isinstance(result, BotAction)
     assert "x/twitter extraction is disabled" in result.text.lower()

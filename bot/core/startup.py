@@ -2,14 +2,15 @@
 
 import hashlib
 import os
+import re
 import socket
 import subprocess  # nosec B404 - required for Playwright browser install
 import urllib.parse
 from pathlib import Path
 
 import discord
-from discord.ext import commands
 
+from bot.command_parser import command_prefixes
 from bot.config import ConfigurationError
 from bot.utils.logging import get_logger
 
@@ -193,42 +194,7 @@ def create_bot_intents() -> discord.Intents:
     return intents
 
 
-_PREFIX_CACHE: dict[tuple[int | None, str], tuple[str, ...]] = {}
-_PREFIX_CACHE_MAX = 16
-
-
-def _build_prefixes(bot, message: discord.Message, prefix_env: str) -> tuple[str, ...]:
-    """Build the prefix tuple once per (bot id, env value) pair."""
-    base_prefixes = [p.strip() for p in prefix_env.split(",") if p.strip()]
-    dynamic = commands.when_mentioned_or(*base_prefixes)
-    prefixes = list(dynamic(bot, message))
-    mention_forms = commands.when_mentioned(bot, message)
-    combined = []
-    for m in mention_forms:
-        for p in base_prefixes:
-            if m.endswith(" "):
-                combined.append(f"{m}{p}")  # "@Bot !"
-            else:
-                combined.append(f"{m} {p}")  # ensure a space between mention and symbol
-    return tuple(dict.fromkeys([*combined, *prefixes]))
-
-
 def get_prefix(bot, message: discord.Message) -> list[str]:
-    """Dynamically get the command prefix for the bot.
-
-    The prefix depends only on the bot user id and BOT_PREFIX. Both are stable
-    across messages, so build the list once and copy it per call. A config
-    reload changes the env string and therefore gets a fresh cache key. [PA]
-    """
-    prefix_env = os.getenv("BOT_PREFIX", "!")
-    user = getattr(bot, "user", None)
-    if user is None:
-        return list(_build_prefixes(bot, message, prefix_env))
-    key = (getattr(user, "id", None), prefix_env)
-    cached = _PREFIX_CACHE.get(key)
-    if cached is None:
-        cached = _build_prefixes(bot, message, prefix_env)
-        if len(_PREFIX_CACHE) >= _PREFIX_CACHE_MAX:
-            _PREFIX_CACHE.clear()
-        _PREFIX_CACHE[key] = cached
-    return list(cached)
+    """What stands before a command's name: a prefix from BOT_PREFIX, and in front of it a mention of the bot or nothing."""
+    mention = re.match(rf"<@!?{bot.user.id}>\s*", message.content) if bot.user else None
+    return [(mention.group() if mention else "") + prefix for prefix in command_prefixes()]

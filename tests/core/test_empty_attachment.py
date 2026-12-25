@@ -7,7 +7,8 @@ import discord
 import pytest
 
 from bot.command_parser import Command, ParsedCommand
-from bot.router import ResponseMessage, Router
+from bot.action import BotAction
+from bot.router import Router
 
 
 @pytest.fixture
@@ -67,7 +68,7 @@ async def test_empty_dm_with_image_attachment(router, mock_bot) -> None:
     router._flows["process_attachments"].assert_called_once_with(message, "")
 
     # Verify the response
-    assert isinstance(response, ResponseMessage)
+    assert isinstance(response, BotAction)
     assert response.text.startswith("AI response for attachment")
     assert len(response.text.split()) >= 5  # Ensure caption has at least 5 words
     assert response.audio_path is None

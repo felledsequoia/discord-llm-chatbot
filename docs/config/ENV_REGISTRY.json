@@ -91,19 +91,6 @@
       "valid_values": null
     },
     {
-      "key": "COMMAND_PREFIX",
-      "group": "CORE",
-      "description": "",
-      "required": false,
-      "sensitive": false,
-      "type": "unknown",
-      "default": "'!'",
-      "all_defaults": [
-        "'!'"
-      ],
-      "valid_values": null
-    },
-    {
       "key": "CUSTOM_SEARCH_API_ENDPOINT",
       "group": "CORE",
       "description": "",

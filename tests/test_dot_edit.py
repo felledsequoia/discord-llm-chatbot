@@ -158,7 +158,6 @@ def _gate_router(**cfg):
         "REPLY_TRIGGERS": ["dm", "mention", "reply", "bot_threads", "owner", "command_prefix"],
         "REQUIRE_MENTION_IN_GUILDS": True,
         "DM_REQUIRE_MENTION": False,
-        "COMMAND_PREFIX": "!",
         "AMBIENT_REPLY_ENABLED": False,
         **cfg,
     }

@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from bot.action import BotAction
 from bot.routing.base import RouteContext
 from bot.routing.screenshot_handler import ScreenshotHandler, handle_screenshot_url
 
@@ -44,7 +45,7 @@ def test_can_handle_non_url(handler) -> None:
 @patch("bot.routing.screenshot_handler.see_infer")
 async def test_handle_success(mock_see, mock_ss, handler, url_ctx) -> None:
     mock_ss = AsyncMock(return_value="/tmp/screenshot.png")
-    mock_see = AsyncMock(return_value="A webpage with text")
+    mock_see = AsyncMock(return_value=BotAction(content="A webpage with text"))
 
     patch_ss = patch("bot.utils.external_api.external_screenshot", mock_ss)
     patch_see = patch("bot.routing.screenshot_handler.see_infer", mock_see)
@@ -52,8 +53,7 @@ async def test_handle_success(mock_see, mock_ss, handler, url_ctx) -> None:
     with patch_ss, patch_see:
         result = await handler.handle(url_ctx)
 
-    assert "A webpage with text" in result
-    assert "example.com" in result
+    assert result == "Screenshot content from https://example.com/page: A webpage with text"
 
 
 # ------------------------------------------------------------------ #
@@ -89,7 +89,7 @@ async def test_handle_vision_error(mock_see, mock_ss, handler, url_ctx) -> None:
 
 @pytest.mark.asyncio
 @patch("bot.utils.external_api.external_screenshot", return_value="/tmp/test.png")
-@patch("bot.routing.screenshot_handler.see_infer", return_value=None)
+@patch("bot.routing.screenshot_handler.see_infer", return_value=BotAction(content=""))
 async def test_handle_vision_empty(mock_see, mock_ss, handler, url_ctx) -> None:
     result = await handler.handle(url_ctx)
 
@@ -121,7 +121,7 @@ async def test_handle_exception_recovery(mock_ss, handler, url_ctx) -> None:
 
 @pytest.mark.asyncio
 @patch("bot.utils.external_api.external_screenshot", return_value="/tmp/screenshot.png")
-@patch("bot.routing.screenshot_handler.see_infer", return_value="Content here")
+@patch("bot.routing.screenshot_handler.see_infer", return_value=BotAction(content="Content here"))
 async def test_handle_screenshot_url_compat(mock_see, mock_ss) -> None:
     item = MagicMock()
     item.source_type = "url"

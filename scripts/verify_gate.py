@@ -73,7 +73,6 @@ async def main():
             "owner",
             "command_prefix",
         ],
-        "COMMAND_PREFIX": "!",
         "OWNER_IDS": [42],  # owners not including our author
     }
 
