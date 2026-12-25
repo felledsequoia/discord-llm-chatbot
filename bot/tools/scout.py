@@ -44,13 +44,14 @@ Call the one tool that fits when:
 - the answer depends on something that changes, or that may have changed since your training: prices, scores, schedules, opening hours, news, weather, what is out or new, who holds a job or title, what a person or company did. Weather and opening hours: web_search.
 - there is a link to read, or the message asks what was said, posted or missed in this server.
 - the user tells the bot to look something up.
+Search with the message's own words, plus the year {year} when it asks for the last, latest, new or current one. Never add a name, title or number that neither the message nor the conversation has: the newest one you remember is out of date.
 Otherwise call no tool and answer only: no
 That is for small talk, jokes, opinions, insults, how-tos, sums, translations and facts that never change, and for a request for a reminder, a picture or a voice note: the bot does those itself."""
 
 
 async def scout(create: Callable[..., Awaitable[Any]], model: str, prompt: str, context: str | None, now: datetime, timeout_s: float) -> Any | None:
     """``model``'s response when it picks a lookup for ``prompt``, else None. Never raises. [REH]"""
-    messages = [{"role": "system", "content": DIRECTIVE.format(today=f"{now:%A %d %B %Y}")}]
+    messages = [{"role": "system", "content": DIRECTIVE.format(today=f"{now:%A %d %B %Y}", year=now.year)}]
     if context:
         messages.append({"role": "system", "content": f"The conversation so far:\n{context[-MAX_CONTEXT_CHARS:]}"})
     messages.append({"role": "user", "content": prompt})

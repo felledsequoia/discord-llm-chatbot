@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from datetime import datetime
 from types import SimpleNamespace
 
 import pytest
@@ -12,7 +13,7 @@ from bot import enhanced_retry, openrouter_quota
 from bot.enhanced_retry import EnhancedRetryManager
 from bot.tools import ToolContext, inference
 from bot.tools.registry import ALLOWED_TOOL_NAMES
-from bot.tools.scout import LOOKUPS
+from bot.tools.scout import LOOKUPS, scout
 from bot.tools.types import ToolResult
 from tests.waiting import until
 
@@ -134,6 +135,14 @@ async def test_scout_sees_the_question_and_the_end_of_the_chat_but_no_persona(ch
     assert text.endswith("sam: whats btc at\nwhat about eth")
     assert "persona" not in text and len(text) < 4000
     assert {t["function"]["name"] for t in request["tools"]} == LOOKUPS
+
+
+async def test_scout_is_told_which_year_it_is(chat):
+    """Left to itself it looks for the newest film it remembers, and that one is years old."""
+    fake = chat(scout=[(0, _says("no"))])
+    await scout(fake.create, "nim", "is the latest avatar movie any good", None, datetime(2031, 5, 1), 1)
+    directive = fake.requests("nim")[0]["messages"][0]["content"]
+    assert "plus the year 2031" in directive and "{" not in directive
 
 
 async def test_no_scout_when_off_or_without_nim_or_when_the_clock_is_known(chat):
