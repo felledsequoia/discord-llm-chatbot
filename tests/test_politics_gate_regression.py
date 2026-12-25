@@ -10,7 +10,10 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 PROMPT_PATH = Path("prompts/prompt-pry-super-chill-v9.txt")
+pytestmark = pytest.mark.skipif(not PROMPT_PATH.exists(), reason="the persona prompts are not in git")
 
 
 def _load_prompt() -> str:

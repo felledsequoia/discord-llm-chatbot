@@ -5,7 +5,8 @@ _LEADING_MODE_PREAMBLE_RE = re.compile(
     \A
     (?:
         [\s\u200b\u200c\u200d\ufeff]*
-        [>*_`\~]*
+        (?:>\s*)*  # quote marks come with a space; a "* Mode: normal" bullet is a real answer
+        [*_`\~]*
         (?:mode|behavior)
         [\s*_`\~]*
         [:=\-\u2013\u2014\u2015]

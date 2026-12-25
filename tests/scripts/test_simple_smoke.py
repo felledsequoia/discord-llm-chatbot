@@ -1,82 +1,27 @@
-"""Simple smoke test for environment variables and multimodal functionality.
-CHANGE: Simplified version without pytest for basic validation.
-"""
+"""What a fresh checkout needs to start: settings, prompt files, models, picture detection."""
 
-import sys
-from pathlib import Path
 from unittest.mock import MagicMock
 
-# Add the project root to the Python path
-sys.path.append(str(Path(__file__).parent.parent))
-
-# Import bot modules
-import contextlib
-
-from bot.config import (
-    check_venv_activation,
-    load_config,
-    validate_prompt_files,
-    validate_required_env,
-)
+from bot.config import load_config, validate_prompt_files, validate_required_env
 from bot.events import get_image_urls, has_image_attachments
 
 
-def test_env_and_model_integration() -> bool:
-    """Integration smoke test to verify .env→code mapping and multimodal branch coverage."""
-    # Test 1: Environment variables
+def test_env_and_model_integration(monkeypatch) -> None:
+    monkeypatch.setenv("DISCORD_TOKEN", "test-token")
+    monkeypatch.setenv("PROMPT_FILE", "prompts/grok.txt")
+    monkeypatch.setenv("VL_PROMPT_FILE", "prompts/vl-prompt.txt")
+    monkeypatch.setenv("OPENAI_TEXT_MODEL", "some/text-model")
+    monkeypatch.setenv("VL_MODEL", "some/vision-model")
+
+    monkeypatch.setattr("bot.config._base._config_cache", None)  # another test may have filled it
     config = load_config()
-    assert config is not None
+    validate_required_env()
+    validate_prompt_files()
+    assert config["OPENAI_TEXT_MODEL"]
+    assert config["VL_MODEL"]
 
-    # Test 2: Required environment variables
-    try:
-        validate_required_env()
-    except (RuntimeError, OSError, ValueError):
-        return False
-
-    # Test 3: Prompt files
-    try:
-        validate_prompt_files()
-        prompt_file = config.get("PROMPT_FILE")
-        vl_prompt_file = config.get("VL_PROMPT_FILE")
-    except (RuntimeError, OSError, ValueError):
-        return False
-
-    # Test 4: Image detection logic
-    mock_msg_with_image = MagicMock()
-    mock_attachment = MagicMock()
-    mock_attachment.filename = "test.png"
-    mock_attachment.url = "https://example.com/test.png"
-    mock_msg_with_image.attachments = [mock_attachment]
-
-    mock_msg_no_image = MagicMock()
-    mock_msg_no_image.attachments = []
-
-    has_image = has_image_attachments(mock_msg_with_image)
-    no_image = has_image_attachments(mock_msg_no_image)
-    image_urls = get_image_urls(mock_msg_with_image)
-
-    assert has_image is True, "Should detect image attachments"
-    assert no_image is False, "Should not detect images when none present"
-    assert len(image_urls) == 1, "Should extract image URLs"
-    assert image_urls[0] == "https://example.com/test.png", "Should return correct URL"
-
-    # Test 5: Model configuration
-    text_model = config.get("OPENAI_TEXT_MODEL")
-    vl_model = config.get("VL_MODEL")
-
-    assert text_model is not None, "Text model not configured"
-    assert vl_model is not None, "VL model not configured"
-
-    # Test 6: .venv check
-    with contextlib.suppress(Exception):
-        check_venv_activation()
-
-    return True
-
-
-if __name__ == "__main__":
-    success = test_env_and_model_integration()
-    if success:
-        sys.exit(0)
-    else:
-        sys.exit(1)
+    picture = MagicMock(filename="test.png", url="https://example.com/test.png")
+    with_picture = MagicMock(attachments=[picture])
+    assert has_image_attachments(with_picture) is True
+    assert has_image_attachments(MagicMock(attachments=[])) is False
+    assert get_image_urls(with_picture) == ["https://example.com/test.png"]
