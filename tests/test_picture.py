@@ -7,7 +7,7 @@ import io
 import threading
 
 import pytest
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, UnidentifiedImageError
 
 from bot import openai_backend
 from bot.exceptions import APIError
@@ -88,6 +88,32 @@ def test_formats_that_models_refuse_become_jpeg(fmt):
     assert seen.getpixel((40, 30))[0] > 150
 
 
+def test_an_edit_gets_a_small_upright_picture_and_the_size_it_had():
+    note = Image.Exif()
+    note[0x0112] = 6
+    ready, width, height = picture.for_edit(_saved(Image.new("RGB", (800, 600), RED), "JPEG", exif=note), 200, 90)
+    assert (width, height) == (600, 800)
+    assert Image.open(io.BytesIO(ready)).size == (150, 200)
+
+
+@pytest.mark.parametrize("fmt", ["PCX", "TGA", "SGI", "PPM", "JPEG2000", "ICNS"])
+def test_formats_nobody_posts_are_not_even_tried(fmt):
+    """Most security holes in Pillow are in these, and it goes by the content, not by the name."""
+    with pytest.raises(UnidentifiedImageError):
+        picture.for_model(_saved(Image.new("RGB", (64, 64), RED), fmt), 2048)
+
+
+def test_a_small_file_with_far_too_many_pixels_is_refused(monkeypatch):
+    """A PNG of 0.7 MB can take 2 GB of memory. A JPEG is shrunk while it is read."""
+    monkeypatch.setattr(picture, "_MAX_PIXELS", 1000)
+    huge = Image.new("RGB", (80, 60), RED)
+    with pytest.raises(picture.TooBigError):
+        picture.for_model(_saved(huge, "PNG"), 2048)
+    with pytest.raises(picture.TooBigError):
+        picture.for_edit(_saved(huge, "PNG"), 511, 90)
+    assert picture.for_model(_saved(huge, "JPEG"), 2048)[1] == "image/jpeg"
+
+
 # --- the way to the model ---------------------------------------------------------------------
 
 
@@ -113,7 +139,11 @@ async def test_the_media_type_comes_from_the_picture_not_from_its_name(tmp_path)
     assert (await openai_backend.get_base64_image(f"file://{path}")).startswith("data:image/png;base64,")
 
 
-async def test_a_picture_that_cannot_be_read_is_not_called_a_temporary_problem(tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    ("data", "words"),
+    [(b"\x00\x00\x00\x18ftypheic" + b"503" * 200, "format is not supported"), (_saved(Image.new("1", (9000, 9000)), "PNG"), "too large")],
+)
+async def test_a_picture_that_cannot_be_read_is_not_called_a_temporary_problem(tmp_path, monkeypatch, data, words):
     """The user was told to try again in a few minutes, for a file that can never work."""
     prompt = tmp_path / "prompt.txt"
     prompt.write_text("Describe the picture.")
@@ -121,9 +151,9 @@ async def test_a_picture_that_cannot_be_read_is_not_called_a_temporary_problem(t
     for module in ("bot.openai_backend", "bot.ai_backend", "bot.see"):
         monkeypatch.setattr(f"{module}.load_config", lambda: settings)
     photo = tmp_path / "photo.heic"
-    photo.write_bytes(b"\x00\x00\x00\x18ftypheic" + b"503" * 200)
+    photo.write_bytes(data)
     answer = await see_infer(str(photo), "What is this?")
-    assert "format is not supported" in answer.content
+    assert words in answer.content
 
 
 async def test_an_unreadable_picture_is_not_worth_a_second_try(tmp_path):

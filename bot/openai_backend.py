@@ -291,11 +291,15 @@ def _timeout_cache_key(timeout: httpx.Timeout) -> tuple[Any, ...]:
     )
 
 
+_closing: set[asyncio.Task[None]] = set()  # the loop itself does not keep a task alive
+
+
 def _schedule_http_client_close(http_client: Any) -> None:
     """Best-effort async close of a throwaway httpx client. [RM]"""
     try:
-        loop = asyncio.get_running_loop()
-        loop.create_task(http_client.aclose())
+        task = asyncio.get_running_loop().create_task(http_client.aclose())
+        _closing.add(task)
+        task.add_done_callback(_closing.discard)
     except Exception as e:  # noqa: BLE001
         logger.debug(f"Failed to schedule http_client close: {e}")
 
@@ -1139,6 +1143,8 @@ async def get_base64_image(image_url: str) -> str:
     max_side = int(load_config().get("IMAGE_MAX_DIMENSION") or 2048)
     try:
         return await asyncio.to_thread(_picture_data_url, data, max_side)
+    except picture.TooBigError as exc:
+        raise _unusable("Image is too large") from exc
     except Exception as exc:
         raise _unusable("Image format cannot be read") from exc
 

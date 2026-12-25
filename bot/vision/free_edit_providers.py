@@ -23,6 +23,7 @@ import re
 import time
 from typing import Any
 
+from bot.utils import picture
 from bot.utils.logging import get_logger
 
 from .types import VisionError, VisionErrorType, VisionTask
@@ -47,6 +48,8 @@ _CF_FALLTHROUGH_ERRORS = frozenset(
 CLOUDFLARE_INPUT_MAX_SIDE = 511  # docs: "All input images must be smaller than 512x512"
 CLOUDFLARE_MIN_SIDE, CLOUDFLARE_MAX_SIDE = 256, 1920
 OUTPUT_LONG_SIDE = 1024
+# JPEG, not PNG: 8x faster to encode on the NAS CPU and ~7x smaller to upload, with the same edit
+# quality (measured 2026-10-23). [PA]
 INPUT_JPEG_QUALITY = 90
 HF_DEFAULT_SPACE = "black-forest-labs/FLUX.1-Kontext-dev"
 HF_DEFAULT_TIMEOUT_S = 120.0
@@ -85,23 +88,6 @@ def output_dims(width: int, height: int, long_side: int = OUTPUT_LONG_SIDE) -> t
     w = min(CLOUDFLARE_MAX_SIDE, max(CLOUDFLARE_MIN_SIDE, _round16(width * scale)))
     h = min(CLOUDFLARE_MAX_SIDE, max(CLOUDFLARE_MIN_SIDE, _round16(height * scale)))
     return w, h
-
-
-def _shrink_to_jpeg(data: bytes, max_side: int) -> tuple[bytes, int, int]:
-    """Decode any Pillow-readable image, fit it in ``max_side``, return (jpeg, orig_w, orig_h).
-
-    JPEG q90, not PNG: 8x faster to encode on the NAS CPU and ~7x smaller to
-    upload, with the same edit quality (measured 2026-10-23). [PA]
-    """
-    from PIL import Image  # lazy: heavy import
-
-    with Image.open(io.BytesIO(data)) as src:
-        orig_w, orig_h = src.size
-        img = src.convert("RGB")
-    img.thumbnail((max_side, max_side))
-    out = io.BytesIO()
-    img.save(out, "JPEG", quality=INPUT_JPEG_QUALITY)
-    return out.getvalue(), orig_w, orig_h
 
 
 def _edit_metrics(before: bytes, after: bytes) -> tuple[float, float]:
@@ -153,7 +139,7 @@ async def prepare_input_image(request: NormalizedRequest, max_side: int) -> tupl
             user_message="I need an image to edit.",
         )
     try:
-        return await asyncio.to_thread(_shrink_to_jpeg, data, max_side)
+        return await asyncio.to_thread(picture.for_edit, data, max_side, INPUT_JPEG_QUALITY)
     except Exception as exc:  # noqa: BLE001 - any decode failure is a bad input
         raise VisionError(
             message=f"could not decode input image: {exc}",

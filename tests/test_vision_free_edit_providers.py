@@ -10,6 +10,7 @@ import json
 import pytest
 from PIL import Image
 
+from bot.utils import picture
 from bot.vision import free_edit_providers as fep
 from bot.vision.free_edit_providers import (
     CloudflareWorkersAIPlugin,
@@ -466,7 +467,7 @@ async def test_hfspace_unchanged_twice_raises_clear_error():
 
 async def test_cloudflare_unchanged_falls_to_next_model():
     src = _scene()
-    same = await asyncio.to_thread(fep._shrink_to_jpeg, src, fep.CLOUDFLARE_INPUT_MAX_SIDE)
+    same = await asyncio.to_thread(picture.for_edit, src, fep.CLOUDFLARE_INPUT_MAX_SIDE, fep.INPUT_JPEG_QUALITY)
     ok = json.dumps({"result": {"image": base64.b64encode(_scene(with_hat=True)).decode()}})
     noop = json.dumps({"result": {"image": base64.b64encode(same[0]).decode()}})
     session = _Session([_Resp(200, noop), _Resp(200, ok)])
