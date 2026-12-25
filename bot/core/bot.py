@@ -911,7 +911,7 @@ class LLMBot(commands.Bot):
                                     else:
                                         self.logger.debug("Dashboard hot-reload skipped: server not running")
                                 except (AttributeError, TypeError, ImportError, RuntimeError) as e:
-                                    self.logger.debug(f"Dashboard hot-reload failed: {e}")
+                                    self.logger.warning(f"Dashboard hot-reload failed, old settings stay: {e}")
                             # Breadcrumb
                             self.logger.info(
                                 "config.reload.applied.bot",
@@ -2610,10 +2610,6 @@ class LLMBot(commands.Bot):
                 db_path="./data/dashboard_dms.db",
                 retention_days=cfg.dm_retention_days,
             )
-            if cfg.dm_archive_enabled:
-                await dm_store.initialize()
-            else:
-                dm_store._initialized = True  # Skip DM operations
 
             message_store = MessageStore(
                 db_path=cfg.message_db_path or "./data/dashboard_messages.db",

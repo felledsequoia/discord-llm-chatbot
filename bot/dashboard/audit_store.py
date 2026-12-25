@@ -6,15 +6,14 @@ import asyncio
 import hashlib
 import json
 import sqlite3
-import threading
 import uuid
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
 from typing import Any
 
 from bot.utils.logging import get_logger
 
 from .redaction import make_preview
+from .sqlite_store import SqliteStore
 
 logger = get_logger(__name__)
 
@@ -65,36 +64,13 @@ def _truncate_ip(ip: str) -> str:
     return hashlib.sha256(ip.encode()).hexdigest()[:12]
 
 
-class AuditStore:
+class AuditStore(SqliteStore):
     """Thread-safe SQLite audit log with WAL mode, bounded retention, and pagination."""
 
-    _SCHEMA_VERSION = 1
-
     def __init__(self, db_path: str, retention_days: int = 180, redact_secrets: bool = True) -> None:
-        self._db_path = db_path
+        super().__init__(db_path)
         self._retention_days = retention_days
         self._redact_secrets = redact_secrets
-        self._lock = threading.RLock()
-        self._initialized = False
-
-    async def initialize(self) -> None:
-        """Bootstrap the database schema (runs in thread pool)."""
-        if self._initialized:
-            return
-        await asyncio.to_thread(self._bootstrap_sync)
-        self._initialized = True
-
-    def _bootstrap_sync(self) -> None:
-        Path(self._db_path).parent.mkdir(parents=True, exist_ok=True)
-        conn = self._connect()
-        try:
-            version = int(conn.execute("PRAGMA user_version").fetchone()[0] or 0)
-            if version < 1:
-                self._create_schema_v1(conn)
-            conn.execute(f"PRAGMA user_version={self._SCHEMA_VERSION}")
-            conn.commit()
-        finally:
-            conn.close()
 
     def _create_schema_v1(self, conn: sqlite3.Connection) -> None:
         conn.execute("""
@@ -121,15 +97,6 @@ class AuditStore:
         conn.execute("CREATE INDEX IF NOT EXISTS idx_audit_actor ON audit_events(actor_user_id, created_at)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_audit_target_guild ON audit_events(target_guild_id, created_at)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_audit_result ON audit_events(result, created_at)")
-
-    def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(self._db_path)
-        conn.execute("PRAGMA journal_mode=WAL")
-        conn.execute("PRAGMA foreign_keys=ON")
-        conn.execute("PRAGMA synchronous=NORMAL")
-        conn.execute("PRAGMA busy_timeout=5000")
-        conn.row_factory = sqlite3.Row
-        return conn
 
     async def record(
         self,

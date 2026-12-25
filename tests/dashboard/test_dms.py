@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sqlite3
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
@@ -16,6 +17,7 @@ from aiohttp.test_utils import TestClient, TestServer
 from bot.dashboard import server as server_module
 from bot.dashboard.audit_store import AuditStore
 from bot.dashboard.auth import SessionStore
+from bot.dashboard.backfill import BackfillJobStore
 from bot.dashboard.config import DashboardConfig
 from bot.dashboard.dm_store import DMStore
 from bot.dashboard.message_store import MessageStore
@@ -258,6 +260,30 @@ async def test_older_messages_copied_later_do_not_move_a_thread_back(tmp_path: P
     thread = (await world.store.get_dm_threads())["threads"][0]
     assert thread["last_message_id"] == str(newer.id)
     assert thread["last_message_at"] == newer.created_at.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
+async def test_new_settings_reach_a_running_dashboard(tmp_path: Path) -> None:
+    """A reload stopped half way at the login lifetime, so new time limits never applied."""
+    world = _World(tmp_path, host="127.0.0.1", port=0)
+    jobs = BackfillJobStore(str(tmp_path / "jobs.db"))
+    server = DashboardServer(world.config, world.services, world.audit, world.dms, world.store, jobs, MagicMock())
+    await server.start()
+    try:
+        logins = server.app["session_store"]
+        login = logins.create(12345, "csrf")
+        await server.hot_reload_config(replace(world.config, session_ttl_hours=24, dm_retention_days=7))
+        assert logins.get(login)
+        assert logins.ttl_seconds == 24 * 3600
+        assert world.store._dm_retention_days == 7
+    finally:
+        await server.stop()
+
+
+async def test_the_login_cookie_lasts_as_long_as_the_login(tmp_path: Path) -> None:
+    async with _World(tmp_path).client() as client:
+        client.app["session_store"].ttl_seconds = 24 * 3600
+        response = await client.post("/api/login", json={"auth_token": "token"})
+        assert response.cookies["dash_session"]["max-age"] == str(24 * 3600)
 
 
 async def test_a_locked_database_does_not_end_the_cleanup(monkeypatch: pytest.MonkeyPatch) -> None:

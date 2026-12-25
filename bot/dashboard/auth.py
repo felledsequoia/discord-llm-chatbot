@@ -28,7 +28,6 @@ logger = get_logger(__name__)
 
 # Session cookie settings
 COOKIE_NAME = "dash_session"
-COOKIE_MAX_AGE = 28800  # 8 hours
 CSRF_HEADER = "X-CSRF-Token"
 CSRF_FIELD = "csrf_token"
 
@@ -37,7 +36,7 @@ class SessionStore:
     """In-memory session store with TTL."""
 
     def __init__(self, session_ttl_hours: int = 8) -> None:
-        self._ttl = session_ttl_hours * 3600
+        self.ttl_seconds = session_ttl_hours * 3600
         self._sessions: dict[str, dict[str, Any]] = {}
 
     def create(self, user_id: int, csrf_token: str) -> str:
@@ -53,7 +52,7 @@ class SessionStore:
         session = self._sessions.get(session_id)
         if session is None:
             return None
-        if time.time() - session["created_at"] > self._ttl:
+        if time.time() - session["created_at"] > self.ttl_seconds:
             del self._sessions[session_id]
             return None
         return session
@@ -64,7 +63,7 @@ class SessionStore:
     def cleanup(self) -> int:
         """Remove expired sessions. Returns count removed."""
         now = time.time()
-        expired = [sid for sid, s in self._sessions.items() if now - s["created_at"] > self._ttl]
+        expired = [sid for sid, s in self._sessions.items() if now - s["created_at"] > self.ttl_seconds]
         for sid in expired:
             del self._sessions[sid]
         return len(expired)
@@ -94,12 +93,16 @@ def _get_user_agent(request: web.Request) -> str:
     return ua[:512]
 
 
+def _is_token(given: str, auth_token: str | None) -> bool:
+    """Compare in constant time, so response times tell nothing about the token. [SFT]"""
+    return bool(given and auth_token) and secrets.compare_digest(given.encode(), auth_token.encode())
+
+
 def _check_bearer_auth(request: web.Request, auth_token: str) -> bool:
     """Check Bearer token in Authorization header."""
     auth_header = request.headers.get("Authorization", "")
     if auth_header.startswith("Bearer "):
-        token = auth_header[7:].strip()
-        return token == auth_token
+        return _is_token(auth_header[7:].strip(), auth_token)
     return False
 
 
@@ -189,7 +192,7 @@ async def login_handler(request: web.Request) -> web.Response:
 
     provided_token = body.get("auth_token", "") or request.headers.get("Authorization", "").replace("Bearer ", "").strip()
 
-    if not provided_token or provided_token != config.auth_token:
+    if not _is_token(provided_token, config.auth_token):
         if audit_store:
             await audit_store.record(
                 event_type="dashboard.login.failure",
@@ -223,7 +226,7 @@ async def login_handler(request: web.Request) -> web.Response:
     response.set_cookie(
         COOKIE_NAME,
         session_id,
-        max_age=COOKIE_MAX_AGE,
+        max_age=session_store.ttl_seconds,
         httponly=True,
         samesite="Lax",
         secure=False,  # Set to True if behind HTTPS reverse proxy

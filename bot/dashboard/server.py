@@ -112,6 +112,9 @@ class DashboardServer:
             self._app = None
             logger.info("Dashboard server stopped")
 
+        for store in (self._audit_store, self._dm_store, self._message_store, self._backfill_store):
+            await store.close()
+
     async def _cleanup_loop(self) -> None:
         """Periodically clean up expired sessions and old records."""
         while True:
@@ -170,16 +173,7 @@ class DashboardServer:
         if self._app is not None:
             self._app["dashboard_config"] = new_config
 
-            # Replace session store with new TTL
-            old_store = self._app.get("session_store")
-            if old_store and old_store._session_ttl_hours != new_config.session_ttl_hours:
-                from .auth import SessionStore
-
-                new_store = SessionStore(session_ttl_hours=new_config.session_ttl_hours)
-                # Migrate valid sessions from old store
-                for sid, sess in old_store._sessions.items():
-                    new_store._sessions[sid] = sess
-                self._app["session_store"] = new_store
+            self._app["session_store"].ttl_seconds = new_config.session_ttl_hours * 3600
 
         # Update retention on stores
         self._audit_store._retention_days = new_config.audit_retention_days
@@ -187,12 +181,6 @@ class DashboardServer:
         self._dm_store._retention_days = new_config.dm_retention_days
         self._message_store._retention_days = new_config.message_retention_days
         self._message_store._dm_retention_days = new_config.dm_retention_days
-
-        # DM archive toggle
-        if not new_config.dm_archive_enabled:
-            self._dm_store._initialized = False
-        elif not getattr(self._dm_store, "_initialized", False):
-            await self._dm_store.initialize()
 
         # Log what changed
         changed = []

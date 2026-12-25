@@ -8,12 +8,12 @@ from __future__ import annotations
 
 import asyncio
 import sqlite3
-import threading
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
 from typing import Any
 
 from bot.utils.logging import get_logger, redact_sensitive_values
+
+from .sqlite_store import SqliteStore
 
 logger = get_logger(__name__)
 
@@ -31,34 +31,12 @@ def _make_preview(content: str, max_chars: int = _MAX_PREVIEW_CHARS) -> str:
     return text
 
 
-class DMStore:
+class DMStore(SqliteStore):
     """Thread-safe SQLite store for bot-visible DM conversations."""
 
-    _SCHEMA_VERSION = 1
-
     def __init__(self, db_path: str, retention_days: int = 90) -> None:
-        self._db_path = db_path
+        super().__init__(db_path)
         self._retention_days = retention_days
-        self._lock = threading.RLock()
-        self._initialized = False
-
-    async def initialize(self) -> None:
-        if self._initialized:
-            return
-        await asyncio.to_thread(self._bootstrap_sync)
-        self._initialized = True
-
-    def _bootstrap_sync(self) -> None:
-        Path(self._db_path).parent.mkdir(parents=True, exist_ok=True)
-        conn = self._connect()
-        try:
-            version = int(conn.execute("PRAGMA user_version").fetchone()[0] or 0)
-            if version < 1:
-                self._create_schema_v1(conn)
-            conn.execute(f"PRAGMA user_version={self._SCHEMA_VERSION}")
-            conn.commit()
-        finally:
-            conn.close()
 
     def _create_schema_v1(self, conn: sqlite3.Connection) -> None:
         conn.execute("""
@@ -94,15 +72,6 @@ class DMStore:
         conn.execute("CREATE INDEX IF NOT EXISTS idx_dm_author_time ON dm_messages(author_id, created_at)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_dm_active ON dm_messages(channel_id, deleted_at, created_at)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_dm_created ON dm_messages(created_at)")
-
-    def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(self._db_path)
-        conn.execute("PRAGMA journal_mode=WAL")
-        conn.execute("PRAGMA foreign_keys=ON")
-        conn.execute("PRAGMA synchronous=NORMAL")
-        conn.execute("PRAGMA busy_timeout=5000")
-        conn.row_factory = sqlite3.Row
-        return conn
 
     async def upsert_user(
         self,

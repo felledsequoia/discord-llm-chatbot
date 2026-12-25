@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from aiohttp import web
@@ -196,8 +196,8 @@ async def test_dashboard_disabled_no_server(config: DashboardConfig) -> None:
         services=services,
         audit_store=audit_store,
         dm_store=dm_store,
-        message_store=MagicMock(),
-        backfill_store=MagicMock(),
+        message_store=AsyncMock(),
+        backfill_store=AsyncMock(),
         backfill_service=MagicMock(),
     )
 
