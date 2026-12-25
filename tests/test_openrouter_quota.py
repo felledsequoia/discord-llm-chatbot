@@ -40,6 +40,8 @@ def test_quota_error_detection():
 
 def test_free_model_scope():
     assert openrouter_quota.is_free_model("openrouter", "google/gemma-4-31b-it:free")
+    assert openrouter_quota.is_free_model("openrouter", "openrouter/free")
+    assert not openrouter_quota.is_free_model("openrouter", "openrouter/auto")  # that one bills
     assert not openrouter_quota.is_free_model("openrouter", "openai/gpt-4o-mini")
     assert not openrouter_quota.is_free_model("nvidia", "nvidia/nemotron-3-ultra-550b-a55b")
 

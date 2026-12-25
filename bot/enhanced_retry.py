@@ -25,59 +25,15 @@ class ProviderStatus(Enum):
     CIRCUIT_OPEN = "circuit_open"
 
 
-# Hardcoded set of models known to support image input [CMV][REH]
-# Models not in this set will be filtered from the vision ladder.
-# This prevents 404 "no endpoints support image input" errors.
-_IMAGE_CAPABLE_MODELS: frozenset[str] = frozenset(
-    {
-        # Kimi VL models
-        "moonshotai/kimi-vl-a3b-thinking:free",
-        "moonshotai/kimi-vl-a3b:free",
-        # Qwen VL models
-        "qwen/qwen2.5-vl-32b-instruct:free",
-        "qwen/qwen2.5-vl-72b-instruct:free",
-        "qwen/qwen2-vl-7b-instruct:free",
-        "qwen/qwen-vl-plus:free",
-        "qwen/qwen-vl-max:free",
-        # Google Gemini/Gemma VL models
-        "google/gemini-2.0-flash-thinking-exp:free",
-        "google/gemini-2.0-flash-exp:free",
-        "google/gemini-pro-vision:free",
-        "google/gemma-3-27b-it:free",
-        # Meta Llama VL models
-        "meta-llama/llama-3.2-11b-vision-instruct:free",
-        "meta-llama/llama-3.2-90b-vision-instruct:free",
-        # OpenAI models (native API)
-        "gpt-4-vision-preview",
-        "gpt-4o",
-        "gpt-4o-mini",
-        # Anthropic Claude models (native API)
-        "claude-3-opus-20240229",
-        "claude-3-sonnet-20240229",
-        "claude-3-haiku-20240307",
-        "claude-3-5-sonnet-20241022",
-        # Other VL models
-        "pixtral-12b-2409",
-        "pixtral-large-2411",
-    },
-)
+# Parts of names that tell a model reads pictures. Only a warning about VISION_FALLBACK_MODELS
+# hangs on it, so families are enough. [CMV]
+_READS_PICTURES = ("vision", "-vl-", "/vl-", "-vl:", "pixtral", "gemini", "gemma-3-", "gemma-4-", "-omni-", "gpt-4o", "claude-3", openrouter_quota.FREE_ROUTER)
 
 
-def _is_image_capable_model(model: str) -> bool:
-    """Check if a model is known to support image input [REH][IV]."""
-    if not model:
-        return False
-    model_lower = model.lower().strip()
-    # Check exact match first
-    if model_lower in _IMAGE_CAPABLE_MODELS:
-        return True
-    # Check without :free suffix
-    base_model = model_lower.rsplit(":free", 1)[0]
-    if base_model in _IMAGE_CAPABLE_MODELS:
-        return True
-    # Check by keyword patterns (heuristic for new models)
-    vl_keywords = ("vision", "-vl-", "/vl-", "vl:", "pixtral", "gemini")
-    return any(kw in model_lower for kw in vl_keywords)
+def _is_image_capable_model(model: str | None) -> bool:
+    """Does the name of this model say that it reads pictures? [REH][IV]"""
+    name = str(model or "").strip().lower()
+    return any(part in name for part in _READS_PICTURES)
 
 
 # Default per-attempt timeout for auto-discovered vision rungs (seconds). [CMV]
@@ -225,7 +181,7 @@ def _is_free_rung(provider: "ProviderConfig") -> bool:
     """True when this rung cannot cost the user money. [SFT]"""
     if provider.name.strip().lower() not in _BILLABLE_PROVIDERS:
         return True  # ollama / internal / local providers
-    return provider.model.strip().lower().endswith(":free")
+    return openrouter_quota.is_free_name(provider.model)
 
 
 def _drop_quarantined(ladder: list["ProviderConfig"]) -> list["ProviderConfig"]:
@@ -594,35 +550,12 @@ class EnhancedRetryManager:
         # Optimized defaults with faster timeouts [CMV]
         # Only include models that support image input (VL-capable)
         default_vision = [
-            ProviderConfig("openrouter", "moonshotai/kimi-vl-a3b-thinking:free", timeout=6.0),
+            ProviderConfig("openrouter", openrouter_quota.FREE_ROUTER, timeout=20.0),
             ProviderConfig("openrouter", "openai/gpt-4o-mini", timeout=8.0),
         ]
         default_text = [
-            # Working free models as of 2025-04 (old deepseek/gpt-oss delisted or 503)
-            ProviderConfig(
-                "openrouter",
-                "inclusionai/ling-2.6-1t:free",
-                timeout=25.0,
-                max_attempts=2,
-            ),
-            ProviderConfig(
-                "openrouter",
-                "nvidia/nemotron-3-super-120b-a12b:free",
-                timeout=30.0,
-                max_attempts=1,
-            ),
-            ProviderConfig(
-                "openrouter",
-                "inclusionai/ling-2.6-flash:free",
-                timeout=20.0,
-                max_attempts=1,
-            ),
-            ProviderConfig(
-                "openrouter",
-                "google/gemma-3-27b-it:free",
-                timeout=25.0,
-                max_attempts=1,
-            ),
+            # Each attempt may land on another model.
+            ProviderConfig("openrouter", openrouter_quota.FREE_ROUTER, timeout=25.0, max_attempts=3),
         ]
         # Ollama as local fallback (only appended when OLLAMA_HOST is reachable)
         ollama_host = config.get("OLLAMA_HOST") or os.getenv("OLLAMA_HOST")

@@ -298,10 +298,8 @@ def _parse_model_list(raw: str | None) -> list[str]:
     return [part.strip() for part in raw.split(",") if part.strip()]
 
 
-_DEFAULT_VL_MODEL_LADDER = [
-    "moonshotai/kimi-vl-a3b-thinking:free",
-    "mistralai/mistral-small-3.2-24b-instruct:free",
-]
+# OpenRouter's pick among the free models that read pictures; see bot/openrouter_quota.py.
+_DEFAULT_VL_MODEL_LADDER = ["openrouter/free"]
 
 
 def _build_config(env_getter: Callable[[str, str | None], str | None]) -> dict[str, Any]:

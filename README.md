@@ -428,7 +428,7 @@ uv run python -m bot.main
 | `TEXT_BACKEND`       | ❌        | `openai`                       | `ollama`                | Text provider                           |
 | `OPENAI_API_KEY`     | "Maybe"  | —                              | `sk-or-...`             | Needed for OpenAI/OpenRouter          |
 | `OPENAI_API_BASE`    | ❌        | `https://openrouter.ai/api/v1` | custom                  | OpenRouter base                       |
-| `OPENAI_TEXT_MODEL`  | ❌        | —                              | `deepseek/...`          | Model id when using OpenRouter/OpenAI |
+| `OPENAI_TEXT_MODEL`  | ❌        | —                              | `openrouter/free`       | Model id when using OpenRouter/OpenAI |
 | `OLLAMA_BASE_URL`    | ❌        | `http://localhost:11434`       | custom                  | Local Ollama                          |
 | `OLLAMA_MODEL`       | ❌        | `llama3`                       | `qwen3`                 | Local model                           |
 | `PROMPT_FILE`        | ✅        | —                              | `prompts/...`           | System prompt (text)                  |

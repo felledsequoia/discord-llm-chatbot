@@ -127,7 +127,7 @@ Centralized permission checks in `bot/core/permissions.py`:
 | `OWNER_IDS` | Comma-separated Discord user IDs of bot owners |
 | `ALERT_ADMIN_USER_IDS` | Admin user IDs for alert commands |
 | `TEXT_BACKEND` | Text backend selection (`openrouter`, `openai`) |
-| `OPENAI_TEXT_MODEL` | Default text model (e.g., `anthropic/claude-sonnet-4-20250514`) |
+| `OPENAI_TEXT_MODEL` | Default text model (e.g., `openrouter/free`) |
 | `VISION_API_KEY` | Vision provider API key (Together/Novita) |
 | `VISION_ALLOWED_PROVIDERS` | Comma-separated: `together,novita,openrouter` |
 | `VISION_FALLBACK_MODELS` | Fallback model ladder for vision |

@@ -39,6 +39,7 @@ from bot.config.prompts import render_prompt_vars
 from bot.enhanced_retry import get_retry_manager, is_dead_model_error, ladder_hedge_after_s
 from bot.exceptions import APIError
 from bot.memory import get_profile, get_server_profile
+from bot.nvidia_backend import DEFAULT_TEXT_MODEL
 from bot.public_output import without_thinking
 from bot.retry_utils import (
     API_RETRY_CONFIG,
@@ -635,7 +636,7 @@ async def generate_openai_response(
         if backend == "nvidia":
             api_key = config.get("NVIDIA_NIM_API_KEY") or config.get("OPENAI_API_KEY")
             api_base = config.get("NVIDIA_NIM_API_BASE") or config.get("OPENAI_API_BASE") or "https://integrate.api.nvidia.com/v1"
-            configured_model = config.get("NVIDIA_NIM_TEXT_MODEL") or config.get("OPENAI_TEXT_MODEL") or "meta/llama3-70b-instruct"
+            configured_model = config.get("NVIDIA_NIM_TEXT_MODEL") or config.get("OPENAI_TEXT_MODEL") or DEFAULT_TEXT_MODEL
         else:
             api_key = config.get("OPENAI_API_KEY")
             api_base = config.get("OPENAI_API_BASE", "https://api.openai.com/v1")
@@ -644,10 +645,9 @@ async def generate_openai_response(
                 # Largest live free model from OpenRouter discovery. [REH]
                 from bot.vision.free_text_discovery import resolve_auto_model
 
-                # Never "openrouter/auto": that router bills. Last resort is the first
-                # TEXT_FALLBACK_MODELS rung.
+                # Never "openrouter/auto": that router bills, "openrouter/free" does not.
                 first_rung = str(config.get("TEXT_FALLBACK_MODELS") or "").strip().strip('"').split(",")[0]
-                configured_model = resolve_auto_model(configured_model) or first_rung.split("|", 1)[-1].strip()
+                configured_model = resolve_auto_model(configured_model) or first_rung.split("|", 1)[-1].strip() or openrouter_quota.FREE_ROUTER
 
         # Prefer TEXTGEN_TIMEOUT_SECONDS; fall back to TEXT_REQUEST_TIMEOUT; default 45s
         try:

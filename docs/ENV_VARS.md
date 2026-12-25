@@ -97,9 +97,9 @@
 | `ENABLE_RAG` | `true` | Enable/disable RAG system |
 | `GUARDIAN_API_KEY` | `—` | when unset -- article fallback drops to RSS, the digest simply won't fire. |
 | `HF_HOME` | `—` | Configuration for hf home. |
-| `HF_SPACE_EDIT_ENABLED` | `—` | Enable or disable hf space edit. |
-| `HF_SPACE_EDIT_SPACE` | `—` | Configuration for hf space edit space. |
-| `HF_SPACE_EDIT_TIMEOUT_S` | `—` | Timeout for hf space edit in seconds. |
+| `HF_SPACE_EDIT_ENABLED` | `true` | Use the free Hugging Face Spaces, to edit pictures and as the last one to make them from words. |
+| `HF_SPACE_EDIT_SPACE` | `black-forest-labs/FLUX.1-Kontext-dev` | The Space that edits. It must take FLUX.1 Kontext's inputs. |
+| `HF_SPACE_EDIT_TIMEOUT_S` | `120` | Longest wait for a Space, in seconds. |
 | `HF_TOKEN` | `—` | Configuration for hf token. |
 | `HISTORY_WINDOW` | `10` | Configuration for history window. |
 | `HTTP2_ENABLE` | `true` | Enable or disable http2. |
@@ -168,7 +168,7 @@
 | `NVIDIA_IMAGE_API_BASE` | `—` | API setting for nvidia image base. |
 | `NVIDIA_NIM_API_BASE` | `https://integrate.api.nvidia.com/v1` | API setting for nvidia nim base. |
 | `NVIDIA_NIM_API_KEY` | `—` | Optional: NVIDIA-specific overrides (only needed if different from OPENAI_* vars) |
-| `NVIDIA_NIM_TEXT_MODEL` | `meta/llama3-70b-instruct` | Configuration for nvidia nim text model. |
+| `NVIDIA_NIM_TEXT_MODEL` | `nvidia/nemotron-3.5-lightning-30b-a3b` | Text model when `TEXT_BACKEND=nvidia`. |
 | `OLLAMA_BASE_URL` | `http://localhost:11434` | URL for ollama base. |
 | `OLLAMA_HOST` | `—` | Configuration for ollama host. |
 | `OLLAMA_MODEL` | `llama3` | Configuration for ollama model. |
@@ -176,7 +176,7 @@
 | `OPENAI_API_BASE` | `https://openrouter.ai/api/v1` | API setting for openai base. |
 | `OPENAI_API_KEY` | `your_o...here` | API setting for openai key. |
 | `OPENAI_MODEL` | `—` | Configuration for openai model. |
-| `OPENAI_TEXT_MODEL` | `deepseek/deepseek-chat-v3-0324:free` | Configuration for openai text model. |
+| `OPENAI_TEXT_MODEL` | `openrouter/free` | Text model. `openrouter/free` = OpenRouter picks among its free models that are up; `auto` = the largest discovered free one. |
 | `OPENROUTER_API_KEY` | `—` | API setting for openrouter key. |
 | `OPENROUTER_DEAD_MODEL_COOLDOWN_S` | `—` | Configuration for openrouter dead model cooldown s. |
 | `OPENROUTER_REASONING_EXCLUDE` | `—` | Configuration for openrouter reasoning exclude. |
@@ -306,7 +306,7 @@
 | `TEXT_DISCOVERY_TIMEOUT_S` | `10.0` | catalogue fetch timeout |
 | `TEXT_DISCOVERY_TTL_S` | `21600` | cache freshness window (6h) |
 | `TEXT_FALLBACK_MAX_ATTEMPTS` | `—` | Configuration for text fallback max attempts. |
-| `TEXT_FALLBACK_MODELS` | `deepseek/deepseek-r1-0528:free,z-ai/glm-4.5-air:free,nvidia|nvidia/nemotron-3-ultra-550b-a55b,nvidia|nvidia/nemotron-3.5-lightning-30b-a3b` | The tool loop also falls back to the first two non-OpenRouter entries here. |
+| `TEXT_FALLBACK_MODELS` | `openrouter/free,nvidia|nvidia/nemotron-3.5-super-vl-120b-a12b,nvidia|nvidia/nemotron-3.5-lightning-30b-a3b` | The tool loop also falls back to the first two non-OpenRouter entries here. |
 | `TEXT_FALLBACK_TIMEOUTS` | `20.0,25.0,30.0` | TEXT MODEL TIMEOUTS (seconds for each model above) |
 | `TEXT_FINAL_MAX_CHARS` | `0` | Longest reply, in characters. 0 = no limit: a long answer goes out as several messages. |
 | `TEXT_MODEL` | `—` | Configuration for text model. |
@@ -378,9 +378,9 @@
 | `VISION_DRY_RUN_MODE` | `false` | Enable dry run mode (no actual API calls, testing only) |
 | `VISION_EDIT_INTENT_KEYWORDS` | `—` | defaults (edit/remove/change/... plus "give him"/"make it"/... imperatives). |
 | `VISION_ENABLED` | `false` | Enable Vision generation features (text-to-image, image editing, video generation) |
-| `VISION_FALLBACK_MODELS` | `moonshotai/kimi-vl-a3b-thinking:free,nvidia|nvidia/nemotron-3.5-super-vl-120b-a12b,nvidia|nvidia/nemotron-3-nano-omni-30b-a3b-reasoning` | Configuration for vision fallback models. |
+| `VISION_FALLBACK_MODELS` | `openrouter/free,nvidia|nvidia/nemotron-3.5-super-vl-120b-a12b,nvidia|nvidia/nemotron-3-nano-omni-30b-a3b-reasoning` | Models that read pictures, in order, after the discovered ones. |
 | `VISION_FALLBACK_TIMEOUTS` | `12.0,15.0,18.0` | VISION MODEL TIMEOUTS (seconds for each model above) |
-| `VISION_IMAGE_FALLBACK_MODELS` | `"nvidia|black-forest-labs/flux.1-dev,nvidia|black-forest-labs/flux.2-klein-4b"` | and never respond, so it is deliberately not listed here. |
+| `VISION_IMAGE_FALLBACK_MODELS` | `cloudflare|@cf/black-forest-labs/flux-2-klein-4b,nvidia|black-forest-labs/flux.2-klein-4b` | Models that make pictures from words, in order. The free Hugging Face Space comes last by itself. |
 | `VISION_JOBS_DIR` | `vision_data/jobs` | Directory for job state persistence |
 | `VISION_JOB_TIMEOUT_SECONDS` | `300` | Job timeout in seconds (5 minutes default) |
 | `VISION_LEDGER_FSYNC` | `false` | Configuration for vision ledger fsync. |
@@ -393,7 +393,7 @@
 | `VISION_ORCH_DEBUG` | `0` | Configuration for vision orch debug. |
 | `VISION_PER_ITEM_BUDGET` | `—` | Configuration for vision per item budget. |
 | `VISION_POLICY_PATH` | `configs/vision_policy.json` | Path to Vision safety policy configuration file |
-| `VISION_PROVIDER_QUOTA_COOLDOWN_S` | `—` | Configuration for vision provider quota cooldown s. |
+| `VISION_PROVIDER_QUOTA_COOLDOWN_S` | `900` | How long a paid picture provider is skipped after an out-of-credit reply (seconds). Free ones are asked every time. |
 | `VISION_PROVIDER_TIMEOUT_MS` | `30000` | Provider API timeout in milliseconds |
 | `VISION_REPLY_IMAGE_FORCE_VL` | `—` | Configuration for vision reply image force vl. |
 | `VISION_T2I_ENABLED` | `—` | Enable or disable vision t2i. |
@@ -402,7 +402,7 @@
 | `VL_DEBUG_FLOW` | `0` | Configuration for vl debug flow. |
 | `VL_DESCRIPTION_TTL_S` | `86400` | Reuse an image's description for 24h (an image never changes) |
 | `VL_MAX_IMAGES` | `4` | Configuration for vl max images. |
-| `VL_MODEL` | `moonshotai/kimi-vl-a3b-thinking:free` | Configuration for vl model. |
+| `VL_MODEL` | `openrouter/free` | Model that reads pictures. |
 | `VL_NOTES_MAX_CHARS` | `1600` | Keep large enough for a full screenshot transcription; default 1600. |
 | `VL_NOTES_TIMEOUT_S` | `—` | Timeout for vl notes in seconds. |
 | `VL_PROMPT_FILE` | `—` | Configuration for vl prompt file. |

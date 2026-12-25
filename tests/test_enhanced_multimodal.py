@@ -59,7 +59,7 @@ class TestEnhancedRetrySystem:
                 call_count += 1
 
                 # First provider fails twice, second succeeds
-                if provider_config.name == "openrouter" and provider_config.model == "moonshotai/kimi-vl-a3b-thinking:free":
+                if provider_config.name == "openrouter" and provider_config.model == "openrouter/free":
                     msg = "502 Bad Gateway - Provider returned error"
                     raise Exception(msg)
                 if provider_config.name == "openrouter" and provider_config.model == "openai/gpt-4o-mini":

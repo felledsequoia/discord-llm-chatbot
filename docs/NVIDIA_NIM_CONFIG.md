@@ -1,176 +1,56 @@
-# NVIDIA NIM Configuration Guide
+# NVIDIA NIM
 
-## Quick Start
+NVIDIA hosts models behind an OpenAI-compatible API, free and rate-limited. Get a key
+(`nvapi-...`) at [build.nvidia.com](https://build.nvidia.com/). The bot can use it in three ways.
 
-NVIDIA NIM reuses the existing OpenAI API infrastructure. To use NVIDIA NIM:
+## As a stand-in (usual)
 
-```bash
-# In your .env file:
-TEXT_BACKEND=nvidia
-OPENAI_API_KEY=your_nvidia_api_key_here
-OPENAI_API_BASE=https://integrate.api.nvidia.com/v1
-OPENAI_TEXT_MODEL=meta/llama3-70b-instruct
-```
-
-That's it! The bot will automatically use NVIDIA NIM endpoints when `TEXT_BACKEND=nvidia`.
-
-## How It Works
-
-When `TEXT_BACKEND=nvidia` is set, the bot:
-1. Uses `OPENAI_API_KEY` as the NVIDIA API key
-2. Uses `OPENAI_API_BASE` as the NVIDIA endpoint
-3. Uses `OPENAI_TEXT_MODEL` for model selection
-4. Routes all text generation through the existing OpenAI backend
-
-This approach:
-- ✅ Reuses existing, battle-tested OpenAI backend code
-- ✅ Maintains compatibility with all OpenAI features
-- ✅ Simplifies configuration (no new env vars to learn)
-- ✅ Leverages existing retry/fallback logic
-- ✅ Works with streaming, context, and all other features
-
-## Environment Variables
-
-### Required (when TEXT_BACKEND=nvidia)
-
-| Variable | Description | Example |
-|----------|-------------|---------|
-| `TEXT_BACKEND` | Set to `nvidia` | `nvidia` |
-| `OPENAI_API_KEY` | Your NVIDIA API key | `nvapi-...` |
-| `OPENAI_API_BASE` | NVIDIA NIM endpoint | `https://integrate.api.nvidia.com/v1` |
-| `OPENAI_TEXT_MODEL` | Model to use | `meta/llama3-70b-instruct` |
-
-### Optional (for advanced configuration)
-
-| Variable | Description | Default |
-|----------|-------------|---------|
-| `NVIDIA_NIM_API_KEY` | Alternative: NVIDIA API key | - |
-| `NVIDIA_NIM_API_BASE` | Alternative: NVIDIA endpoint | `https://integrate.api.nvidia.com/v1` |
-| `NVIDIA_NIM_TEXT_MODEL` | Alternative: Model name | `meta/llama3-70b-instruct` |
-
-Note: If both `OPENAI_*` and `NVIDIA_NIM_*` variables are set, the NVIDIA-specific ones take precedence when `TEXT_BACKEND=nvidia`.
-
-## Supported Models
-
-NVIDIA NIM provides access to optimized LLMs:
-
-**Text Models:**
-- `meta/llama3-70b-instruct` - Meta Llama 3 70B (recommended)
-- `meta/llama3-8b-instruct` - Meta Llama 3 8B (faster)
-- `mistralai/mistral-large` - Mistral Large
-- `mistralai/mixtral-8x7b-instruct` - Mixtral 8x7B
-- `google/gemma-7b` - Google Gemma 7B
-- `google/gemma-2b` - Google Gemma 2B
-
-Check [NVIDIA NIM Catalog](https://catalog.ngc.nvidia.com/models) for the latest available models.
-
-## Examples
-
-### Example 1: Basic NVIDIA NIM Setup
+Set the key and add `nvidia|<model>` entries to the ladders. They are asked in order, after the
+OpenRouter ones, and keep the bot answering when OpenRouter's free daily quota is spent.
 
 ```bash
-# .env file
-TEXT_BACKEND=nvidia
-OPENAI_API_KEY=nvapi-your-key-here
-OPENAI_API_BASE=https://integrate.api.nvidia.com/v1
-OPENAI_TEXT_MODEL=meta/llama3-70b-instruct
+NVIDIA_NIM_API_KEY=nvapi-...
+TEXT_FALLBACK_MODELS=openrouter/free,nvidia|nvidia/nemotron-3.5-super-vl-120b-a12b,nvidia|nvidia/nemotron-3.5-lightning-30b-a3b
+VISION_FALLBACK_MODELS=openrouter/free,nvidia|nvidia/nemotron-3.5-super-vl-120b-a12b
 ```
 
-### Example 2: NVIDIA NIM with Fallback
+`TEXT_FALLBACK_TIMEOUTS` and `VISION_FALLBACK_TIMEOUTS` hold the seconds for each entry, in the same order.
+
+## As the main text backend
 
 ```bash
-# .env file
 TEXT_BACKEND=nvidia
-OPENAI_API_KEY=nvapi-your-key-here
-OPENAI_API_BASE=https://integrate.api.nvidia.com/v1
-OPENAI_TEXT_MODEL=meta/llama3-70b-instruct
-
-# Fallback to OpenRouter if NVIDIA fails
-TEXT_FALLBACK_MODELS=openrouter|deepseek/deepseek-chat-v3-0324:free
+NVIDIA_NIM_API_KEY=nvapi-...
+NVIDIA_NIM_TEXT_MODEL=nvidia/nemotron-3.5-lightning-30b-a3b
 ```
 
-### Example 3: Switching Between Backends
+| Variable | When it is empty |
+| --- | --- |
+| `NVIDIA_NIM_API_KEY` | `OPENAI_API_KEY` |
+| `NVIDIA_NIM_API_BASE` | `OPENAI_API_BASE`, then `https://integrate.api.nvidia.com/v1` |
+| `NVIDIA_NIM_TEXT_MODEL` | `OPENAI_TEXT_MODEL`, then `nvidia/nemotron-3.5-lightning-30b-a3b` |
+
+`TEXT_FALLBACK_MODELS` still decides the order when it is set.
+
+## To make pictures
+
+`VISION_IMAGE_FALLBACK_MODELS=...,nvidia|black-forest-labs/flux.2-klein-4b`. It is the only picture
+maker NVIDIA still hosts. On 2026-12-25 it answered every prompt with a black square; the bot
+recognises that and asks the next one.
+
+## Which models exist
+
+They come and go: of the Llama 3, Mistral and Gemma models this page used to name, none is left.
 
 ```bash
-# Use OpenAI/OpenRouter (default)
-TEXT_BACKEND=openai
-OPENAI_API_KEY=sk-...
-OPENAI_API_BASE=https://openrouter.ai/api/v1
-OPENAI_TEXT_MODEL=gpt-4
-
-# OR use NVIDIA NIM
-TEXT_BACKEND=nvidia
-OPENAI_API_KEY=nvapi-...
-OPENAI_API_BASE=https://integrate.api.nvidia.com/v1
-OPENAI_TEXT_MODEL=meta/llama3-70b-instruct
+curl -s https://integrate.api.nvidia.com/v1/models | jq -r '.data[].id'
 ```
 
-## Migration from OpenAI/OpenRouter
+A listed model may still be closed to your account.
 
-To migrate from OpenAI/OpenRouter to NVIDIA NIM:
-
-1. Keep your existing OpenAI configuration
-2. Change `TEXT_BACKEND` to `nvidia`
-3. Replace `OPENAI_API_KEY` with your NVIDIA API key
-4. Update `OPENAI_API_BASE` to NVIDIA endpoint
-5. Update `OPENAI_TEXT_MODEL` to a NVIDIA model
-
-```bash
-# Before (OpenRouter)
-TEXT_BACKEND=openai
-OPENAI_API_KEY=sk-or-...
-OPENAI_API_BASE=https://openrouter.ai/api/v1
-OPENAI_TEXT_MODEL=deepseek/deepseek-chat-v3-0324:free
-
-# After (NVIDIA NIM)
-TEXT_BACKEND=nvidia
-OPENAI_API_KEY=nvapi-...
-OPENAI_API_BASE=https://integrate.api.nvidia.com/v1
-OPENAI_TEXT_MODEL=meta/llama3-70b-instruct
-```
-
-## Troubleshooting
-
-### Authentication Error
-```
-NVIDIA NIM authentication failed - check API key
-```
-**Solution:** Verify your NVIDIA API key is correct and has not expired.
-
-### Model Not Found
-```
-Model not found: meta/llama3-70b-instruct
-```
-**Solution:** Check that the model name is correct and available in your region.
-
-### Rate Limiting
-```
-Rate limit exceeded
-```
-**Solution:** Reduce request frequency or check NVIDIA dashboard for limits.
-
-## Getting API Key
-
-1. Visit [NVIDIA NGC](https://ngc.nvidia.com/)
-2. Sign up or log in
-3. Navigate to API Keys
-4. Generate a new key
-5. Copy and save securely
-
-## Performance Tips
-
-- **For speed**: Use `meta/llama3-8b-instruct`
-- **For quality**: Use `meta/llama3-70b-instruct`
-- **For balance**: Use `mistralai/mixtral-8x7b-instruct`
-
-## Limitations
-
-- **Vision-Language**: NVIDIA NIM currently focuses on text models. Vision tasks will fall back to OpenAI/OpenRouter.
-- **Model Availability**: Some models may not be available in all regions.
-- **API Compatibility**: NVIDIA NIM uses OpenAI-compatible API but may not support all OpenAI-specific features.
-
-## References
-
-- [NVIDIA NIM Documentation](https://docs.nvidia.com/nim/)
-- [NVIDIA API Catalog](https://catalog.ngc.nvidia.com/)
-- [API Reference](https://docs.api.nvidia.com/)
+| Answer | Meaning | What the bot does |
+| --- | --- | --- |
+| 401, 403 | The key is wrong or expired | Asks the next model |
+| 404 `Not found for account`, 410 | Withdrawn, or closed to this account | Skips it for `DEAD_MODEL_COOLDOWN_S`, twice as long each time, up to a day |
+| 429 | Too many requests | Asks the next model |
+| 503 `content safety screening is temporarily unavailable` | A fault at NVIDIA; in December 2026 it lasted for a week for pictures | Asks the next model |

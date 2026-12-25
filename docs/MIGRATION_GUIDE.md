@@ -64,7 +64,7 @@ BOT_PREFIX=!
 TEXT_BACKEND=openai
 OPENAI_API_KEY=your_key
 OPENAI_API_BASE=https://openrouter.ai/api/v1
-OPENAI_TEXT_MODEL=deepseek/deepseek-chat-v3-0324:free
+OPENAI_TEXT_MODEL=openrouter/free
 ```
 
 **Key Changes:**

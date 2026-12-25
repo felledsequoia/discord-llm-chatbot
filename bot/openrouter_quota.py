@@ -17,6 +17,10 @@ from datetime import UTC, datetime
 
 logger = logging.getLogger(__name__)
 
+# OpenRouter's own pick among the free models that are up, one that sees when there is a picture.
+# The built-in default: a name that cannot go stale (every ":free" one written here had). [CMV]
+FREE_ROUTER = "openrouter/free"
+
 _QUOTA_MARKERS = ("free-models-per-day", "openrouter_free_tier_daily")
 # Upper bound on a parsed reset time; a bogus header must not bench free rungs for days.
 _MAX_BENCH_S = 26 * 3600.0
@@ -27,8 +31,13 @@ _benched_until = 0.0
 
 
 def is_free_model(provider: str | None, model: str | None) -> bool:
-    """True for an OpenRouter ``:free`` rung, the only kind the daily quota covers."""
-    return str(provider or "").strip().lower() == "openrouter" and str(model or "").strip().lower().endswith(":free")
+    """True for an OpenRouter rung that costs nothing: the only kind the daily quota covers."""
+    return str(provider or "").strip().lower() == "openrouter" and is_free_name(model)
+
+
+def is_free_name(model: str | None) -> bool:
+    name = str(model or "").strip().lower()
+    return name.endswith(":free") or name == FREE_ROUTER
 
 
 def is_quota_error(error: BaseException | str) -> bool:

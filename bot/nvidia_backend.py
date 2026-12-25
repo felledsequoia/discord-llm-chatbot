@@ -9,12 +9,12 @@ Configuration:
 When TEXT_BACKEND=nvidia, users should set:
 - OPENAI_API_KEY=<NVIDIA API key>
 - OPENAI_API_BASE=https://integrate.api.nvidia.com/v1
-- OPENAI_TEXT_MODEL=meta/llama3-70b-instruct
+- OPENAI_TEXT_MODEL=nvidia/nemotron-3.5-lightning-30b-a3b
 
 Or use NVIDIA-specific overrides:
 - NVIDIA_NIM_API_KEY=<NVIDIA API key>
 - NVIDIA_NIM_API_BASE=https://integrate.api.nvidia.com/v1
-- NVIDIA_NIM_TEXT_MODEL=meta/llama3-70b-instruct
+- NVIDIA_NIM_TEXT_MODEL=nvidia/nemotron-3.5-lightning-30b-a3b
 
 References:
 - NVIDIA NIM Documentation: https://docs.nvidia.com/nim/
@@ -31,6 +31,9 @@ from bot.exceptions import APIError
 from bot.utils.logging import get_logger
 
 logger = get_logger(__name__)
+
+# Answered reliably from NVIDIA's free catalogue in December 2026; the Llama 3 it replaces is gone. [CMV]
+DEFAULT_TEXT_MODEL = "nvidia/nemotron-3.5-lightning-30b-a3b"
 
 
 async def generate_nvidia_response(
@@ -78,7 +81,7 @@ async def generate_nvidia_response(
         first_entry = str(raw_ladder).strip().strip('"').split(",", 1)[0].strip()
         ladder_head = first_entry.split("|", 1)[1].strip() if "|" in first_entry else first_entry
 
-    model = ladder_head or config.get("NVIDIA_NIM_TEXT_MODEL") or config.get("OPENAI_TEXT_MODEL") or "meta/llama3-70b-instruct"
+    model = ladder_head or config.get("NVIDIA_NIM_TEXT_MODEL") or config.get("OPENAI_TEXT_MODEL") or DEFAULT_TEXT_MODEL
 
     logger.info(f"🚀 Using NVIDIA NIM backend with configured model/ladder head: {model}")
 
