@@ -37,8 +37,6 @@ def mock_bot():
     bot.config = MagicMock()
     bot.tts_manager = MagicMock()
     bot.loop = asyncio.get_event_loop()
-    bot.context_manager = MagicMock()
-    bot.context_manager.get_context_string = AsyncMock(return_value="Test context")
     return bot
 
 

@@ -3,12 +3,11 @@ Handles multi-user conversation tracking across threads and DMs with privacy con
 """
 
 import asyncio
-import contextlib
 import json
 import os
-from collections import OrderedDict
 from dataclasses import asdict, dataclass, field
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
+from functools import cached_property
 from itertools import takewhile
 from pathlib import Path
 from typing import Any
@@ -16,17 +15,12 @@ from typing import Any
 import discord
 from cryptography.fernet import Fernet, InvalidToken
 
+from bot.atomic_json import read_json_safe, write_json_atomic, write_text_atomic
 from bot.config import load_config as _load_config
 from bot.memory.turn_notes import MAX_NOTES_PER_TURN, MAX_NOTE_CHARS, compact_text, extract_urls, normalize_kind
 from bot.utils.logging import get_logger
 
 logger = get_logger(__name__)
-
-# Bounded LRU cache size for decrypted-content memoization. Fernet decrypt is
-# AES+HMAC (real sync CPU); the same ciphertext is decrypted repeatedly within
-# and across requests inside the history window, so a small bounded cache keyed
-# by ciphertext keeps repeat decrypts cheap without growing unboundedly. [PA]
-DECRYPT_CACHE_MAX_ENTRIES = 512
 
 
 def _load_int_config(key: str, default: int) -> int:
@@ -77,29 +71,14 @@ class MessageEntry:
     urls: list[str] = field(default_factory=list)
     attachments: list[dict[str, Any]] = field(default_factory=list)
     derived: list[dict[str, Any]] = field(default_factory=list)
-
-    def to_dict(self) -> dict[str, Any]:
-        """Convert to dictionary for JSON serialization."""
-        return asdict(self)
-
-    @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> "MessageEntry":
-        """Create from dictionary."""
-        return cls(**data)
-
-
-@dataclass
-class ContextResponse:
-    """Response envelope for context retrieval."""
-
-    response_text: str
-    used_history: list[dict[str, Any]]
-    fallback: bool
+    asker_id: str | None = None  # whom a bot message answers
 
 
 class EnhancedContextManager:
-    """Enhanced contextual conversation manager that tracks multi-user conversations
-    across threads and DMs with privacy controls and encryption.
+    """The last messages of every chat, across channels, threads and DMs.
+
+    Reads come from memory. The file is one encrypted block with the opt-outs beside it, and
+    never holds DMs. Changes happen between two awaits, so only saving needs a lock.
     """
 
     def __init__(
@@ -108,7 +87,6 @@ class EnhancedContextManager:
         filepath: str = "runtime/enhanced_context.json",
         history_window: int | None = None,
         max_token_limit: int = 4000,
-        encryption_key: bytes | None = None,
     ) -> None:
         """Initialize the enhanced context manager.
 
@@ -117,7 +95,6 @@ class EnhancedContextManager:
             filepath: Path to context storage file
             history_window: Max messages per user/channel (from HISTORY_WINDOW env var)
             max_token_limit: Max tokens for context to avoid prompt bloat
-            encryption_key: Key for encrypting stored content
 
         """
         self.bot = bot
@@ -134,35 +111,11 @@ class EnhancedContextManager:
         self.max_messages = _load_int_config("CONTEXT_MAX_MESSAGES", self.history_window)
         self.max_age = timedelta(minutes=_load_int_config("MEM_MAX_AGE_MIN", 240))
 
-        # Initialize encryption
-        if encryption_key:
-            self.cipher = Fernet(encryption_key)
-        else:
-            # Generate or load encryption key
-            key_file = f"{filepath}.key"
-            if os.path.exists(key_file):
-                with open(key_file, "rb") as f:
-                    self.cipher = Fernet(f.read())
-            else:
-                key = Fernet.generate_key()
-                with open(key_file, "wb") as f:
-                    f.write(key)
-                os.chmod(key_file, 0o600)  # Restrict permissions
-                self.cipher = Fernet(key)
-
-        # Bounded LRU memo for _decrypt_content, keyed by ciphertext. Avoids
-        # repeated AES+HMAC work when the same entry is decrypted multiple
-        # times per request and across requests within the history window. [PA]
-        self._decrypt_cache: OrderedDict[str, str] = OrderedDict()
-
         # Storage: {context_key: List[MessageEntry]}
         self.memory: dict[str, list[MessageEntry]] = {}
 
         # Privacy opt-out tracking: {user_id: bool}
         self.privacy_opt_outs: dict[str, bool] = {}
-
-        # Concurrency protection for thread-safe operations
-        self._memory_lock = asyncio.Lock()
 
         # Dirty-flag debounce: append_message() used to do a full-file atomic
         # rewrite + fsync of *every* tracked guild/channel/thread's history on
@@ -171,9 +124,18 @@ class EnhancedContextManager:
         # periodic flush (bot/tasks.py's context_autosave task) and
         # flush-on-shutdown instead of landing synchronously per message. [PA]
         self._dirty = False
+        self._saving = asyncio.Lock()
 
         self._load()
-        logger.info(f"✔ Enhanced context manager initialized [history_window={self.history_window}, encryption=enabled]")
+        logger.info(f"✔ Enhanced context manager initialized [history_window={self.history_window}, chats={len(self.memory)}]")
+
+    @cached_property
+    def _cipher(self) -> Fernet:
+        """The cipher for the file. Its key is made on first use and stays beside the file."""
+        key_path = Path(self.filepath).with_suffix(".key")
+        if not key_path.exists():
+            write_text_atomic(key_path, Fernet.generate_key().decode())
+        return Fernet(key_path.read_bytes())
 
     def _get_context_key(self, message: discord.Message) -> str:
         """Generate context key for message storage."""
@@ -186,200 +148,134 @@ class EnhancedContextManager:
         # Regular channel
         return f"guild_{message.guild.id}_channel_{message.channel.id}"
 
-    def _encrypt_content(self, content: str) -> str:
-        """Encrypt message content."""
-        try:
-            return self.cipher.encrypt(content.encode()).decode()
-        except Exception as e:
-            logger.exception(f"❌ Encryption failed: {e}")
-            return content  # Fallback to unencrypted
-
-    def _decrypt_content(self, encrypted_content: str) -> str:
-        """Decrypt message content (memoized by ciphertext, bounded LRU). [PA]."""
-        cached = self._decrypt_cache.get(encrypted_content)
-        if cached is not None:
-            self._decrypt_cache.move_to_end(encrypted_content)
-            return cached
-
-        try:
-            plaintext = self.cipher.decrypt(encrypted_content.encode()).decode()
-        except (InvalidToken, AttributeError, TypeError, ValueError) as e:
-            # Covers InvalidToken (unencrypted fallback content from the
-            # encrypt path) as well as malformed payloads. [REH]
-            logger.debug(f"Decryption failed, assuming unencrypted: {e}")
-            plaintext = encrypted_content  # Assume it's unencrypted
-
-        self._decrypt_cache[encrypted_content] = plaintext
-        if len(self._decrypt_cache) > DECRYPT_CACHE_MAX_ENTRIES:
-            self._decrypt_cache.popitem(last=False)  # evict oldest [RM]
-        return plaintext
-
     def _load(self) -> None:
-        """Load context from storage file."""
+        """Read the file. Opt-outs first: they must hold even when the chats cannot be read."""
         if self.in_memory_only:
             logger.info("Context storage is in-memory only")
             return
-
+        data = read_json_safe(Path(self.filepath), default={})
+        self.privacy_opt_outs = data.get("privacy_opt_outs", {})
+        if "chats" not in data:
+            return
         try:
-            if os.path.exists(self.filepath):
-                with open(self.filepath, encoding="utf-8") as f:
-                    data = json.load(f)
-
-                # Load message entries
-                for key, entries in data.get("messages", {}).items():
-                    self.memory[key] = [MessageEntry.from_dict(entry) for entry in entries]
-
-                # Load privacy opt-outs
-                self.privacy_opt_outs = data.get("privacy_opt_outs", {})
-
-                logger.info(f"✔ Loaded enhanced context from {self.filepath}")
-            else:
-                logger.info(f"Context file not found at {self.filepath}, starting fresh")
-        except Exception as e:
-            logger.exception(f"❌ Failed to load context: {e}")
-            self.memory = {}
-            self.privacy_opt_outs = {}
+            chats = json.loads(self._cipher.decrypt(data["chats"]))
+            self.memory = {key: [MessageEntry(**entry) for entry in entries] for key, entries in chats.items()}
+        except (InvalidToken, OSError, TypeError, ValueError):
+            logger.exception("❌ Stored chats cannot be read, starting with none")
 
     async def _save(self) -> None:
-        """Save context to storage file with privacy filtering (atomic writes)."""
-        if self.in_memory_only:
-            return
+        """Write everything but the DMs. The copy is made before the first await, so it is consistent."""
+        chats = {key: [vars(entry) for entry in entries] for key, entries in self.memory.items() if not key.startswith("dm_")}
+        opt_outs, text = dict(self.privacy_opt_outs), json.dumps(chats).encode()
+        token = await asyncio.to_thread(self._cipher.encrypt, text)
+        await write_json_atomic(Path(self.filepath), {"privacy_opt_outs": opt_outs, "chats": token.decode()})
 
-        from bot.atomic_json import write_json_atomic
+    async def set_privacy_opt_out(self, user_id: str | int, opt_out: bool = True) -> bool:
+        """Stop or resume storing someone's messages; stopping also forgets the stored ones.
 
-        try:
-            # Filter out DM conversations to enforce privacy
-            filtered_messages = {k: [entry.to_dict() for entry in v] for k, v in self.memory.items() if not k.startswith("dm_")}
-
-            data = {
-                "messages": filtered_messages,
-                "privacy_opt_outs": self.privacy_opt_outs,
-                "metadata": {
-                    "version": "1.0",
-                    "last_updated": datetime.now(UTC).isoformat(),
-                },
-            }
-
-            await write_json_atomic(Path(self.filepath), data)
-
-            # Post-write permission hardening. chmod is a blocking syscall and the
-            # context file may live on a network mount, so keep it off the loop. [PA]
-            with contextlib.suppress(Exception):
-                await asyncio.to_thread(os.chmod, self.filepath, 0o600)
-
-        except Exception as e:
-            logger.exception("Failed to save context: %s", e)
-
-    def set_privacy_opt_out(self, user_id: str, opt_out: bool = True) -> None:
-        """Set privacy opt-out for a user."""
-        self.privacy_opt_outs[str(user_id)] = opt_out
-        # Fire-and-forget async save (sync caller)
-        try:
-            import asyncio
-
-            loop = asyncio.get_event_loop()
-            task = loop.create_task(self._save())
-            task.add_done_callback(
-                lambda t: (
-                    logger.warning(
-                        f"Enhanced context save failed: {t.exception()}",
-                        exc_info=t.exception(),
-                    )
-                    if not t.cancelled() and t.exception()
-                    else None
-                ),
-            )
-        except RuntimeError:
-            # No event loop — skip save (should not happen in normal bot op)
-            pass
+        In effect at once. Returns whether it is on disk too, and so outlives a restart.
+        """
+        user_id = str(user_id)
+        if opt_out:
+            self.privacy_opt_outs[user_id] = True
+            self._forget_person(user_id)
+        else:
+            self.privacy_opt_outs.pop(user_id, None)
+        self._dirty = True
         logger.info(f"Privacy opt-out set for user {user_id}: {opt_out}")
+        return await self.flush_if_dirty()
 
-    def is_privacy_opted_out(self, user_id: str) -> bool:
+    def _forget_person(self, user_id: str) -> None:
+        """Drop someone's messages and the bot's answers to them, in every chat."""
+        self.memory = {key: kept for key, entries in self.memory.items() if (kept := [entry for entry in entries if user_id not in (entry.user_id, entry.asker_id)])}
+
+    def is_privacy_opted_out(self, user_id: str | int) -> bool:
         """Check if user has opted out of context tracking."""
         return self.privacy_opt_outs.get(str(user_id), False)
 
-    async def append_message(self, message: discord.Message, role: str = "user") -> None:
+    async def append_message(self, message: discord.Message, role: str = "user", *, asker: discord.abc.User | None = None) -> None:
         """Append a message to context storage.
 
         Args:
             message: Discord message object
             role: 'user' or 'bot'
+            asker: Whom a bot message answers; if they opted out, it is not stored either
 
         """
-        if self.is_privacy_opted_out(str(message.author.id)):
-            logger.debug(f"Skipping context storage for opted-out user {message.author.id}")
+        if any(person is not None and self.is_privacy_opted_out(person.id) for person in (message.author, asker)):
+            logger.debug("Skipping context storage: opted out")
             return
 
-        async with self._memory_lock:
-            context_key = self._get_context_key(message)
+        context_key = self._get_context_key(message)
 
-            # Truncate content to per-message char limit
-            raw_content = message.content or ""
-            if len(raw_content) > self.max_chars_per_message:
-                raw_content = raw_content[: self.max_chars_per_message]
+        # Truncate content to per-message char limit
+        raw_content = message.content or ""
+        if len(raw_content) > self.max_chars_per_message:
+            raw_content = raw_content[: self.max_chars_per_message]
 
-            # Harvest turn identity so later turns can resolve references to
-            # this message ("the video", an explicit reply, ...). [REH][IV]
-            ref_id: str | None = None
-            try:
-                ref = getattr(message, "reference", None)
-                ref_mid = getattr(ref, "message_id", None) if ref is not None else None
-                ref_id = str(ref_mid) if ref_mid is not None else None
-            except (AttributeError, TypeError, ValueError):
-                ref_id = None
-            try:
-                author = getattr(message, "author", None)
-                author_name = getattr(author, "display_name", None) or getattr(author, "name", "") or ""
-            except (AttributeError, TypeError):
-                author_name = ""
-            try:
-                attachment_descs = [
-                    {
-                        "filename": str(getattr(a, "filename", "") or ""),
-                        "content_type": str(getattr(a, "content_type", "") or ""),
-                        "url": str(getattr(a, "url", "") or ""),
-                    }
-                    for a in (getattr(message, "attachments", None) or [])
-                ]
-            except (AttributeError, TypeError):
-                attachment_descs = []
+        # Harvest turn identity so later turns can resolve references to
+        # this message ("the video", an explicit reply, ...). [REH][IV]
+        ref_id: str | None = None
+        try:
+            ref = getattr(message, "reference", None)
+            ref_mid = getattr(ref, "message_id", None) if ref is not None else None
+            ref_id = str(ref_mid) if ref_mid is not None else None
+        except (AttributeError, TypeError, ValueError):
+            ref_id = None
+        try:
+            author = getattr(message, "author", None)
+            author_name = getattr(author, "display_name", None) or getattr(author, "name", "") or ""
+        except (AttributeError, TypeError):
+            author_name = ""
+        try:
+            attachment_descs = [
+                {
+                    "filename": str(getattr(a, "filename", "") or ""),
+                    "content_type": str(getattr(a, "content_type", "") or ""),
+                    "url": str(getattr(a, "url", "") or ""),
+                }
+                for a in (getattr(message, "attachments", None) or [])
+            ]
+        except (AttributeError, TypeError):
+            attachment_descs = []
 
-            # Create message entry
-            entry = MessageEntry(
-                user_id=str(message.author.id),
-                channel_id=str(message.channel.id),
-                thread_id=str(message.channel.id) if hasattr(message.channel, "parent") and message.channel.parent else None,
-                timestamp=message.created_at.isoformat(),
-                role=role,
-                content=self._encrypt_content(raw_content),
-                guild_id=str(message.guild.id) if message.guild else None,
-                message_id=str(getattr(message, "id", "") or ""),
-                referenced_message_id=ref_id,
-                author_name=str(author_name),
-                urls=extract_urls(raw_content),
-                attachments=attachment_descs,
-            )
+        # Create message entry
+        entry = MessageEntry(
+            user_id=str(message.author.id),
+            channel_id=str(message.channel.id),
+            thread_id=str(message.channel.id) if hasattr(message.channel, "parent") and message.channel.parent else None,
+            timestamp=message.created_at.isoformat(),
+            role=role,
+            content=raw_content,
+            guild_id=str(message.guild.id) if message.guild else None,
+            message_id=str(getattr(message, "id", "") or ""),
+            referenced_message_id=ref_id,
+            author_name=str(author_name),
+            urls=extract_urls(raw_content),
+            attachments=attachment_descs,
+            asker_id=str(asker.id) if asker else None,
+        )
 
-            # Add to memory
-            if context_key not in self.memory:
-                self.memory[context_key] = []
+        # Add to memory
+        if context_key not in self.memory:
+            self.memory[context_key] = []
 
-            self.memory[context_key].append(entry)
+        self.memory[context_key].append(entry)
 
-            # Trim to history window
-            if len(self.memory[context_key]) > self.history_window:
-                self.memory[context_key] = self.memory[context_key][-self.history_window :]
+        # Trim to history window
+        if len(self.memory[context_key]) > self.history_window:
+            self.memory[context_key] = self.memory[context_key][-self.history_window :]
 
-            # Mark dirty instead of writing to disk on every message/reply [PA].
-            # A periodic task (bot/tasks.py context_autosave) and shutdown both
-            # call flush_if_dirty(); in-process reads always hit self.memory
-            # directly, so there's no read-consistency gap -- only a bounded
-            # window of at-most-N-seconds of context that could be lost on an
-            # unclean crash (same tradeoff already accepted for profile autosave).
-            if not self.in_memory_only:
-                self._dirty = True
+        # Mark dirty instead of writing to disk on every message/reply [PA].
+        # A periodic task (bot/tasks.py context_autosave) and shutdown both
+        # call flush_if_dirty(); in-process reads always hit self.memory
+        # directly, so there's no read-consistency gap -- only a bounded
+        # window of at-most-N-seconds of context that could be lost on an
+        # unclean crash (same tradeoff already accepted for profile autosave).
+        if not self.in_memory_only:
+            self._dirty = True
 
-            logger.debug(f"✔ Message stored [context={context_key}, role={role}, user={message.author.id}]")
+        logger.debug(f"✔ Message stored [context={context_key}, role={role}, user={message.author.id}]")
 
     def resolve_key(self, message: Any) -> str:
         """Public wrapper for context-key resolution (for context builders)."""
@@ -403,70 +299,43 @@ class EnhancedContextManager:
             want_user = str(getattr(getattr(message, "author", None), "id", "") or "")
         except (AttributeError, TypeError, ValueError):
             return False
-        async with self._memory_lock:
-            bucket = self.memory.get(context_key)
-            if not bucket:
-                return False
-            target: MessageEntry | None = None
-            if want_id:
-                for entry in reversed(bucket):
-                    if entry.message_id == want_id:
-                        target = entry
-                        break
-            if target is None and want_user:
-                for entry in reversed(bucket):
-                    if entry.role == "user" and entry.user_id == want_user:
-                        target = entry
-                        break
-            if target is None:
-                return False
-            room = max(0, MAX_NOTES_PER_TURN() - len(target.derived))
-            kept = 0
-            for note in (notes or [])[:room]:
-                try:
-                    text = compact_text(str((note or {}).get("text", "")), MAX_NOTE_CHARS())
-                except (AttributeError, TypeError, ValueError):
-                    continue
-                if not text:
-                    continue
-                target.derived.append(
-                    {
-                        "kind": normalize_kind((note or {}).get("kind")),
-                        "label": str((note or {}).get("label", "") or "")[:300],
-                        "text": self._encrypt_content(text),
-                        "chars": len(text),
-                    }
-                )
-                kept += 1
-            if kept and not self.in_memory_only:
-                self._dirty = True
-            return kept > 0
-
-    def _decrypted_turn(self, entry: MessageEntry) -> dict[str, Any]:
-        """Decrypted plain-dict view of one stored turn (for exact-ID lookups)."""
-        return {
-            "message_id": entry.message_id,
-            "referenced_message_id": entry.referenced_message_id,
-            "user_id": entry.user_id,
-            "author_name": entry.author_name,
-            "role": entry.role,
-            "timestamp": entry.timestamp,
-            "channel_id": entry.channel_id,
-            "thread_id": entry.thread_id,
-            "guild_id": entry.guild_id,
-            "content": self._decrypt_content(entry.content),
-            "urls": list(entry.urls or []),
-            "attachments": [dict(a) for a in (entry.attachments or [])],
-            "derived": [
+        bucket = self.memory.get(context_key)
+        if not bucket:
+            return False
+        target: MessageEntry | None = None
+        if want_id:
+            for entry in reversed(bucket):
+                if entry.message_id == want_id:
+                    target = entry
+                    break
+        if target is None and want_user:
+            for entry in reversed(bucket):
+                if entry.role == "user" and entry.user_id == want_user:
+                    target = entry
+                    break
+        if target is None:
+            return False
+        room = max(0, MAX_NOTES_PER_TURN() - len(target.derived))
+        kept = 0
+        for note in (notes or [])[:room]:
+            try:
+                text = compact_text(str((note or {}).get("text", "")), MAX_NOTE_CHARS())
+            except (AttributeError, TypeError, ValueError):
+                continue
+            if not text:
+                continue
+            target.derived.append(
                 {
-                    "kind": str(n.get("kind", "")),
-                    "label": str(n.get("label", "")),
-                    "text": self._decrypt_content(str(n.get("text", ""))),
-                    "chars": int(n.get("chars", 0) or 0),
+                    "kind": normalize_kind((note or {}).get("kind")),
+                    "label": str((note or {}).get("label", "") or "")[:300],
+                    "text": text,
+                    "chars": len(text),
                 }
-                for n in (entry.derived or [])
-            ],
-        }
+            )
+            kept += 1
+        if kept and not self.in_memory_only:
+            self._dirty = True
+        return kept > 0
 
     def get_turn_by_message_id(self, message_id: Any, context_key: str | None = None) -> dict[str, Any] | None:
         """Exact turn lookup by Discord message ID (identity beats embeddings).
@@ -481,11 +350,7 @@ class EnhancedContextManager:
         for key in buckets:
             for entry in reversed(self.memory.get(key, [])):
                 if entry.message_id == want:
-                    try:
-                        return self._decrypted_turn(entry)
-                    except (AttributeError, TypeError, ValueError) as e:
-                        logger.debug(f"Turn decrypt failed for {want}: {e}")
-                        return None
+                    return asdict(entry)
         return None
 
     def get_media_notes_for(self, message_ids: list[Any], context_key: str | None = None) -> dict[str, str]:
@@ -530,17 +395,21 @@ class EnhancedContextManager:
         """Persist to disk if there are unsaved changes; no-op otherwise.
 
         Returns:
-            True if a save was performed, False if there was nothing to flush.
+            True if a save was performed, False if there was nothing to flush or it failed.
 
         """
         if not self._dirty or self.in_memory_only:
             return False
-        async with self._memory_lock:
-            if not self._dirty:  # re-check under lock (a flush may have raced in)
-                return False
-            self._dirty = False
-            await self._save()
-        return True
+        async with self._saving:  # one at a time, or an older copy could land last
+            self._dirty, saved = False, False
+            try:
+                await self._save()
+                saved = True
+            except (OSError, TypeError, ValueError):
+                logger.exception("Failed to save context, will try again")
+            finally:  # also when cancelled: the change is still owed
+                self._dirty = self._dirty or not saved
+        return saved
 
     def _estimate_token_count(self, text: str) -> int:
         """Rough token count estimation (1 token ≈ 4 characters)."""
@@ -633,20 +502,11 @@ class EnhancedContextManager:
         total_tokens = 0
         total_chars = 0
 
-        # Decrypt each entry exactly once, then reuse the plaintext for both
-        # continuation filtering and formatting below. [PA]
-        decrypted_entries = [(entry, self._decrypt_content(entry.content)) for entry in entries]
-
-        # Decrypt derived turn notes once up front (same bounded memo as content).
         derived_texts: dict[int, list[str]] = {}
-        for idx, (entry, _content) in enumerate(decrypted_entries):
+        for idx, entry in enumerate(entries):
             note_lines: list[str] = []
             for note in entry.derived or []:
-                try:
-                    snippet = self._decrypt_content(str((note or {}).get("text", "") or ""))
-                except (AttributeError, TypeError) as exc:
-                    logger.debug(f"Skipping malformed derived note: {exc}")
-                    continue
+                snippet = str((note or {}).get("text", "") or "")
                 if not snippet.strip():
                     continue
                 if len(snippet) > 800:
@@ -661,7 +521,8 @@ class EnhancedContextManager:
 
         # Filter continuation chunks
         filtered = []
-        for idx, (entry, content) in enumerate(decrypted_entries):
+        for idx, entry in enumerate(entries):
+            content = entry.content
             if not content.strip() and idx not in derived_texts:
                 continue  # a picture or voice note without text: nothing to show
             if self.ignore_continuation_chunks:
@@ -673,8 +534,6 @@ class EnhancedContextManager:
         # Process entries in reverse to prioritize recent messages
         for idx, entry, content in reversed(filtered):
             try:
-                # content already decrypted once above; reuse it
-
                 # Format line
                 if entry.role == "bot":
                     line = f"[bot]: {content}"
@@ -710,74 +569,13 @@ class EnhancedContextManager:
         # Reverse back to chronological order
         return "\n".join(reversed(lines))
 
-    async def get_contextual_response(
-        self,
-        message: discord.Message,
-        response_text: str,
-        include_cross_user: bool = True,
-    ) -> ContextResponse:
-        """Generate a contextual response with conversation history.
-
-        Args:
-            message: Discord message being responded to
-            response_text: The bot's response text
-            include_cross_user: Whether to include cross-user context
-
-        Returns:
-            ContextResponse with formatted response and metadata
-
-        """
-        fallback = False
-        used_history = []
-
-        try:
-            # Get conversation context
-            context_entries = self.get_context_for_user(message, include_cross_user)
-
-            if context_entries:
-                # Format context string
-                context_str = self.format_context_string(context_entries)
-
-                # Prepare used_history for response (redact if privacy opted out)
-                used_history = []
-                for entry in context_entries:
-                    if not self.is_privacy_opted_out(entry.user_id):
-                        # Decrypt once, reuse for the length check and preview slice. [PA]
-                        decrypted = self._decrypt_content(entry.content)
-                        preview = decrypted[:100] + "..." if len(decrypted) > 100 else decrypted
-                        history_entry = {
-                            "user_id": entry.user_id,
-                            "role": entry.role,
-                            "timestamp": entry.timestamp,
-                            "content_preview": preview,
-                        }
-                        used_history.append(history_entry)
-
-                logger.debug(f"✔ Context retrieved [entries={len(context_entries)}, tokens≈{self._estimate_token_count(context_str)}]")
-
-        except Exception as e:
-            logger.exception(f"❌ Context retrieval failed: {e}")
-            fallback = True
-            response_text = f"Got you — y'all wild. {response_text}"
-
-        return ContextResponse(response_text=response_text, used_history=used_history, fallback=fallback)
-
     async def reset_context(self, message: discord.Message) -> None:
-        """Reset conversation context for a channel/DM."""
-        context_key = self._get_context_key(message)
-        if context_key in self.memory:
-            del self.memory[context_key]
-            await self._save()
-            logger.info(f"Context reset for {context_key}")
+        """Forget the stored chat of this channel, thread or DM."""
+        self.memory.pop(self._get_context_key(message), None)
+        self._dirty = True
+        await self.flush_if_dirty()
 
-    def get_stats(self) -> dict[str, Any]:
-        """Get context manager statistics."""
-        total_messages = sum(len(entries) for entries in self.memory.values())
-        return {
-            "total_contexts": len(self.memory),
-            "total_messages": total_messages,
-            "privacy_opt_outs": len(self.privacy_opt_outs),
-            "history_window": self.history_window,
-            "encryption_enabled": True,
-            "in_memory_only": self.in_memory_only,
-        }
+    def count_stored(self, message: discord.Message) -> tuple[int, int]:
+        """How many messages of this chat are stored, and how many of them are from the asker."""
+        entries = self.memory.get(self._get_context_key(message), [])
+        return len(entries), sum(entry.user_id == str(message.author.id) for entry in entries)

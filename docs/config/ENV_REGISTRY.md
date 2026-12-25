@@ -26,7 +26,6 @@ Fields:
 | BOT_SPEAKS_ONLY_WHEN_SPOKEN_TO |  |  | unknown | 'True' |  |
 | CHANGE_NICKNAME |  |  | unknown | 'False' |  |
 | COMMAND_PREFIX |  |  | unknown | '!' |  |
-| CONTEXT_FILE_PATH |  |  | unknown | 'runtime/context.json' |  |
 | CUSTOM_SEARCH_API_ENDPOINT |  |  | unknown | '' |  |
 | CUSTOM_SEARCH_API_KEY |  | ✔ | unknown | '' |  |
 | CUSTOM_SEARCH_HEADERS |  |  | unknown | '' |  |

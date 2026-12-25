@@ -24,7 +24,6 @@ def mock_bot():
     bot.user.id = 12345
     bot.user.mention = "<@12345>"
     bot.config = {}
-    bot.context_manager.get_context_string = AsyncMock(return_value="mock context")
     return bot
 
 
@@ -227,7 +226,6 @@ async def test_no_parallelism() -> None:
     # Create router and mock handler
     mock_bot = MagicMock()
     mock_bot.user.id = 12345
-    mock_bot.context_manager.get_context_string = AsyncMock(return_value="context")
 
     router = Router(mock_bot)
     router._handle_image = tracking_handler

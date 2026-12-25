@@ -21,11 +21,6 @@ class FakeProvider:
         ]
 
 
-class FakeContextManager:
-    async def get_context_string(self, message) -> str:
-        return ""
-
-
 class FakeMetrics:
     def __init__(self) -> None:
         self.calls = []
@@ -66,7 +61,6 @@ class FakeBot:
         self.tts_manager = None
         self.loop = asyncio.get_event_loop()
         self.user = types.SimpleNamespace(id=1234567890)
-        self.context_manager = FakeContextManager()
 
 
 class FakeMessage:

@@ -21,7 +21,6 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import pytest
-from cryptography.fernet import Fernet
 
 from bot.action import BotAction
 from bot.memory.enhanced_context_manager import EnhancedContextManager
@@ -104,7 +103,6 @@ def make_ecm(tmp_path):
         bot,
         filepath=str(tmp_path / "enhanced_context.json"),
         history_window=10,
-        encryption_key=Fernet.generate_key(),
     )
 
 
@@ -301,17 +299,16 @@ async def test_reuse_survives_persistence_restart(tmp_path) -> None:
     recent-turn subsystem promises (encrypted file reload)."""
     from bot.memory.enhanced_context_manager import EnhancedContextManager
 
-    key = Fernet.generate_key()
     path = str(tmp_path / "enhanced_context.json")
     mkbot = lambda ecm_path=None: SimpleNamespace(user=FakeAuthor(999, "ronin", bot=True), get_user=lambda uid: None)
-    ecm = EnhancedContextManager(mkbot(), filepath=path, history_window=10, encryption_key=key)
+    ecm = EnhancedContextManager(mkbot(), filepath=path, history_window=10)
     user, guild, channel = FakeAuthor(5, "erin"), FakeGuild(10), FakeChannel(100)
     ref = make_ref_message(user, channel, guild)
     await ecm.append_message(ref, role="user")
     await ecm.attach_derived_notes(ref, [{"kind": "x_video", "label": STATUS_URL, "text": TRANSCRIPT}])
     assert await ecm.flush_if_dirty() is True
 
-    ecm2 = EnhancedContextManager(mkbot(), filepath=path, history_window=10, encryption_key=key)
+    ecm2 = EnhancedContextManager(mkbot(), filepath=path, history_window=10)
     router2 = make_router(ecm2)
     reply = FakeMessage(
         "what did he say?",

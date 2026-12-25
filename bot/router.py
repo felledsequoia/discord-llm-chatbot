@@ -194,7 +194,6 @@ if TYPE_CHECKING:
 
     from bot.core.bot import LLMBot as DiscordBot
 
-    from .command_parser import ParsedCommand
     from .url_classifier import ClassifiedURL
 
 logger = get_logger(__name__)
@@ -3481,7 +3480,6 @@ class Router:
         """Binds flow methods to the instance, allowing for overrides for testing."""
         self._flows: dict[str, Callable[..., Awaitable[Any]]] = {
             "process_text": self._flow_process_text,
-            "process_url": self._flow_process_url,
             "process_audio": self._flow_process_audio,
             "process_attachments": self._flow_process_attachments_multimodal,
             "generate_tts": self._flow_generate_tts,
@@ -3613,7 +3611,6 @@ class Router:
 
         modality_flow_map = {
             InputModality.TEXT_ONLY: ("process_text", lambda h: h(body)),
-            InputModality.GENERAL_URL: ("process_url", lambda h: h(message)),
             InputModality.AUDIO_VIDEO_FILE: ("process_audio", lambda h: h(message)),
             InputModality.SINGLE_IMAGE: (
                 "process_attachments",
@@ -3979,6 +3976,10 @@ class Router:
                 parsed_command = parse_command(message, self.bot)
             except Exception:  # noqa: BLE001
                 parsed_command = None
+            words = clean_content.split(maxsplit=1)
+            if not parsed_command and words and COMMAND_MAP.get(words[0]) is Command.IMG:
+                # The parser skips server commands without a mention, and no cog has this one. [REH]
+                parsed_command = ParsedCommand(command=Command.IMG, cleaned_content=words[1] if len(words) > 1 else "")
             if parsed_command:
                 clean_content = parsed_command.cleaned_content or clean_content
 
@@ -8892,29 +8893,6 @@ class Router:
         lines.append(f"Provider: {provider_name} • Safe: {safesearch.value}")
         return "\n".join(lines).strip()
 
-    async def _flow_process_url(self, url: str, message: discord.Message) -> BotAction:
-        """Processes a URL with smart media ingestion and graceful fallback to scraping."""
-        self.logger.info(f"🌐 Processing URL: {url} (msg_id: {message.id})")
-
-        try:
-            # Use smart media ingestion system
-            if not hasattr(self, "_media_ingestion_manager"):
-                from .media_ingestion import create_media_ingestion_manager
-
-                self._media_ingestion_manager = create_media_ingestion_manager(self.bot)
-
-            return await self._media_ingestion_manager.process_url_smart(url, message)
-
-        except Exception as e:
-            self.logger.error(
-                f"❌ Smart URL processing failed unexpectedly: {e} (msg_id: {message.id})",
-                exc_info=True,
-            )
-            return BotAction(
-                content="⚠️ An unexpected error occurred while processing this URL.",
-                error=True,
-            )
-
     async def _flow_process_audio(self, message: Message) -> BotAction:
         """Stub audio flow to satisfy flow binding. [CA]
         This profile does not implement audio processing here; upstream gates should prevent routing here.
@@ -8931,104 +8909,6 @@ class Router:
             content="🔈 I received an audio input, but audio processing isn't available right now.",
             error=False,
         )
-
-    async def _flow_process_video_url(self, url: str, message: Message) -> BotAction:
-        """Process video URL through STT pipeline and integrate with conversation context."""
-        self.logger.info(f"🎥 Processing video URL: {url} (msg_id: {message.id})")
-
-        try:
-            # Transcribe video URL audio
-            result = await hear_infer_from_url(url)
-
-            transcription = result["transcription"]
-            metadata = result["metadata"]
-
-            # Create enriched context for the LLM
-            video_context = (
-                f"User shared a {metadata['source']} video: '{metadata['title']}' "
-                f"by {metadata['uploader']} (Duration: {metadata['original_duration_s']:.1f}s, "
-                f"processed at {metadata['speedup_factor']}x speed). "
-                f"The following is the audio transcription:\n\n{transcription}"
-            )
-
-            # Get existing conversation context
-            context_str = await self.bot.context_manager.get_context_string(message)
-
-            # Combine video context with conversation history
-            full_context = f"{context_str}\n\n--- VIDEO CONTENT ---\n{video_context}" if context_str else video_context
-
-            # Process through text flow with enriched context
-            prompt = "Please summarize and discuss the key points from this video. Provide insights, analysis, or answer any questions about the content."
-
-            # Use contextual brain inference if available
-            if hasattr(self.bot, "enhanced_context_manager") and self.bot.enhanced_context_manager and os.getenv("USE_ENHANCED_CONTEXT", "true").lower() == "true":
-                try:
-                    from bot.contextual_brain import contextual_brain_infer_simple
-
-                    self.logger.debug(f"🧠🎥 Using contextual brain for video analysis [msg_id={message.id}]")
-
-                    # Add video metadata to enhanced context
-                    video_metadata_context = {
-                        "source": metadata["source"],
-                        "url": metadata["url"],
-                        "title": metadata["title"],
-                        "uploader": metadata["uploader"],
-                        "original_duration_s": metadata["original_duration_s"],
-                        "processed_duration_s": metadata["processed_duration_s"],
-                        "speedup_factor": metadata["speedup_factor"],
-                        "timestamp": metadata["timestamp"],
-                    }
-
-                    # Serialize metadata into a compact extra context block
-                    meta_str = json.dumps(video_metadata_context, ensure_ascii=False)
-                    response_text = await contextual_brain_infer_simple(
-                        message,
-                        video_context,
-                        self.bot,
-                        extra_context=f"Video metadata:\n{meta_str}",
-                        perception_notes=None,
-                        system_prompt=None,
-                    )
-                    return BotAction(content=response_text)
-
-                except Exception as e:  # noqa: BLE001
-                    self.logger.warning(f"Contextual brain inference failed for video, falling back: {e}")
-
-            # Fallback to basic brain inference
-            return await brain_infer(prompt, context=full_context)
-
-        except Exception as e:
-            self.logger.error(
-                f"❌ Video URL processing failed: {e} (msg_id: {message.id})",
-                exc_info=True,
-            )
-            error_msg = str(e).lower()
-
-            # Provide user-friendly error messages
-            if "unsupported url" in error_msg:
-                return BotAction(
-                    content="❌ This URL is not supported. Please use YouTube or TikTok links.",
-                    error=True,
-                )
-            if "video too long" in error_msg:
-                return BotAction(
-                    content="❌ This video is too long to process. Please try a shorter video (max 10 minutes).",
-                    error=True,
-                )
-            if "download failed" in error_msg:
-                return BotAction(
-                    content="❌ Could not download the video. It may be private, unavailable, or region-locked.",
-                    error=True,
-                )
-            if "audio processing failed" in error_msg:
-                return BotAction(
-                    content="❌ Could not process the audio from this video. The audio format may be unsupported.",
-                    error=True,
-                )
-            return BotAction(
-                content="❌ An error occurred while processing the video. Please try again or use a different video.",
-                error=True,
-            )
 
     async def _read_text_files(self, attachments: list[discord.Attachment]) -> str:
         """The text of attached text files. With several, each one gets its name."""

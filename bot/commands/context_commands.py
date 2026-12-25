@@ -1,103 +1,81 @@
-"""Context management commands for the enhanced contextual conversation manager."""
+"""Commands about the chat history: see it, clear it, or stay out of it."""
 
-import discord
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
 from discord.ext import commands
 
-from bot.contextual_brain import create_context_command_handler
-from bot.utils.logging import get_logger
+from bot.core.output import safe_reply
 
-logger = get_logger(__name__)
+if TYPE_CHECKING:
+    from bot.memory.enhanced_context_manager import EnhancedContextManager
+
+HELP = """🧠 **Chat history**
+I store the last {window} messages of each chat, so I can follow the conversation.
+• `!context_stats`: what I have stored of this chat
+• `!context_reset`: forget this chat
+• `!privacy_optout`: delete your messages and stop storing new ones
+• `!privacy_optin`: store them again
+
+**Where it is kept**
+• Server chats: on disk, encrypted. DMs: in memory only, gone when I restart.
+• Long-term memories are separate: see `!memories-show` and `!memory-disable`.
+• Admins can keep copies of their own: the server archive, and the dashboard, which includes DMs."""
 
 
 class ContextCommands(commands.Cog):
-    """Commands for managing conversation context and privacy settings."""
+    """What the bot has stored of a chat, and how to make it forget."""
 
-    def __init__(self, bot) -> None:
+    def __init__(self, bot: commands.Bot) -> None:
         self.bot = bot
-        self.context_handlers = create_context_command_handler(bot)
-        logger.info("✔ Context commands loaded")
+
+    @property
+    def _history(self) -> EnhancedContextManager:
+        return self.bot.enhanced_context_manager
 
     @commands.command(name="context_reset", aliases=["reset_context", "clear_context"])
     async def context_reset(self, ctx: commands.Context) -> None:
-        """Reset the conversation context for this channel/DM."""
-        try:
-            response = await self.context_handlers["context_reset"](ctx.message)
-            await ctx.reply(response, mention_author=False)
-            logger.info(f"✔ Context reset requested by {ctx.author.id} in {ctx.channel.id}")
-        except Exception as e:
-            logger.exception(f"❌ Context reset failed: {e}")
-            await ctx.reply("❌ Failed to reset context.", mention_author=False)
+        """Forget the stored messages of this channel, thread or DM."""
+        await self._history.reset_context(ctx.message)
+        await safe_reply(ctx.message, "🧹 Done, I forgot this chat. I can still read what is on Discord itself, for example when you reply to an older message.")
 
     @commands.command(name="context_stats", aliases=["ctx_stats"])
     async def context_stats(self, ctx: commands.Context) -> None:
-        """Show context manager statistics."""
-        try:
-            response = await self.context_handlers["context_stats"](ctx.message)
-            await ctx.reply(response, mention_author=False)
-            logger.info(f"✔ Context stats requested by {ctx.author.id}")
-        except Exception as e:
-            logger.exception(f"❌ Context stats failed: {e}")
-            await ctx.reply("❌ Failed to get context stats.", mention_author=False)
+        """Show what is stored of this chat."""
+        stored, theirs = self._history.count_stored(ctx.message)
+        choice = "stored (`!privacy_optout` stops that)"
+        if self._history.is_privacy_opted_out(ctx.message.author.id):
+            choice = "not stored, you opted out (`!privacy_optin` undoes that)"
+        await safe_reply(
+            ctx.message,
+            f"📊 **This chat**\n• Stored: {stored} of at most {self._history.history_window} messages, {theirs} of them yours\n"
+            f"• I use a message for {self._history.max_age.total_seconds() / 60:.0f} minutes\n• Your messages are {choice}",
+        )
 
     @commands.command(name="privacy_optout", aliases=["opt_out", "no_context"])
     async def privacy_optout(self, ctx: commands.Context) -> None:
-        """Opt out of conversation context tracking."""
-        try:
-            response = await self.context_handlers["privacy_optout"](ctx.message)
-            await ctx.reply(response, mention_author=False)
-            logger.info(f"✔ Privacy opt-out by {ctx.author.id}")
-        except Exception as e:
-            logger.exception(f"❌ Privacy opt-out failed: {e}")
-            await ctx.reply("❌ Failed to process privacy opt-out.", mention_author=False)
+        """Delete your messages from the chat history and stop storing new ones."""
+        saved = await self._history.set_privacy_opt_out(ctx.message.author.id)
+        await safe_reply(
+            ctx.message,
+            "🔒 Done. I deleted your messages, and my answers to them, from my chat history, and I won't store new ones. So I may not know what you said a moment ago.\n"
+            "This does not cover what is on Discord itself (I can still read the chat there), long-term memories (`!memory-disable`) or copies that admins keep "
+            "(server archive, dashboard). `!privacy_optin` undoes it." + ("" if saved else "\n⚠️ I could not save your choice, so it only lasts until I restart."),
+        )
 
     @commands.command(name="privacy_optin", aliases=["opt_in", "enable_context"])
     async def privacy_optin(self, ctx: commands.Context) -> None:
-        """Opt back into conversation context tracking."""
-        try:
-            response = await self.context_handlers["privacy_optin"](ctx.message)
-            await ctx.reply(response, mention_author=False)
-            logger.info(f"✔ Privacy opt-in by {ctx.author.id}")
-        except Exception as e:
-            logger.exception(f"❌ Privacy opt-in failed: {e}")
-            await ctx.reply("❌ Failed to process privacy opt-in.", mention_author=False)
+        """Have your messages stored in the chat history again."""
+        await self._history.set_privacy_opt_out(ctx.message.author.id, opt_out=False)
+        await safe_reply(ctx.message, "✔ Done, I store your messages in my chat history again.")
 
     @commands.command(name="context_help", aliases=["ctx_help"])
     async def context_help(self, ctx: commands.Context) -> None:
-        """Show help for context management commands."""
-        help_text = """
-**🧠 Enhanced Context Management Commands**
-
-**Context Control:**
-• `!context_reset` - Reset conversation history for this channel/DM
-• `!context_stats` - Show context manager statistics
-
-**Privacy Controls:**
-• `!privacy_optout` - Opt out of conversation context tracking
-• `!privacy_optin` - Opt back into conversation context tracking
-
-**Features:**
-✔ **Multi-user conversations** - Tracks context across users in shared channels
-✔ **Privacy-first** - DMs are never saved to disk, opt-out available
-✔ **Encrypted storage** - All content encrypted at rest
-✔ **Smart context** - Includes relevant conversation history in responses
-✔ **Configurable** - History window controlled by `HISTORY_WINDOW` env var
-
-**Environment Variables:**
-• `HISTORY_WINDOW` - Max messages per user/channel (default: 10)
-• `USE_ENHANCED_CONTEXT` - Enable enhanced context (default: true)
-• `IN_MEMORY_CONTEXT_ONLY` - Keep context in memory only (default: false)
-        """
-
-        embed = discord.Embed(
-            title="🧠 Enhanced Context Management",
-            description=help_text.strip(),
-            color=0x00FF00,
-        )
-
-        await ctx.reply(embed=embed, mention_author=False)
+        """Explain the chat history and its commands."""
+        await safe_reply(ctx.message, HELP.format(window=self._history.history_window))
 
 
-async def setup(bot) -> None:
+async def setup(bot: commands.Bot) -> None:
     """Set up context commands."""
     await bot.add_cog(ContextCommands(bot))
-    logger.info("✔ Context commands cog loaded")

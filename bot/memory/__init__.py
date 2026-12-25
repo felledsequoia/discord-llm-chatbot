@@ -5,7 +5,6 @@ from .archive_distiller import (
     start_memory_distiller,
     stop_memory_distiller,
 )
-from .context_manager import ContextManager
 from .identity import is_self_recall_intent, resolve_memory_subject_user_id
 from .profiles import (
     get_profile,
@@ -47,7 +46,6 @@ from .turn_notes import (
 )
 
 __all__ = [
-    "ContextManager",
     "KIND_AUDIO",
     "KIND_DOCUMENT",
     "KIND_IMAGE",

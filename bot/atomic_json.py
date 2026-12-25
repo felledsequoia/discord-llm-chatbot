@@ -45,6 +45,28 @@ def _target_mode(path: Path) -> int:
         return _DEFAULT_MODE
 
 
+def write_text_atomic(path: Path, text: str) -> None:
+    """Write *text* to *path* in one step; a new file is readable by its owner only. Blocks."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    # Use tempfile on same filesystem so os.replace() is atomic
+    fd, tmp_path = tempfile.mkstemp(dir=str(path.parent), prefix=f".{path.name}.tmp")
+    try:
+        # Keep the target's mode (default 0600). mkstemp asks for 0600, but
+        # on ACL filesystems (Synology synoacl) new files inherit 0777, and
+        # os.replace() would then reset a chmod'd file on every save.
+        os.fchmod(fd, _target_mode(path))
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp_path, str(path))
+    except Exception:
+        # Clean up temp file on failure
+        with contextlib.suppress(OSError):
+            os.unlink(tmp_path)
+        raise
+
+
 async def write_json_atomic(path: Path, data: Any) -> None:
     """Atomically write *data* as JSON to *path*.
 
@@ -61,31 +83,7 @@ async def write_json_atomic(path: Path, data: Any) -> None:
     lock = await _get_lock(str(path.resolve()))
 
     async with lock:
-        path = Path(path)  # re-resolve in case it changed
-        path.parent.mkdir(parents=True, exist_ok=True)
-
-        loop = asyncio.get_running_loop()
-
-        def _do_write() -> None:
-            # Use tempfile on same filesystem so os.replace() is atomic
-            fd, tmp_path = tempfile.mkstemp(dir=str(path.parent), prefix=f".{path.name}.tmp")
-            try:
-                # Keep the target's mode (default 0600). mkstemp asks for 0600, but
-                # on ACL filesystems (Synology synoacl) new files inherit 0777, and
-                # os.replace() would then reset a chmod'd file on every save.
-                os.fchmod(fd, _target_mode(path))
-                with os.fdopen(fd, "w", encoding="utf-8") as f:
-                    json.dump(data, f, indent=2, ensure_ascii=False)
-                    f.flush()
-                    os.fsync(f.fileno())
-                os.replace(tmp_path, str(path))
-            except Exception:
-                # Clean up temp file on failure
-                with contextlib.suppress(OSError):
-                    os.unlink(tmp_path)
-                raise
-
-        await loop.run_in_executor(None, _do_write)
+        await asyncio.to_thread(lambda: write_text_atomic(path, json.dumps(data, indent=2, ensure_ascii=False)))
 
 
 def read_json_safe(path: Path, default: Any = None) -> Any:

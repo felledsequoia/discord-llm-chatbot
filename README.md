@@ -33,8 +33,7 @@
   * Image & video generation with provider budgeting, safety filtering, job management, artifact caching, and cost tracking.
   * Provider ladder: Together.ai → Novita.ai (image *generation/editing*); NVIDIA NIM additionally serves text-to-image only, not editing — its hosted GenAI endpoint only accepts 3 canned demo images, not arbitrary uploads. OpenRouter is **not** in this ladder: verified against its live catalogue that every model capable of image output is paid, so there is currently no free img2img fallback to default to (adding one back requires a specific, deliberately chosen paid model, not a bare capability claim).
   * Self-healing free-model auto-discovery (separate from the ladder above): polls OpenRouter's catalogue for live `:free` vision-**understanding** and text models, liveness-probes each candidate, quarantines hard failures, and ranks survivors by parameter size (largest first, undisclosed-size frontier models kept mid-tier rather than penalized). These models describe/analyze images (VL analysis via `see.py`) or generate text — none of them generate or edit images.
-  * Slash commands: `/image`, `/imgedit`, `/video`, `/vidref`.
-  * Conversational editing: mention the bot with `edit: <prompt>` (or reply to an image), no slash command needed — same orchestrator/safety/budget path as `/imgedit` (Together/Novita only), including its `-seed`/`-steps`/`-strength`/`-guidance`/`-negative`/`-provider`/`-use` flags.
+  * Conversational editing: mention the bot with `edit: <prompt>` (or reply to an image) — orchestrator/safety/budget path (Together/Novita only), with the `-seed`/`-steps`/`-strength`/`-guidance`/`-negative`/`-provider`/`-use` flags.
 * **Voice & Speech**
   * **TTS** via Kokoro (local, G2P-based) with phoneme vocabulary loading, IPA-based assets, and engine abstraction.
   * **STT** orchestrator with multi-provider support (local whisper cascade, caching, confidence thresholds).
@@ -186,7 +185,7 @@ flowchart TD
         T_THREAD["thread_tail: conversation history in threads"]
         IMPL_ANCHOR["implicit_anchor: resolved reply targets"]
         RAG_SEARCH["RAG hybrid_search (vector + keyword)"]
-        CTX["context_manager + enhanced_context_manager"]
+        CTX["enhanced_context_manager: rolling chat history"]
     end
 
     TF --> MEM
@@ -327,7 +326,7 @@ flowchart TD
     %% ── Storage ────────────────────────────────────────────────
     subgraph Storage["Files / Storage"]
         KB["kb/ + chroma_db/ (RAG vectors)"]
-        CTXSTORE["context.json + enhanced_context.json"]
+        CTXSTORE["enhanced_context.json"]
         CACHE_STT_FILES["cache/stt_* + cache/video_audio + cache/youtube_transcripts"]
         PROF["user_profiles/ + server_profiles/"]
         VDATA["vision_data/ + logs/"]
@@ -361,7 +360,7 @@ flowchart TD
 
 Entrypoint: `run.py` → `bot.main:run_bot()` → `asyncio.run(main_with_cleanup())` → `LLMBot.start()` → `setup_hook()`.
 
-Commands autoload in `LLMBot.setup_hook()` via `bot.commands.__init__:setup_commands()`; vision slash commands via `discord.app_commands`. Config is `.env`-driven with hot-reload via filesystem watcher.
+Commands load in `LLMBot.setup_hook()` from the `COMMAND_COGS` list in `bot/core/bot.py`; a cog that is not listed there does not exist for users. Config is `.env`-driven with hot-reload via filesystem watcher.
 
 ---
 
@@ -527,11 +526,7 @@ Python port of [SaucyBot](https://github.com/Sn0wCrack/saucybot-discord)'s link 
 * Context & privacy: `!context_reset`, `!context_stats`, `!privacy_optout`, `!privacy_optin`
 * Admin/Config: `!reload-config`, `!config-status`, `!alert`, `!rag <subcommand>`
 * Janitor: `!janitor run`, `!janitor status`
-* Server Archive: `!archive search <query>`, `!archive stats`
-
-**Slash (vision)**
-
-* `/image`, `/imgedit`, `/video`, `/vidref` (enable `VISION_ENABLED=true` and provider key(s)).
+* Server Archive: `!archive-search <query>`, `!archive-status`, `!archive-sync`
 
 ---
 
@@ -547,7 +542,7 @@ Python port of [SaucyBot](https://github.com/Sn0wCrack/saucybot-discord)'s link 
 * **Health**
   * SLO monitor: latency percentiles for text/STT/vision flows.
   * Resource monitor: CPU/RAM/low-resource mode support.
-  * Maintenance diagnostics: `!diagnostics` for runtime state.
+  * Runtime state: `!status` (admin).
 
 ---
 

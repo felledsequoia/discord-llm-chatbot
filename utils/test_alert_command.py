@@ -48,7 +48,7 @@ def test_cog_registration():
     print("\n=== Testing Cog Registration ===")
 
     try:
-        from bot.core.bot import module_definitions
+        from bot.core.bot import COMMAND_COGS as module_definitions
 
         # Check if AdminAlertCommands is in module definitions
         admin_alert_found = False

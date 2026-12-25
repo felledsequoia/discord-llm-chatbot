@@ -40,7 +40,21 @@ def guild_message():
 
 
 @pytest.mark.asyncio
-async def test_feature_gate_blocks_image_generation_before_command_handler(router, guild_message, monkeypatch) -> None:
+@pytest.mark.parametrize("typed", ["!img a robot in space", "!image a robot in space", "<@999> !img a robot in space", "<@999> !image a robot in space"])
+async def test_img_is_answered_with_and_without_a_mention(router, guild_message, typed) -> None:
+    """No cog has these commands, so handing them over to the cogs meant silence."""
+    guild_message.content = typed
+    router._handle_img_command = AsyncMock(return_value="a picture")
+
+    assert await router.dispatch_message(guild_message) == "a picture"
+    parsed, message = router._handle_img_command.await_args.args
+    assert (parsed.cleaned_content, message) == ("a robot in space", guild_message)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("typed", ["!img a robot in space", "<@999> !img a robot in space"])
+async def test_feature_gate_blocks_image_generation_before_command_handler(router, guild_message, monkeypatch, typed) -> None:
+    guild_message.content = typed
     router._handle_img_command = AsyncMock()
     monkeypatch.setattr(
         "bot.router.is_server_feature_enabled",
@@ -102,7 +116,6 @@ async def test_feature_gate_blocks_disabled_stt_before_attachment_flow(router, m
 
 @pytest.mark.asyncio
 async def test_feature_gate_blocks_disabled_web_extraction_before_url_flow(router, monkeypatch) -> None:
-    router._flows["process_url"] = AsyncMock()
     message = SimpleNamespace(
         id=4,
         content="check this https://example.com/article",
@@ -120,13 +133,10 @@ async def test_feature_gate_blocks_disabled_web_extraction_before_url_flow(route
 
     assert isinstance(result, ResponseMessage)
     assert "web extraction is disabled" in result.text.lower()
-    router._flows["process_url"].assert_not_called()
 
 
 @pytest.mark.asyncio
 async def test_feature_gate_blocks_disabled_x_extraction_before_url_flow(router, monkeypatch) -> None:
-    router._flows["process_url"] = AsyncMock()
-
     class _Typing:
         async def __aenter__(self):
             return self
@@ -152,4 +162,3 @@ async def test_feature_gate_blocks_disabled_x_extraction_before_url_flow(router,
 
     assert isinstance(result, ResponseMessage)
     assert "x/twitter extraction is disabled" in result.text.lower()
-    router._flows["process_url"].assert_not_called()

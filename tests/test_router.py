@@ -198,7 +198,6 @@ async def test_alert_delegates_without_custom_parse(mock_parse_command, router, 
     ("modality", "flow_key", "expected_output"),
     [
         (InputModality.TEXT_ONLY, "process_text", "Processed text"),
-        (InputModality.GENERAL_URL, "process_url", "Processed URL"),
         (InputModality.AUDIO_VIDEO_FILE, "process_audio", "Processed audio"),
         (InputModality.SINGLE_IMAGE, "process_attachments", "Processed attachments"),
         (InputModality.PDF_DOCUMENT, "process_attachments", "Processed attachments"),
@@ -215,9 +214,6 @@ async def test_modality_flows(
 ) -> None:
     """Verify that each input modality is routed to the correct processing flow."""
     mock_parse_command.return_value = ParsedCommand(command=Command.CHAT, cleaned_content="Test content")
-
-    if modality == InputModality.GENERAL_URL:
-        mock_message.content = "https://example.com"
 
     # Mock the specific flow method in the _flows dictionary
     mock_flow_method = AsyncMock(return_value=expected_output)

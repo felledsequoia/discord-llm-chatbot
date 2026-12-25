@@ -13,7 +13,6 @@
 | `CACHE_SINGLE_FLIGHT_ENABLE` | `true` | Enable or disable cache single flight. |
 | `CHANGE_NICKNAME` | `False` | Should the bot auto-update its nickname? |
 | `COMMAND_PREFIX` | `!` | Configuration for command prefix. |
-| `CONTEXT_FILE_PATH` | `context.json` | For production, restrict permissions on this file (e.g., chmod 600) to protect contents. |
 | `CUSTOM_SEARCH_API_ENDPOINT` | `—` | API setting for custom search endpoint. |
 | `CUSTOM_SEARCH_API_KEY` | `—` | API setting for custom search key. |
 | `CUSTOM_SEARCH_HEADERS` | `—` | Configuration for custom search headers. |

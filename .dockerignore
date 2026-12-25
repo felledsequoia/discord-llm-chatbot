@@ -46,6 +46,8 @@ docs
 # Large data files (will be mounted as volumes)
 context.json
 enhanced_context.json
+enhanced_context.json.key
+enhanced_context.key
 chroma_db
 user_profiles
 server_profiles

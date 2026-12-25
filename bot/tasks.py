@@ -363,33 +363,24 @@ class TaskManager:
         logger.info("Profile auto-save task started")
 
     async def _start_context_autosave(self) -> None:
-        """Periodically flush ContextManager/EnhancedContextManager to disk. [PA]
+        """Save the chat history every few seconds, if it changed. [PA]
 
-        Both managers used to write a full-file atomic rewrite (+fsync) to disk
-        on every single message -- now append() just marks an in-memory dirty
-        flag (reads always come from memory, never disk, so nothing needs the
-        write to land synchronously). This task is what actually gets the dirty
-        data onto disk, on a much shorter interval than profile autosave since
-        losing conversational context on a crash is more noticeable than losing
-        a few minutes of profile updates.
+        A new message only marks it as changed: reads come from memory, so no reply waits
+        for the disk. The interval is much shorter than for profiles, because a crash that
+        loses the running chat is noticed more than one that loses a profile update.
         """
         cfg = load_config()
         interval_seconds = cfg.get("CONTEXT_AUTOSAVE_INTERVAL_SECONDS", 20)
 
         @tasks.loop(seconds=interval_seconds)
         async def context_autosave() -> None:
-            """Flush context managers if there are unsaved changes."""
+            """Save the chat history if there are unsaved changes."""
             try:
                 current_cfg = load_config()
                 target_seconds = current_cfg.get("CONTEXT_AUTOSAVE_INTERVAL_SECONDS", 20)
                 if target_seconds != context_autosave.current_interval:
                     context_autosave.change_interval(seconds=target_seconds)
                     context_autosave.current_interval = target_seconds
-
-                context_manager = getattr(self.bot, "context_manager", None)
-                if context_manager is not None:
-                    with contextlib.suppress(Exception):
-                        await context_manager.flush_if_dirty()
 
                 enhanced_context_manager = getattr(self.bot, "enhanced_context_manager", None)
                 if enhanced_context_manager is not None:

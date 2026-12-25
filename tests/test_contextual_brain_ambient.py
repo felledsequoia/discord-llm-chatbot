@@ -12,7 +12,7 @@ normal replies with no local context still get the rolling buffer, unchanged.
 
 from __future__ import annotations
 
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -28,9 +28,6 @@ def _mock_bot_with_rolling_buffer(history_text: str) -> MagicMock:
     ecm = MagicMock()
     ecm.get_context_for_user = MagicMock(return_value=[{"role": "user", "content": history_text}])
     ecm.format_context_string = MagicMock(return_value=history_text)
-    ecm.get_contextual_response = AsyncMock(
-        return_value=MagicMock(response_text="ok", used_history=[], fallback=False),
-    )
     bot.enhanced_context_manager = ecm
     return bot
 
@@ -67,7 +64,7 @@ async def test_ambient_local_context_excludes_rolling_buffer() -> None:
             extra_context=TOPIC_B_AMBIENT_CONTEXT,
         )
 
-    assert result == "ok"
+    assert result == "response"
     assert "topic A" not in captured["prompt"]
     assert "topic B" in captured["prompt"]
     assert "[Message to respond to]" in captured["prompt"]
@@ -94,6 +91,6 @@ async def test_normal_reply_without_local_context_still_uses_rolling_buffer() ->
             extra_context=None,
         )
 
-    assert result == "ok"
+    assert result == "response"
     assert "topic A" in captured["prompt"]
     bot.enhanced_context_manager.format_context_string.assert_called_once()

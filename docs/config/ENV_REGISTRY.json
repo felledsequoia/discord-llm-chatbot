@@ -104,19 +104,6 @@
       "valid_values": null
     },
     {
-      "key": "CONTEXT_FILE_PATH",
-      "group": "CORE",
-      "description": "",
-      "required": false,
-      "sensitive": false,
-      "type": "unknown",
-      "default": "'runtime/context.json'",
-      "all_defaults": [
-        "'runtime/context.json'"
-      ],
-      "valid_values": null
-    },
-    {
       "key": "CUSTOM_SEARCH_API_ENDPOINT",
       "group": "CORE",
       "description": "",

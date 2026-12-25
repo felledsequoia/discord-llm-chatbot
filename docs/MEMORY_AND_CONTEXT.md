@@ -31,7 +31,7 @@ This guide explains how the bot manages conversation context (ephemeral), user m
 - **Conversation Context (Ephemeral):**
   - The rolling window of most recent messages included when generating an AI response.
   - Controlled by `HISTORY_WINDOW` (turns); turns older than `MEM_MAX_AGE_MIN` (minutes) are left out.
-  - Can be restricted to in-RAM only (no log files) with `IN_MEMORY_CONTEXT_ONLY`.
+  - Kept by `bot/memory/enhanced_context_manager.py` in `enhanced_context.json`: one encrypted block, its key beside it in `enhanced_context.key`, readable by the owner only. DMs are never written there. With `IN_MEMORY_CONTEXT_ONLY=true` nothing is written.
 
 - **User Memory (Persistent):**
   - A small set of salient facts about a user (e.g., preferences, roles, recurring requests).
@@ -46,12 +46,14 @@ This guide explains how the bot manages conversation context (ephemeral), user m
 
 ## Configuration Keys
 
+- **HISTORY_WINDOW** (int)
+  - How many messages of each chat are stored. Default: `10`.
+
 - **MAX_CONTEXT_MESSAGES** (int)
-  - Maximum number of most-recent messages kept in the model context.
-  - Typical values: `20–60`. Default example: `30`.
+  - Default for `AMBIENT_REPLY_CONTEXT_MESSAGES`: how many messages an unprompted reply reads from the channel.
 
 - **IN_MEMORY_CONTEXT_ONLY** (bool)
-  - If `true`, store conversation context only in memory; no disk logs are written.
+  - If `true`, store conversation context only in memory; no chat file or key is written.
   - Use for higher privacy or ephemeral environments.
 
 - **MAX_USER_MEMORY** (int)
@@ -87,15 +89,16 @@ This guide explains how the bot manages conversation context (ephemeral), user m
 ## Behavior and Lifecycle
 
 - **Context Window**
-  - On each message, collect up to `MAX_CONTEXT_MESSAGES` most-recent exchanges.
-  - Respect `IN_MEMORY_CONTEXT_ONLY`: if true, skip file writes for conversation logs.
+  - Each message is stored at once in memory, up to `HISTORY_WINDOW` per chat; a background task saves changes to disk every few seconds, and shutdown saves them too.
 
 - **User/Server Memory Updates**
   - On relevant events (new stable preferences, repeated patterns), update memory stores.
   - A background or scheduled task flushes changes at `MEMORY_SAVE_INTERVAL`.
 
 - **Privacy Controls**
-  - Set `IN_MEMORY_CONTEXT_ONLY=true` to disable writing conversation logs to disk.
+  - `!context_reset` forgets the chat it is sent in. `!privacy_optout` deletes the sender's messages and the bot's answers to them from every chat, and stores no new ones; `!privacy_optin` undoes it. `!context_stats` shows what is stored. All of them save at once.
+  - They cover the chat history only. Long-term memories have `!memory-disable`; the server archive and the dashboard's copy of DMs belong to the admins.
+  - Set `IN_MEMORY_CONTEXT_ONLY=true` to disable writing the chat history to disk.
   - Keep `MAX_*` values conservative to reduce data retention.
 
 - **Resource Management** [RM]

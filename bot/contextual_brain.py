@@ -44,13 +44,13 @@ async def contextual_brain_infer(
             complements recent conversation, it must not substitute for it.
 
     Returns:
-        Dict containing response_text, used_history, and fallback status
+        Dict containing response_text and fallback status
 
     """
     logger.debug(f"🧠 Contextual brain inference starting [msg_id={message.id}, cross_user={include_cross_user}]")
 
     # Default response structure
-    response_data = {"response_text": "", "used_history": [], "fallback": False}
+    response_data = {"response_text": "", "fallback": False}
 
     try:
         # Get bot instance from message if not provided
@@ -254,21 +254,8 @@ async def contextual_brain_infer(
         # Generate AI response
         ai_response = await brain_infer(contextual_prompt, system_prompt=system_prompt)
 
-        # Get contextual response with metadata
-        context_response = await bot.enhanced_context_manager.get_contextual_response(
-            message=message,
-            response_text=(ai_response.content if hasattr(ai_response, "content") else str(ai_response)),
-            include_cross_user=include_cross_user,
-        )
-
-        # Build response data
-        response_data = {
-            "response_text": context_response.response_text,
-            "used_history": context_response.used_history,
-            "fallback": context_response.fallback,
-        }
-
-        logger.debug(f"✔ Contextual brain inference complete [fallback={context_response.fallback}]")
+        response_data["response_text"] = ai_response.content if hasattr(ai_response, "content") else str(ai_response)
+        logger.debug("✔ Contextual brain inference complete")
 
     except Exception as e:
         logger.error(f"❌ Contextual brain inference failed: {e}", exc_info=True)
@@ -284,14 +271,12 @@ async def contextual_brain_infer(
                 # brain_infer already provided a user-friendly error message
                 response_data = {
                     "response_text": response_text,
-                    "used_history": [],
                     "fallback": True,
                 }
             else:
                 # Normal fallback response
                 response_data = {
                     "response_text": f"Got you — y'all wild. {response_text}",
-                    "used_history": [],
                     "fallback": True,
                 }
             logger.info("✅ Fallback to basic inference successful")
@@ -316,7 +301,6 @@ async def contextual_brain_infer(
 
             response_data = {
                 "response_text": error_message,
-                "used_history": [],
                 "fallback": True,
             }
             logger.info(f"📢 Providing user-friendly error message: {error_message}")
@@ -357,51 +341,3 @@ async def contextual_brain_infer_simple(
         system_prompt=system_prompt,
     )
     return result["response_text"]
-
-
-def create_context_command_handler(bot: "LLMBot"):
-    """Create command handlers for context management.
-
-    Args:
-        bot: Bot instance
-
-    Returns:
-        Dict of command handlers
-
-    """
-
-    async def handle_context_reset(message: discord.Message) -> str:
-        """Reset conversation context."""
-        if bot.enhanced_context_manager:
-            await bot.enhanced_context_manager.reset_context(message)
-            return "✔ Conversation context has been reset."
-        return "❌ Enhanced context manager not available."
-
-    async def handle_context_stats(message: discord.Message) -> str:
-        """Get context manager statistics."""
-        if bot.enhanced_context_manager:
-            stats = bot.enhanced_context_manager.get_stats()
-            return (
-                f"📊 Context Stats:\n"
-                f"• Total contexts: {stats['total_contexts']}\n"
-                f"• Total messages: {stats['total_messages']}\n"
-                f"• Privacy opt-outs: {stats['privacy_opt_outs']}\n"
-                f"• History window: {stats['history_window']}\n"
-                f"• Encryption: {'✔' if stats['encryption_enabled'] else '❌'}"
-            )
-        return "❌ Enhanced context manager not available."
-
-    async def handle_privacy_optout(message: discord.Message, opt_out: bool = True) -> str:
-        """Handle privacy opt-out/opt-in."""
-        if bot.enhanced_context_manager:
-            bot.enhanced_context_manager.set_privacy_opt_out(message.author.id, opt_out)
-            action = "opted out of" if opt_out else "opted into"
-            return f"✔ You have been {action} conversation context tracking."
-        return "❌ Enhanced context manager not available."
-
-    return {
-        "context_reset": handle_context_reset,
-        "context_stats": handle_context_stats,
-        "privacy_optout": lambda msg: handle_privacy_optout(msg, True),
-        "privacy_optin": lambda msg: handle_privacy_optout(msg, False),
-    }

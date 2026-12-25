@@ -30,7 +30,6 @@ from bot.memory import (
     stop_memory_distiller,
     stop_memory_service,
 )
-from bot.memory.context_manager import ContextManager
 from bot.memory.curator import strip_user_mentions
 from bot.memory.enhanced_context_manager import EnhancedContextManager
 from bot.memory.thread_tail import (
@@ -145,6 +144,28 @@ def log_commands_setup(
     console.print(panel)
 
 
+# Every module in bot/commands that is loaded, and its cog. A cog that is not listed here has no commands.
+COMMAND_COGS = (
+    ("test_cmds", "TestCommands"),
+    ("memory_cmds", "MemoryCommands"),
+    ("context_commands", "ContextCommands"),
+    ("tts_cmds", "TTSCommands"),
+    ("config_commands", "ConfigCommands"),
+    ("operator_commands", "OperatorCommands"),
+    ("janitor_commands", "JanitorCommands"),
+    ("video_commands", "VideoCommands"),
+    ("rag_commands", "RAGCommands"),
+    ("search_commands", "SearchCommands"),
+    ("news_commands", "NewsCommands"),
+    ("reminder_commands", "ReminderCommands"),
+    ("screenshot_commands", "ScreenshotCommands"),
+    ("image_upgrade_commands", "ImageUpgradeCommands"),
+    ("admin_alert_commands", "AdminAlertCommands"),
+    ("archive_commands", "ArchiveCommands"),
+    ("memory_extended_cmds", "ExtendedMemoryCommands"),
+)
+
+
 class LLMBot(commands.Bot):
     """Main bot class that extends the base Bot class with LLM capabilities."""
 
@@ -202,12 +223,7 @@ class LLMBot(commands.Bot):
         # Rich console for enhanced command setup logging
         self.console = Console()
 
-        self.context_manager = ContextManager(
-            self,
-            filepath=self.config.get("CONTEXT_FILE_PATH", "context.json"),
-            max_messages=self.config.get("MAX_CONTEXT_MESSAGES", 10),
-        )
-        # Enhanced context manager for multi-user conversation tracking
+        # The last messages of every chat
         self.enhanced_context_manager = EnhancedContextManager(
             self,
             filepath=self.config.get("ENHANCED_CONTEXT_FILE_PATH", "enhanced_context.json"),
@@ -1032,14 +1048,14 @@ class LLMBot(commands.Bot):
         """Compatibility shim — delegated to MessageProcessor."""
         await self.message_processor._process_user_messages(user_id)
 
+    async def _remember_answer(self, sent: discord.Message | None, asker: discord.abc.User) -> None:
+        """Add a message the bot just sent to the chat history, as an answer to ``asker``."""
+        if self.enhanced_context_manager and sent:
+            await self.enhanced_context_manager.append_message(sent, role="bot", asker=asker)
+
     async def _process_single_message(self, message: discord.Message) -> None:
         """Process a single message through the full pipeline."""
         try:
-            # Append message to context (both managers for backward compatibility)
-            if self.context_manager:
-                self.context_manager.append(message)
-
-            # Enhanced context tracking for multi-user conversations
             if self.enhanced_context_manager:
                 await self.enhanced_context_manager.append_message(message, role="user")
 
@@ -1365,9 +1381,6 @@ class LLMBot(commands.Bot):
         initial = self._build_stream_embed(f"⏳ {first_label}", style=style, step=0, max_steps=max_steps)
 
         sent = await message.reply(content="", embeds=[initial], mention_author=True)
-        # Track in enhanced context
-        if self.enhanced_context_manager:
-            await self.enhanced_context_manager.append_message(sent, role="bot")
 
         tick_ms = int(self.config.get("STREAMING_TICK_MS", 750))
 
@@ -1612,10 +1625,10 @@ class LLMBot(commands.Bot):
                     voice_id = getattr(res, "message_id", None) or getattr(res.message, "id", None)
                     with suppress(Exception):
                         await asyncio.to_thread(voice_transcripts.remember, voice_id, _orig_content)
-                    if self.enhanced_context_manager and res.message:
+                    if res.message:
                         with suppress(Exception):
                             res.message.content = _orig_content or ""
-                        await self.enhanced_context_manager.append_message(res.message, role="bot")
+                        await self._remember_answer(res.message, message.author)
                     self.logger.info(
                         "voice:native.ok",
                         extra={**base_extra, "event": "voice.native.ok"},
@@ -1908,9 +1921,7 @@ class LLMBot(commands.Bot):
                             f"dispatch:edit.ok | discord_msg_id={getattr(sent_message, 'id', None)} embeds={embed_count} files={file_count}",
                             extra={**base_extra, "event": "dispatch.edit.ok"},
                         )
-                        # Track bot response in enhanced context manager
-                        if self.enhanced_context_manager and sent_message:
-                            await self.enhanced_context_manager.append_message(sent_message, role="bot")
+                        await self._remember_answer(sent_message, message.author)
                     else:
                         # Remove placeholder if present, then send a proper reply with desired target
                         if target_message:
@@ -1976,9 +1987,7 @@ class LLMBot(commands.Bot):
                             extra={**base_extra, "event": "dispatch.send.ok"},
                         )
 
-                        # Track bot response in enhanced context manager
-                        if self.enhanced_context_manager and sent_message:
-                            await self.enhanced_context_manager.append_message(sent_message, role="bot")
+                        await self._remember_answer(sent_message, message.author)
             except discord.errors.HTTPException as e:
                 if e.code == _DISCORD_ERR_UNKNOWN_MESSAGE:
                     # Trigger message was deleted: degrade to a plain channel message.
@@ -1996,9 +2005,7 @@ class LLMBot(commands.Bot):
                         f"dispatch:ok | discord_msg_id={getattr(sent_message, 'id', None)} embeds={embed_count} files={file_count}",
                         extra={**base_extra, "event": "dispatch.send.ok"},
                     )
-                    # Track bot response in enhanced context manager
-                    if self.enhanced_context_manager and sent_message:
-                        await self.enhanced_context_manager.append_message(sent_message, role="bot")
+                    await self._remember_answer(sent_message, message.author)
                 else:
                     # Everything else, including _DISCORD_ERR_INVALID_FORM_BODY: log and
                     # propagate. Content-length 50035 cannot reach here (every chunk is
@@ -2274,8 +2281,7 @@ class LLMBot(commands.Bot):
                         },
                     )
 
-                if self.enhanced_context_manager and sent:
-                    await self.enhanced_context_manager.append_message(sent, role="bot")
+                await self._remember_answer(sent, message.author)
             except discord.errors.HTTPException as e:
                 with suppress(Exception):
                     self.logger.error(
@@ -2760,32 +2766,12 @@ class LLMBot(commands.Bot):
         """Load command extensions using Rich visual reporting."""
         import importlib
 
-        # Define command modules and their corresponding cog classes
-        module_definitions = [
-            ("test_cmds", "TestCommands"),
-            ("memory_cmds", "MemoryCommands"),
-            ("tts_cmds", "TTSCommands"),
-            ("config_commands", "ConfigCommands"),
-            ("operator_commands", "OperatorCommands"),
-            ("janitor_commands", "JanitorCommands"),
-            ("video_commands", "VideoCommands"),
-            ("rag_commands", "RAGCommands"),
-            ("search_commands", "SearchCommands"),
-            ("news_commands", "NewsCommands"),
-            ("reminder_commands", "ReminderCommands"),
-            ("screenshot_commands", "ScreenshotCommands"),
-            ("image_upgrade_commands", "ImageUpgradeCommands"),
-            ("admin_alert_commands", "AdminAlertCommands"),
-            ("archive_commands", "ArchiveCommands"),
-            ("memory_extended_cmds", "ExtendedMemoryCommands"),
-        ]
-
         command_modules = []  # List of (module_name, success_status)
         command_cogs = []  # List of (cog_name, success_status)
         loaded_modules = {}  # Store successfully loaded modules
 
         # Phase 1: Import command modules
-        for module_name, cog_class_name in module_definitions:
+        for module_name, cog_class_name in COMMAND_COGS:
             try:
                 self.logger.debug(f"Importing {module_name}...")
                 module = importlib.import_module(f"bot.commands.{module_name}")

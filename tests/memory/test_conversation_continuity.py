@@ -24,7 +24,6 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from cryptography.fernet import Fernet
 
 from bot.contextual_brain import contextual_brain_infer_simple
 from bot.memory.enhanced_context_manager import EnhancedContextManager
@@ -103,7 +102,6 @@ def make_ecm(tmp_path, history_window: int = 10) -> EnhancedContextManager:
         bot,
         filepath=str(tmp_path / "enhanced_context.json"),
         history_window=history_window,
-        encryption_key=Fernet.generate_key(),
     )
 
 
@@ -551,10 +549,9 @@ async def test_large_transcript_is_bounded_but_identifiable(tmp_path) -> None:
 
 @pytest.mark.asyncio
 async def test_restart_round_trip_retains_turn_metadata(tmp_path) -> None:
-    key = Fernet.generate_key()
     bot = SimpleNamespace(user=FakeAuthor(999, "ronin", bot=True), get_user=lambda uid: None)
     path = str(tmp_path / "enhanced_context.json")
-    ecm = EnhancedContextManager(bot, filepath=path, history_window=10, encryption_key=key)
+    ecm = EnhancedContextManager(bot, filepath=path, history_window=10)
     user, guild, channel = FakeAuthor(11, "hank"), FakeGuild(10), FakeChannel(100)
 
     msg1 = FakeMessage(f"@ronin transcribe {X_URL}", user, channel, guild, mentions=[bot.user])
@@ -562,7 +559,7 @@ async def test_restart_round_trip_retains_turn_metadata(tmp_path) -> None:
     await ecm.attach_derived_notes(msg1, [{"kind": "x_video", "label": X_URL, "text": TRANSCRIPT}])
     assert await ecm.flush_if_dirty() is True
 
-    ecm2 = EnhancedContextManager(bot, filepath=path, history_window=10, encryption_key=key)
+    ecm2 = EnhancedContextManager(bot, filepath=path, history_window=10)
     revived = ecm2.get_turn_by_message_id(msg1.id)
     assert revived is not None, "turn identity lost across restart"
     assert revived["urls"] == [X_URL]

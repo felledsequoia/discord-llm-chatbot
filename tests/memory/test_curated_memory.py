@@ -1028,7 +1028,6 @@ async def test_no_raw_transcript_is_injected_into_prompt(tmp_path) -> None:
 @pytest.mark.asyncio
 async def test_bot_message_handling_does_not_await_slow_chroma_writes(monkeypatch) -> None:
     bot = LLMBot.__new__(LLMBot)
-    bot.context_manager = SimpleNamespace(append=lambda message: None)
     bot.enhanced_context_manager = AsyncMock()
     bot._message_is_command = AsyncMock(return_value=False)
     bot.router = SimpleNamespace(

@@ -34,6 +34,7 @@ COMMAND_MAP = {
     "!rag status": Command.RAG_STATUS,
     "!alert": Command.ALERT,
     "!img": Command.IMG,
+    "!image": Command.IMG,
 }
 
 

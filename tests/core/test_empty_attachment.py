@@ -28,7 +28,6 @@ def router(mock_bot):
     router = Router(mock_bot)
     router._flows = {
         "process_text": AsyncMock(return_value="AI response for text"),
-        "process_url": AsyncMock(return_value="AI response for URL"),
         "process_audio": AsyncMock(return_value="AI response for audio"),
         "process_attachments": AsyncMock(return_value="AI response for attachment"),
         "generate_tts": AsyncMock(return_value="/tmp/audio.wav"),

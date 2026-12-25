@@ -458,7 +458,6 @@ def _build_config(env_getter: Callable[[str, str | None], str | None]) -> dict[s
             _clean_env_value(env_getter("MEMORY_DISTILLER_EXCLUDE_BOT_MESSAGES", None)),
             True,
         ),
-        "CONTEXT_FILE_PATH": env_getter("CONTEXT_FILE_PATH", "runtime/context.json"),
         "MAX_CONTEXT_MESSAGES": _max_context_messages,
         # Ambient (unprompted) reply background-history depth. Defaults to
         # MAX_CONTEXT_MESSAGES so it can be tuned independently later without

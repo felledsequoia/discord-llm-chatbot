@@ -19,7 +19,6 @@ def mock_config():
     """Provide a minimal test configuration."""
     return {
         "DISCORD_TOKEN": "test_token",
-        "CONTEXT_FILE_PATH": "test_context.json",
         "MAX_CONTEXT_MESSAGES": 10,
         "ENHANCED_CONTEXT_FILE_PATH": "test_enhanced_context.json",
         "MAX_CONTEXT_TOKENS": 4000,
@@ -41,7 +40,6 @@ def test_bot(mock_config, mock_intents, monkeypatch):
     monkeypatch.setattr("bot.commands.rag_commands.get_hybrid_search", AsyncMock())
     with (
         patch("bot.core.bot.load_system_prompts", return_value={}),
-        patch("bot.core.bot.ContextManager"),
         patch("bot.core.bot.EnhancedContextManager"),
     ):
         bot = LLMBot(

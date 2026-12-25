@@ -1642,34 +1642,6 @@
     "coercions": [],
     "sensitivity": "normal"
   },
-  "CONTEXT_FILE_PATH": {
-    "uses": [
-      {
-        "key": "CONTEXT_FILE_PATH",
-        "source": "getenv",
-        "file": "bot/config.py",
-        "line": 241,
-        "default": "'runtime/context.json'",
-        "coerced_as": null,
-        "notes": null
-      },
-      {
-        "key": "CONTEXT_FILE_PATH",
-        "source": "getenv",
-        "file": "build/lib/bot/config.py",
-        "line": 212,
-        "default": "'runtime/context.json'",
-        "coerced_as": null,
-        "notes": null
-      }
-    ],
-    "count": 2,
-    "defaults": [
-      "'runtime/context.json'"
-    ],
-    "coercions": [],
-    "sensitivity": "normal"
-  },
   "MAX_CONTEXT_MESSAGES": {
     "uses": [
       {

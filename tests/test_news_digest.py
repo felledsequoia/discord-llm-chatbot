@@ -444,7 +444,7 @@ def test_digest_config_reads_env(key, raw, expected):
 
 
 def test_news_cog_is_registered_in_loader():
-    """A cog absent from module_definitions never loads at runtime."""
+    """A cog absent from COMMAND_COGS never loads at runtime."""
     from pathlib import Path
 
     source = Path("bot/core/bot.py").read_text()
