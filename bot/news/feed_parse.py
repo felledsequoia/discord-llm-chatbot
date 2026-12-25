@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from urllib.parse import urlparse
 
 from bs4 import BeautifulSoup
-from lxml import etree
+from lxml import etree  # ty: ignore[missing-module-member]  C module without type info
 
 from bot.utils.logging import get_logger
 

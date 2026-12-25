@@ -112,11 +112,7 @@ class VisionIntentRouter:
         context = self._extract_message_context(message, parsed_command)
 
         self.logger.debug(
-            "Analyzing message for routing",
-            user_id=context.user_id,
-            content_length=len(context.content),
-            has_attachments=context.has_attachments,
-            is_slash_command=context.is_slash_command,
+            f"Analyzing message for routing | user={context.user_id} chars={len(context.content)} attachments={context.has_attachments} slash={context.is_slash_command}",
         )
 
         # Check if Vision is globally disabled

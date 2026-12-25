@@ -92,7 +92,7 @@ Default: 1024×1024
 
 ### **Provider Architecture**
 
-**Fixed Novita.ai Adapter** (`/bot/vision/providers/novita_adapter.py`):
+**Fixed Novita.ai Adapter** (`NovitaPlugin` in `/bot/vision/unified_adapter.py`):
 - ✅ Correct endpoint: `/v3/async/qwen-image-txt2img`
 - ✅ Simple payload format: `{"prompt": str, "size": str}`
 - ✅ Proper polling with query parameter: `?task_id={id}`

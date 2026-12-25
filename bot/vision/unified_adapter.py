@@ -2715,7 +2715,7 @@ class UnifiedVisionAdapter:
                 try:
                     # Submit with endpoint if supported (Novita), otherwise default
                     if hasattr(provider, "submit") and endpoint and provider_name == "novita":
-                        task_id = await provider.submit(normalized_request, endpoint)
+                        task_id = await provider.submit(normalized_request, endpoint)  # ty: ignore[too-many-positional-arguments]  only Novita takes one
                     else:
                         task_id = await provider.submit(normalized_request)
 

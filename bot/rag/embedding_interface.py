@@ -155,7 +155,7 @@ class SentenceTransformerEmbedding(EmbeddingInterface):
 
     def _load_sentence_transformer_sync(self) -> None:
         """Synchronous loader that can safely import and initialize the model off-thread."""
-        from sentence_transformers import SentenceTransformer
+        from sentence_transformers import SentenceTransformer  # ty: ignore[import-not-found]  optional
 
         # Check if model exists locally first
         local_path = self._get_local_model_path()

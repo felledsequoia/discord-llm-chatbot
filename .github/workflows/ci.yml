@@ -33,6 +33,9 @@ jobs:
       - name: Format check (ruff)
         run: uv run ruff format --check .
 
+      - name: Calls and imports that would crash (ty)
+        run: uvx ty@1.5.0 check bot
+
       - name: Repo hygiene
         run: uv run python utils/check_repo_hygiene.py
 

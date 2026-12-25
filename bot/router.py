@@ -197,10 +197,7 @@ if TYPE_CHECKING:
 logger = get_logger(__name__)
 X_STT_PROBE_TIMEOUT_DEFAULT_S = 150.0
 
-try:
-    from .video_ingest import DEFAULT_SPEEDUP as _DEFAULT_VIDEO_SPEEDUP
-except Exception:  # noqa: BLE001
-    _DEFAULT_VIDEO_SPEEDUP = 1.5
+_DEFAULT_VIDEO_SPEEDUP = 1.5
 
 X_STT_MIN_TIMEOUT_S = 120.0
 X_TEXT_TIMEOUT_S = 8.0  # tweet text fetch for the video route
@@ -3717,32 +3714,6 @@ class Router:
                 if not raw_content.strip() and len(text_out.split()) < 5:
                     text_out = (text_out + " auto generated caption.").strip()
                 return ResponseMessage(content=text_out, text=text_out, audio_path=audio_path)
-
-            att = attachments[0]
-            content_type = (getattr(att, "content_type", "") or "").lower()
-            filename = getattr(att, "filename", "") or ""
-            if content_type.startswith("image/"):
-                image_bytes = await att.read()
-                caption = await see_infer(
-                    image_data=image_bytes,
-                    prompt=f"User uploaded an image with the prompt: '{raw_content}'",
-                    mime_type=content_type,
-                )
-                brain_input = f"User uploaded an image with the prompt: '{raw_content}'. The image contains: {caption}"
-                response_text = await brain_infer(brain_input)
-                return ResponseMessage(content=response_text, text=response_text)
-
-            # Treat everything else as a document upload
-            suffix = Path(filename).suffix or ""
-            with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
-                tmp_path = Path(tmp.name)
-            await att.save(tmp_path)
-            doc_content = await self._process_document(str(tmp_path), suffix)
-            prompt = f"DOCUMENT CONTENT:\n---\n{doc_content}\n---\n\nUSER'S PROMPT: {raw_content}"
-            response_text = await brain_infer(prompt)
-            with suppress(Exception):
-                os.remove(str(tmp_path))
-            return ResponseMessage(content=response_text, text=response_text)
 
         if "process_text" in self._flows:
             try:

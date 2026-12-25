@@ -2,10 +2,6 @@
 
 This package exposes minimal utilities used by tests (`has_image_attachments`,
 `get_image_urls`) and re-exports `setup_command_error_handler`.
-
-For backward compatibility, we also lazily expose `BotEventHandler` from the
-legacy sibling module `bot/events.py` via `__getattr__` so that
-`from bot.events import BotEventHandler` works if needed.
 """
 
 from .command_error_handler import setup_command_error_handler
@@ -43,29 +39,8 @@ def get_image_urls(message) -> list:
     return urls
 
 
-def __getattr__(name: str):
-    """Lazy export for symbols that live in the legacy `bot/events.py` module.
-
-    Avoids circular import between the package `bot.events` and the sibling
-    module file `bot/events.py` that historically defined `BotEventHandler`.
-    """
-    if name == "BotEventHandler":
-        import importlib.util
-        from pathlib import Path
-
-        events_py = Path(__file__).resolve().parent.parent / "events.py"
-        spec = importlib.util.spec_from_file_location("bot.events_legacy", str(events_py))
-        if spec and spec.loader:
-            mod = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(mod)
-            return getattr(mod, name)
-        raise AttributeError(name)
-    raise AttributeError(name)
-
-
 __all__ = [
     "get_image_urls",
     "has_image_attachments",
     "setup_command_error_handler",
-    # 'BotEventHandler' is provided lazily via __getattr__
 ]

@@ -472,7 +472,6 @@ class STTManager:
                 word_timestamps=False,
                 task="transcribe",
                 language=None,
-                cpu_threads=_CPU_THREADS,
             )
             return " ".join(segment.text for segment in segments)
 

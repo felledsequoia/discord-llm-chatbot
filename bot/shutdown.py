@@ -322,10 +322,7 @@ class GracefulShutdown:
                     # Close any database connections or resources
                     if hasattr(search_engine, "close"):
                         try:
-                            if asyncio.iscoroutinefunction(search_engine.close):
-                                await asyncio.wait_for(search_engine.close(), timeout=5.0)
-                            else:
-                                search_engine.close()
+                            await asyncio.wait_for(search_engine.close(), timeout=5.0)
                             logger.debug("RAG search engine closed")
                         except TimeoutError:
                             logger.warning("RAG search engine close timed out")

@@ -64,6 +64,18 @@ dev = [
     "bandit>=1.8.0",
 ]
 
+# Only the rules that mean "this call or import fails when it runs". They found about 20 real
+# crashes in code the tests mocked away; the other rules are mostly noise here. [REH]
+[tool.ty.rules]
+all = "ignore"
+import-not-found = "error"
+invalid-await = "error"
+missing-argument = "error"
+missing-module-member = "error"
+too-many-positional-arguments = "error"
+unknown-argument = "error"
+unused-coroutine = "error"
+
 [tool.ruff]
 target-version = "py311"
 line-length = 220

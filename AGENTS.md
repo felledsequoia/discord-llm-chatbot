@@ -13,6 +13,7 @@
 - `uv run -m pytest tests/test_router.py::test_name -v` — run one test.
 - `uv run -m pytest -k "ambient or router" -q` — run tests matching a keyword.
 - `uv run ruff check .` and `uv run ruff format .` — lint/format.
+- `uvx ty@1.5.0 check bot` — finds calls and imports that would crash (under 1 s; add `--python "$UV_PROJECT_ENVIRONMENT"` when that is set).
 - `uv run bandit -q -r bot` — security scan.
 - `uv run playwright install chromium` — required once for screenshot/web flows.
 

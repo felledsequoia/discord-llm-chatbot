@@ -13,7 +13,6 @@ This document describes the comprehensive router speed overhaul implemented to r
 - **Bounded Concurrency**: Separate pools for LIGHT, NETWORK, HEAVY workloads
 - **Single-Flight Deduplication**: Prevent duplicate external calls
 - **Adaptive Budgets**: Per-family soft budgets and hard deadlines with route switching
-- **Edit Coalescing**: ≥ EDIT_COALESCE_MIN_MS between edits to reduce chat noise
 
 ## Architecture Components
 
@@ -150,29 +149,7 @@ OCR_GLOBAL_DEADLINE_MS=45000
 OCR_BATCH_DEADLINE_MS=15000
 ```
 
-### 6. Edit Coalescing (`edit_coalescer.py`)
-
-**Purpose**: Reduce chat noise with intelligent message editing
-
-**Features**:
-- Minimum interval enforcement between Discord message edits
-- Text-only flow silencing (no streaming status cards)
-- Streaming preservation for heavy work (media, OCR, STT)
-- Edit batching and coalescing for rapid updates
-- Session management with cleanup and finalization
-
-**Key Classes**:
-- `EditCoalescer`: Main edit management system
-- `StreamingEligibility`: Enum for streaming eligibility reasons
-- `EditCoalesceState`: Per-message session state tracking
-
-**Configuration**:
-```env
-EDIT_COALESCE_MIN_MS=700
-EDIT_COALESCE_MAX_DELAY_MS=2000
-```
-
-### 7. Dual Sink Logging (`logging_enforcer.py`)
+### 6. Dual Sink Logging (`logging_enforcer.py`)
 
 **Purpose**: Rich console + structured JSON logging with startup enforcement
 
@@ -190,7 +167,7 @@ EDIT_COALESCE_MAX_DELAY_MS=2000
 
 **Frozen Key Set**: `ts, level, name, subsys, guild_id, user_id, msg_id, event, detail`
 
-### 8. Optimized Router (`optimized_router.py`)
+### 7. Optimized Router (`optimized_router.py`)
 
 **Purpose**: Main integration point for all speed optimizations
 
@@ -201,7 +178,6 @@ EDIT_COALESCE_MAX_DELAY_MS=2000
 - Bounded concurrency pool assignment
 - Single-flight caching integration
 - Budget management with route switching
-- Edit coalescing for streaming responses
 - Comprehensive instrumentation and metrics
 
 **Key Classes**:
@@ -219,7 +195,7 @@ Message → Basic Classification → Sequential Processing → Multiple Response
 ### After Optimization  
 ```
 Message → SSOT Gate → Fast Classification (≤30ms) → Plan → Bounded Pools → 
-Single-Flight Cache Check → Budget-Managed Execution → Edit Coalescing → Single Response
+Single-Flight Cache Check → Budget-Managed Execution → Single Response
 ```
 
 ## Tweet Flow Optimization
@@ -259,7 +235,6 @@ Single-Flight Cache Check → Budget-Managed Execution → Edit Coalescing → S
 - Route switch counts and reasons
 - Pool utilization and saturation
 - Budget violations and deadline exceeded
-- Edit coalescing efficiency
 
 **HTTP Client Metrics**:
 - Connection pool utilization
@@ -296,8 +271,6 @@ TWEET_FLOW_ENABLED=true
 TWEET_CACHE_TTL_S=86400
 TWEET_SYNDICATION_TOTAL_DEADLINE_MS=2000
 
-# Edit Coalescing
-EDIT_COALESCE_MIN_MS=700
 
 # Single-Flight Caching
 CACHE_SINGLE_FLIGHT_ENABLE=true
