@@ -19,6 +19,8 @@ import asyncio
 import json
 import os
 import time
+from dataclasses import dataclass
+from functools import partial
 from types import SimpleNamespace
 from datetime import UTC, datetime
 from typing import Any
@@ -28,6 +30,7 @@ import httpx
 from bot import openrouter_quota, reasoning_policy
 from bot.utils.logging import get_logger
 
+from .hedge import first_reply
 from .registry import ALLOWED_TOOL_NAMES, execute_tool, get_registry
 from bot.core.refusals import is_refusal
 from bot.public_output import SAFE_FALLBACK_MESSAGE
@@ -52,6 +55,16 @@ DEFAULT_TIMEOUT_S = 90.0
 DEFAULT_CALL_TIMEOUT_S = 20.0
 # Do not start another candidate with less than this left. [CMV]
 MIN_NEXT_CALL_S = 5.0
+
+# A model silent for this long gets a rival: the same request also goes to a NIM
+# rung, and the first reply wins. Of 432 live calls (Dec 15-25) half answered in
+# 2.1s, but one in ten needed over 8s and 4% hung until the cap above. The NIM rung
+# answers the same request in 1.3s (max 3.6s of 15).
+# Env: TOOLS_HEDGE_AFTER_S, 0 = off. [PA][REH]
+DEFAULT_HEDGE_AFTER_S = 5.0
+# NIM calls are free and have no daily quota. A second OpenRouter call would cost
+# money, or spend the shared ":free" quota twice for one message. [CMV]
+_HEDGE_PROVIDER = "nvidia"
 
 # Budget for tool output appended during one turn (the persona prompt and
 # history are excluded: the persona alone is ~16k chars). [PA]
@@ -480,6 +493,64 @@ async def _bounded_create(client: Any, kwargs: dict[str, Any], deadline: float, 
     return await asyncio.wait_for(client.chat.completions.create(**kwargs), timeout=budget)
 
 
+@dataclass
+class _Candidates:
+    """The models that can still answer this message; ``models[0]`` is asked first. [REH][PA]"""
+
+    client: Any
+    models: list[str]
+    provider: str
+    deadline: float
+    call_cap: float
+    hedge_after: float
+
+    async def reply(self, request: dict[str, Any], iteration: int) -> Any | None:
+        """Response of the first model that gives one, which then leads ``models``.
+
+        None when no model or no time is left, so the caller falls back to the
+        ordinary flow.
+        """
+        while self.models:
+            won = await first_reply(partial(self._ask, request, iteration), self.models[0], self._rival(), self.hedge_after)
+            if won:
+                lead, response = won
+                self.models[:] = [lead, *(m for m in self.models if m != lead)]
+                return response
+            if _call_budget(self.deadline) <= MIN_NEXT_CALL_S:
+                return None
+            if self.models:
+                logger.info("tools.model_fallback next=%s", self.models[0])
+        return None
+
+    def _rival(self) -> str | None:
+        """The NIM rung to ask as well when ``models[0]`` is slow; None if hedging is off."""
+        if self.hedge_after <= 0:
+            return None
+        return next((m for m in self.models[1:] if _split_entry(m, self.provider)[0] == _HEDGE_PROVIDER and not _is_hung(m, self.provider)), None)
+
+    async def _ask(self, request: dict[str, Any], iteration: int, model: str) -> Any | None:
+        """One call, cut off at the per-call cap. A model that fails leaves ``models``."""
+        full_window = _call_budget(self.deadline, cap=self.call_cap) >= self.call_cap
+        try:
+            return await _bounded_create(self.client, {**request, "model": model}, self.deadline, cap=self.call_cap)
+        except TimeoutError:
+            logger.warning("tools.completion_timeout iteration=%d model=%s", iteration, model)
+            if full_window:
+                _bench_hung(model, self.provider)
+            self._drop(model)
+        except Exception as exc:  # [REH] provider 404/429, or no tool support  # noqa: BLE001
+            logger.warning("tools.completion_failed iteration=%d model=%s error=%s", iteration, model, exc)
+            quota_spent = openrouter_quota.is_quota_error(exc) and _is_free_entry(model, self.provider)
+            if quota_spent:
+                openrouter_quota.note_quota_exhausted(exc)
+            self._drop(model, every_free=quota_spent)
+        return None
+
+    def _drop(self, model: str, every_free: bool = False) -> None:
+        """Forget a failed model; ``every_free`` also drops all that share its daily quota. [REH][PA]"""
+        self.models[:] = [m for m in self.models if m != model and not (every_free and _is_free_entry(m, self.provider))]
+
+
 async def _force_answer(
     client: Any,
     model: str,
@@ -581,6 +652,7 @@ async def run_tool_conversation(
     max_iterations = int(config.get("TOOLS_MAX_ITERATIONS", DEFAULT_MAX_ITERATIONS))
     timeout_s = float(config.get("TOOLS_TIMEOUT_S", DEFAULT_TIMEOUT_S))
     call_cap = float(config.get("TOOLS_CALL_TIMEOUT_S") or os.getenv("TOOLS_CALL_TIMEOUT_S") or DEFAULT_CALL_TIMEOUT_S)
+    hedge_after = float(config.get("TOOLS_HEDGE_AFTER_S") or os.getenv("TOOLS_HEDGE_AFTER_S") or DEFAULT_HEDGE_AFTER_S)
     deadline = time.monotonic() + timeout_s
 
     try:
@@ -592,61 +664,35 @@ async def run_tool_conversation(
         logger.warning("tools.no_model_configured")
         return None
     client = _routing_client(client, config, timeout_s)
-    provider = _provider_of(config)
 
     messages = _build_messages(prompt, system_prompt or _default_system_prompt(config), context)
     base_size = _transcript_size(messages)
-    schemas = get_registry().schemas()
     max_tokens = config.get("MAX_RESPONSE_TOKENS", 1000)
     extra_body = _reasoning_extra_body(config)
+    request: dict[str, Any] = {
+        "messages": messages,
+        "tools": get_registry().schemas(),
+        "tool_choice": "auto",
+        "max_tokens": max_tokens,
+        "stream": False,
+    }
+    if extra_body:
+        request["extra_body"] = extra_body
 
     models = _model_candidates(config, model)
     if not models:
         logger.info("tools.no_usable_model reason=openrouter_free_quota")
         return None
+    candidates = _Candidates(client, models, _provider_of(config), deadline, call_cap, hedge_after)
     refusal_retried = False
     for iteration in range(max_iterations):
         if time.monotonic() >= deadline:
             logger.warning("tools.deadline_exceeded iteration=%d", iteration)
             return None
-        response = None
-        while response is None:
-            model = models[0]
-            full_window = _call_budget(deadline, cap=call_cap) >= call_cap
-            try:
-                create_kwargs: dict[str, Any] = {
-                    "model": model,
-                    "messages": messages,
-                    "tools": schemas,
-                    "tool_choice": "auto",
-                    "max_tokens": max_tokens,
-                    "stream": False,
-                }
-                if extra_body:
-                    create_kwargs["extra_body"] = extra_body
-                response = await _bounded_create(client, create_kwargs, deadline, cap=call_cap)
-            except TimeoutError:
-                # One model hung past the per-call cap: try the next candidate while
-                # budget remains. Budget spent (tool deadline or ambient request
-                # deadline): stop so the caller falls back to the ordinary flow. [REH]
-                logger.warning("tools.completion_timeout iteration=%d model=%s", iteration, model)
-                if full_window:
-                    _bench_hung(model, provider)
-                models.pop(0)
-                if not models or _call_budget(deadline) <= MIN_NEXT_CALL_S:
-                    return None
-                logger.info("tools.model_fallback next=%s reason=timeout", models[0])
-                continue
-            except Exception as exc:  # [REH] provider 404/429, or no tool support  # noqa: BLE001
-                logger.warning("tools.completion_failed iteration=%d model=%s error=%s", iteration, model, exc)
-                models.pop(0)
-                if openrouter_quota.is_quota_error(exc) and _is_free_entry(model, provider):
-                    # Shared daily quota: every other ":free" model fails the same way. [REH][PA]
-                    openrouter_quota.note_quota_exhausted(exc)
-                    models = [m for m in models if not _is_free_entry(m, provider)]
-                if not models or time.monotonic() >= deadline:
-                    return None
-                logger.info("tools.model_fallback next=%s", models[0])
+        response = await candidates.reply(request, iteration)
+        if response is None:
+            return None
+        model = models[0]
 
         tool_calls = _tool_calls_of(response)
         if not tool_calls:
@@ -667,7 +713,6 @@ async def run_tool_conversation(
                     refusal_retried = True
                     logger.info("tools.refusal_retry model=%s next=%s reply=%r", model, models[1], content[:80])
                     models.pop(0)
-                    response = None
                     continue
                 logger.info("tools.answered iterations=%d", iteration)
                 return content
