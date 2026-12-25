@@ -10,13 +10,13 @@ def normalize_query(query: str) -> str:
     return " ".join(tokens).strip()
 
 
-def fts_match_query(normalized: str) -> str:
-    """FTS5 query for messages containing every word.
+def fts_match_query(normalized: str, *, any_word: bool = False) -> str:
+    """FTS5 query for messages containing every word, or at least one of them.
 
     Words are quoted because ``-``, ``.``, ``:``, ``/`` and ``AND`` are FTS5 syntax: unquoted,
     "knicks-trade" or a link raises an error instead of searching.
     """
-    return " ".join(f'"{word}"' for word in normalized.split())
+    return (" OR " if any_word else " ").join(f'"{word}"' for word in normalized.split())
 
 
 def sanitize_snippet(text: str, *, limit: int = 180) -> str:

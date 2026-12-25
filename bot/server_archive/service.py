@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections import deque
 from dataclasses import asdict
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -23,11 +24,10 @@ from .sync import (
 from .sync import (
     sync_guild_archive as _sync_guild_archive,
 )
-from .sync import (
-    sync_thread_archive as _sync_thread_archive,
-)
 
 if TYPE_CHECKING:
+    from collections.abc import Collection
+
     from .models import ArchiveMessageBundle, ArchiveSearchResult
 
 logger = logging.getLogger(__name__)
@@ -49,7 +49,9 @@ class ServerArchiveService:
             enabled=self.enabled,
         )
         self._started = False
-        self._paused = False
+        self._go = asyncio.Event()  # cleared while paused; a running sync waits for it
+        self._go.set()
+        self._forgotten: deque[int] = deque(maxlen=1000)  # deleted lately, but a page read just before may still hold them
         self._start_lock = asyncio.Lock()
         self._guild_sync_tasks: dict[str, asyncio.Task[int]] = {}
         self._channel_sync_tasks: dict[str, asyncio.Task[int]] = {}
@@ -81,10 +83,9 @@ class ServerArchiveService:
             if self._started:
                 return
             await self.store.initialize()
+            await self.store.end_interrupted_syncs()
             await self.queue.start()
             self._started = True
-            if self.sync_on_start and self.bot is not None:
-                self._sync_start_task = asyncio.create_task(self._sync_all_visible_guilds(), name="server-archive-sync-on-start")
             logger.info(
                 "Server archive service started",
                 extra={
@@ -94,8 +95,25 @@ class ServerArchiveService:
                 },
             )
 
+    def catch_up(self) -> None:
+        """Copy in the background what Discord has and the archive lacks. Called each time Discord is ready. [REH]
+
+        Nothing tells the bot what was written, changed or deleted while it had no connection. ``start`` is too early
+        for this: it runs before the login, when the bot knows no servers yet.
+        """
+        if self.enabled and self.sync_on_start and not self._catching_up:
+            self._sync_start_task = asyncio.create_task(self._sync_all_visible_guilds(), name="server-archive-catch-up")
+
+    @property
+    def _catching_up(self) -> bool:
+        return self._sync_start_task is not None and not self._sync_start_task.done()
+
+    @property
+    def _paused(self) -> bool:
+        return not self._go.is_set()
+
     async def stop(self) -> None:
-        self._paused = True
+        self.pause()
         if self._sync_start_task and not self._sync_start_task.done():
             self._sync_start_task.cancel()
         for task in list(self._guild_sync_tasks.values()) + list(self._channel_sync_tasks.values()):
@@ -122,19 +140,13 @@ class ServerArchiveService:
     async def _persist_batch(self, bundles: list[ArchiveMessageBundle]) -> None:
         await self.store.upsert_bundles(bundles)
 
-    def _should_skip_message(self, message: Any) -> bool:
-        if not self.live_tail:
-            return True
-        guild = getattr(message, "guild", None)
-        channel = getattr(message, "channel", None)
-        author = getattr(message, "author", None)
-        if guild is None or channel is None or author is None:
-            return True
-        if not self.include_bot_messages and bool(getattr(author, "bot", False)):
-            return True
+    def _to_bundle(self, message: Any) -> ArchiveMessageBundle | None:
+        """The archive's copy of a message, or None if it does not belong there. One rule for new, edited and old messages."""
         if not getattr(message, "content", "") and not getattr(message, "attachments", None):
-            return True
-        return self._is_command(message)
+            return None
+        if message.id in self._forgotten or self._is_command(message):
+            return None
+        return build_bundle_from_message(message, max_message_chars=self.max_message_chars, include_bot_messages=self.include_bot_messages)
 
     def _is_command(self, message: Any) -> bool:
         """A command to this bot is not talk between people, and can hold what someone saves about themselves. [SFT]"""
@@ -142,16 +154,23 @@ class ServerArchiveService:
         return self.bot is not None and is_command(strip_leading_bot_mention(message.content, bot_id), self.bot)
 
     async def enqueue_live_message(self, message: Any) -> bool:
-        if not self.enabled or self._paused or self._should_skip_message(message):
+        if not self.enabled or self._paused or not self.live_tail:
             return False
-        bundle = build_bundle_from_message(
-            message,
-            max_message_chars=self.max_message_chars,
-            include_bot_messages=self.include_bot_messages,
-        )
-        if bundle is None:
-            return False
-        return await self.queue.enqueue(bundle)
+        bundle = self._to_bundle(message)
+        return bundle is not None and await self.queue.enqueue(bundle)
+
+    async def on_message_edit(self, payload: Any) -> None:
+        """Keep the stored text current. Discord also sends this event for a late link preview; that is no edit."""
+        if payload.message.edited_at is not None:
+            await self.enqueue_live_message(payload.message)
+
+    async def forget(self, message_ids: Collection[int]) -> None:
+        """Hide messages that were deleted on Discord, so nobody can look them up here. Works while paused too. [SFT]"""
+        if not self.enabled:
+            return
+        self._forgotten.extend(message_ids)
+        await self.queue.drain()  # deleted right after sending, a message may still wait to be written
+        await self.store.soft_delete_messages([str(message_id) for message_id in message_ids])
 
     async def search(
         self,
@@ -162,6 +181,7 @@ class ServerArchiveService:
         author_id: str | None = None,
         limit: int | None = None,
         author_name: str | None = None,
+        any_word: bool = False,
     ) -> list[ArchiveSearchResult]:
         if not self.enabled:
             return []
@@ -172,6 +192,7 @@ class ServerArchiveService:
             author_id=author_id,
             limit=limit or self.search_limit,
             author_name=author_name,
+            any_word=any_word,
         )
 
     async def get_message_by_id(
@@ -213,27 +234,9 @@ class ServerArchiveService:
             return 0
 
         async def _runner() -> int:
-            return await _sync_channel_archive(self.store, channel, force=force)
+            return await _sync_channel_archive(self.store, channel, force=force, to_bundle=self._to_bundle, go=self._go)
 
         task = asyncio.create_task(_runner(), name=f"server-archive-sync-channel-{key}")
-        self._channel_sync_tasks[key] = task
-        task.add_done_callback(lambda _t: self._channel_sync_tasks.pop(key, None))
-        return await task
-
-    async def sync_thread(self, thread: Any, *, force: bool = False) -> int:
-        if not self.enabled or self._paused:
-            return 0
-        guild_id = str(getattr(getattr(thread, "guild", None), "id", ""))
-        key = f"{guild_id}:thread:{getattr(thread, 'id', '')}"
-
-        task = self._channel_sync_tasks.get(key)
-        if task and not task.done() and not force:
-            return 0
-
-        async def _runner() -> int:
-            return await _sync_thread_archive(self.store, thread, force=force)
-
-        task = asyncio.create_task(_runner(), name=f"server-archive-sync-thread-{getattr(thread, 'id', '')}")
         self._channel_sync_tasks[key] = task
         task.add_done_callback(lambda _t: self._channel_sync_tasks.pop(key, None))
         return await task
@@ -247,7 +250,7 @@ class ServerArchiveService:
             return 0
 
         async def _runner() -> int:
-            return await _sync_guild_archive(self.store, guild, force=force)
+            return await _sync_guild_archive(self.store, guild, force=force, to_bundle=self._to_bundle, go=self._go)
 
         task = asyncio.create_task(_runner(), name=f"server-archive-sync-guild-{guild_id}")
         self._guild_sync_tasks[guild_id] = task
@@ -259,9 +262,12 @@ class ServerArchiveService:
             return
         try:
             for guild in list(getattr(self.bot, "guilds", []) or []):
-                if self._paused:
-                    break
-                await self.sync_guild(guild)
+                await self._go.wait()
+                written = await self.sync_guild(guild)
+                logger.info(
+                    "Server archive caught up with Discord",
+                    extra={"subsys": "server_archive", "event": "archive_guild_synced", "detail": {"guild_id": str(guild.id), "messages": written}},
+                )
         except Exception:
             logger.exception(
                 "Server archive sync-on-start failed",
@@ -272,10 +278,10 @@ class ServerArchiveService:
             )
 
     def pause(self) -> None:
-        self._paused = True
+        self._go.clear()
 
     def resume(self) -> None:
-        self._paused = False
+        self._go.set()
 
     async def get_status(self, *, guild_id: str | None = None) -> dict[str, Any]:
         counts = await self.store.counts(guild_id=guild_id)
@@ -302,7 +308,7 @@ class ServerArchiveService:
             "stats": asdict(self.queue.stats),
             "counts": counts,
             "sync_states": states,
-            "sync_running": guild_sync_running or channel_running or (self._sync_start_task is not None and not self._sync_start_task.done()),
+            "sync_running": guild_sync_running or channel_running or self._catching_up,
         }
 
 
@@ -342,6 +348,7 @@ async def search_archive(
     author_id: str | None = None,
     limit: int | None = None,
     author_name: str | None = None,
+    any_word: bool = False,
 ) -> list[ArchiveSearchResult]:
     service = await get_server_archive_service()
     return await service.search(
@@ -351,6 +358,7 @@ async def search_archive(
         author_id=author_id,
         limit=limit,
         author_name=author_name,
+        any_word=any_word,
     )
 
 

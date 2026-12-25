@@ -143,7 +143,8 @@ class ArchiveCommands(commands.Cog):
             return
         service = await self._service_or_raise()
         limit = min(10, max(1, int(getattr(service, "search_limit", 10))))
-        results = await search_archive(query, guild_id=str(ctx.guild.id), limit=limit)
+        guild_id = str(ctx.guild.id)
+        results = await search_archive(query, guild_id=guild_id, limit=limit) or await search_archive(query, guild_id=guild_id, limit=limit, any_word=True)
         if not results:
             await ctx.reply("No archive matches found.", mention_author=False)
             return

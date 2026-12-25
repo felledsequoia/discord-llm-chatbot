@@ -300,25 +300,44 @@ class ServerArchiveStore:
                 ),
             )
 
-    async def soft_delete_message(self, message_id: str, deleted_at: str | None = None) -> bool:
+    async def soft_delete_messages(self, message_ids: Sequence[str]) -> int:
+        """Hide messages from search and every other reader; the rows stay. Returns how many were stored and visible."""
         await self.initialize()
-        return await _to_thread(self._soft_delete_message_sync, message_id, deleted_at)
+        return await _to_thread(self._soft_delete_messages_sync, list(message_ids))
 
-    def _soft_delete_message_sync(self, message_id: str, deleted_at: str | None) -> bool:
-        deleted_at = deleted_at or utc_now_iso()
+    def _soft_delete_messages_sync(self, message_ids: Sequence[str]) -> int:
+        deleted_at = utc_now_iso()
         with self._lock:
             conn = self._connect()
             try:
-                row = conn.execute(
-                    "UPDATE archive_messages SET deleted_at = ? WHERE message_id = ?",
-                    (deleted_at, message_id),
-                )
+                hidden = conn.executemany(
+                    "UPDATE archive_messages SET deleted_at = ? WHERE message_id = ? AND deleted_at IS NULL",
+                    [(deleted_at, message_id) for message_id in message_ids],
+                ).rowcount
                 if self._fts_enabled:
-                    conn.execute("DELETE FROM archive_messages_fts WHERE rowid = ?", (search_rowid(message_id),))
+                    conn.executemany("DELETE FROM archive_messages_fts WHERE rowid = ?", [(search_rowid(message_id),) for message_id in message_ids])
                 conn.commit()
-                return row.rowcount > 0
+                return hidden
             finally:
                 conn.close()
+
+    async def hide_others(self, channel_id: str, *, since: str, until: str, keep: set[str]) -> int:
+        """Hide the channel's stored messages sent after ``since`` and up to ``until``, except ``keep``."""
+        await self.initialize()
+        return await _to_thread(self._hide_others_sync, channel_id, since, until, keep)
+
+    def _hide_others_sync(self, channel_id: str, since: str, until: str, keep: set[str]) -> int:
+        with self._lock:
+            conn = self._connect()
+            try:
+                rows = conn.execute(
+                    "SELECT message_id FROM archive_messages WHERE channel_id = ? AND created_at > ? AND created_at <= ? AND deleted_at IS NULL",
+                    (channel_id, since, until),
+                ).fetchall()
+            finally:
+                conn.close()
+            others = [row[0] for row in rows if row[0] not in keep]
+            return self._soft_delete_messages_sync(others) if others else 0
 
     async def delete_message(self, message_id: str) -> bool:
         await self.initialize()
@@ -395,6 +414,21 @@ class ServerArchiveStore:
                     payload,
                 )
                 conn.commit()
+            finally:
+                conn.close()
+
+    async def end_interrupted_syncs(self) -> int:
+        """Free the syncs a restart cut off. Their "running" mark made every later sync of that place return at once. [REH]"""
+        await self.initialize()
+        return await _to_thread(self._end_interrupted_syncs_sync)
+
+    def _end_interrupted_syncs_sync(self) -> int:
+        with self._lock:
+            conn = self._connect()
+            try:
+                freed = conn.execute("UPDATE archive_sync_state SET status = 'error', error = 'interrupted' WHERE status = 'running'").rowcount
+                conn.commit()
+                return freed
             finally:
                 conn.close()
 
@@ -746,9 +780,11 @@ class ServerArchiveStore:
         author_id: str | None = None,
         limit: int = 5,
         author_name: str | None = None,
+        any_word: bool = False,
     ) -> list[ArchiveSearchResult]:
+        """Best matches first. ``any_word``: also messages with only some of the words; rare words count most."""
         await self.initialize()
-        return await _to_thread(self._search_sync, query, guild_id, channel_id, author_id, limit, author_name)
+        return await _to_thread(self._search_sync, query, guild_id, channel_id, author_id, limit, author_name, any_word)
 
     def _search_sync(
         self,
@@ -758,11 +794,12 @@ class ServerArchiveStore:
         author_id: str | None,
         limit: int,
         author_name: str | None = None,
+        any_word: bool = False,
     ) -> list[ArchiveSearchResult]:
         normalized = normalize_query(query)
         if not normalized:
             return []
-        limit = max(1, min(10, int(limit)))
+        limit = max(1, min(50, int(limit)))
         with self._lock:
             conn = self._connect()
             try:
@@ -778,7 +815,7 @@ class ServerArchiveStore:
                             c.name AS channel_name,
                             m.content,
                             m.clean_content,
-                            snippet(archive_messages_fts, 5, '[', ']', '…', 10) AS snippet,
+                            snippet(archive_messages_fts, 5, '[', ']', '…', 30) AS snippet,
                             m.created_at,
                             m.edited_at,
                             m.jump_url,
@@ -791,7 +828,7 @@ class ServerArchiveStore:
                           AND m.guild_id = ?
                           AND m.deleted_at IS NULL
                     """
-                    params: list[Any] = [fts_match_query(normalized), guild_id]
+                    params: list[Any] = [fts_match_query(normalized, any_word=any_word), guild_id]
                     if channel_id is not None:
                         sql += " AND m.channel_id = ?"
                         params.append(channel_id)

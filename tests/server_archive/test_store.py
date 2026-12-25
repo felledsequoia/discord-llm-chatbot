@@ -120,7 +120,7 @@ async def test_delete_tombstone_excludes_from_search(tmp_path, bundle_factory) -
     store = ServerArchiveStore(tmp_path / "archive.sqlite3")
     await store.initialize()
     await store.upsert_bundle(bundle_factory("200", "searchable tombstone message"))
-    assert await store.soft_delete_message("200")
+    assert await store.soft_delete_messages(["200"]) == 1
     results = await store.search("searchable", guild_id="1", limit=5)
     assert all(result.message_id != "200" for result in results)
 
@@ -129,11 +129,9 @@ async def test_delete_tombstone_excludes_from_search(tmp_path, bundle_factory) -
 async def test_search_is_guild_scoped_and_limit_is_enforced(tmp_path, bundle_factory) -> None:
     store = ServerArchiveStore(tmp_path / "archive.sqlite3")
     await store.initialize()
-    for idx in range(20):
-        guild_id = "1" if idx < 12 else "2"
-        await store.upsert_bundle(bundle_factory(str(idx), f"needle {idx}", guild_id=guild_id, channel_id=str(10 + idx)))
-    results = await store.search("needle", guild_id="1", limit=50)
-    assert len(results) == 10
+    await store.upsert_bundles([bundle_factory(str(idx), f"needle {idx}", guild_id="1" if idx < 60 else "2", channel_id=str(10 + idx)) for idx in range(70)])
+    results = await store.search("needle", guild_id="1", limit=1000)
+    assert len(results) == 50
     assert all(result.guild_id == "1" for result in results)
 
 
@@ -172,6 +170,7 @@ async def test_live_tail_ignores_dm_and_bot_messages(monkeypatch, tmp_path) -> N
     await service.start()
     try:
         dm_message = SimpleNamespace(
+            id=100,
             guild=None,
             channel=SimpleNamespace(id=1),
             author=SimpleNamespace(id=2, bot=False),
@@ -179,6 +178,7 @@ async def test_live_tail_ignores_dm_and_bot_messages(monkeypatch, tmp_path) -> N
             attachments=[],
         )
         bot_message = SimpleNamespace(
+            id=101,
             guild=SimpleNamespace(id=1),
             channel=SimpleNamespace(id=2),
             author=SimpleNamespace(id=3, bot=True),
@@ -211,7 +211,7 @@ async def test_full_sync_does_not_start_twice(monkeypatch, tmp_path) -> None:
     service = ServerArchiveService(bot=None)
     await service.start()
 
-    async def slow_sync(store, guild, *, force=False) -> int:
+    async def slow_sync(store, guild, **_kwargs) -> int:
         await asyncio.sleep(0.2)
         return 1
 
@@ -349,7 +349,7 @@ async def test_archive_works_without_fts5(tmp_path, bundle_factory, monkeypatch)
         store = ServerArchiveStore(path)
         await store.upsert_bundle(bundle_factory("100", "knicks trade talk"))
         await store.upsert_bundle(bundle_factory("101", "knicks deleted talk"))
-        assert await store.soft_delete_message("101")
+        assert await store.soft_delete_messages(["101"]) == 1
         assert await _found(store, "knicks") == ["100"]
         await store.close()
     # Same archive once FTS5 is available: the index is built from what was stored meanwhile.

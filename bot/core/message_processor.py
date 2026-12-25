@@ -80,9 +80,8 @@ class MessageProcessor:
             author_is_self = bool(author and getattr(author, "id", None) == getattr(getattr(self.bot, "user", None), "id", None))
         except (AttributeError, TypeError):
             author_is_self = False
-        if author_is_self:
-            return None
-        if author_is_bot and not self._accept_peer_bot(message):
+        if author_is_self or (author_is_bot and not self._accept_peer_bot(message)):
+            await self._archive_enqueue(message)  # nothing to answer, but SERVER_ARCHIVE_ARCHIVE_BOT_MESSAGES may want it kept
             return None
 
         # Dedup guard under lock

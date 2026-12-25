@@ -5,12 +5,10 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from datetime import timedelta
 from typing import TYPE_CHECKING, Any
 
-try:  # pragma: no cover - discord.py is available in the bot runtime
-    import discord
-except Exception:  # pragma: no cover  # noqa: BLE001
-    discord = None  # type: ignore[assignment]
+import discord
 
 from .models import (
     ArchiveAttachment,
@@ -26,21 +24,19 @@ from .models import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from .store import ServerArchiveStore
+
+    ToBundle = Callable[[Any], ArchiveMessageBundle | None]
 
 logger = logging.getLogger(__name__)
 
-_SYNC_ERRORS = tuple(
-    exc
-    for exc in (
-        getattr(discord, "Forbidden", None) if discord else None,
-        getattr(discord, "NotFound", None) if discord else None,
-        getattr(discord, "HTTPException", None) if discord else None,
-    )
-    if exc is not None
-)
-# Backward-compatible alias for older tests and callers.
-_SYNC_ERROR_TYPES = _SYNC_ERRORS
+PAGE_SIZE = 100  # what Discord returns per request
+# Discord allows a channel five quick requests, then one per second. A reply reads the same channel for its context
+# and gives up after 5 s, so a copy takes half of that and leaves the rest. [PA]
+PAGE_PAUSE_S = 2.0
+CHANNELS_AT_ONCE = 4
 
 
 def _id(value: Any) -> str | None:
@@ -198,6 +194,11 @@ def build_bundle_from_message(message: Any, *, max_message_chars: int = 8000, in
     )
 
 
+def _may_read_history(channel: Any) -> bool:
+    """Without this right Discord answers with no messages instead of refusing, as if the channel had been emptied. [SFT]"""
+    return channel.permissions_for(channel.guild.me).read_message_history
+
+
 async def _sync_history_scope(
     store: ServerArchiveStore,
     source: Any,
@@ -206,66 +207,21 @@ async def _sync_history_scope(
     channel_id: str,
     thread_id: str | None,
     force: bool,
-    batch_size: int = 100,
-    max_message_chars: int = 8000,
-    include_bot_messages: bool = False,
+    to_bundle: ToBundle,
+    go: asyncio.Event | None,
 ) -> int:
+    """Make the archive match Discord, from where the last run stopped to now. Returns how many messages were written.
+
+    Stored messages that are gone on Discord, or that no longer belong in the archive, are hidden. [SFT]
+    """
     state = await store.get_sync_state(guild_id=guild_id, channel_id=channel_id, thread_id=thread_id)
     if state and state.status == "running" and not force:
         return 0
-    if state and state.last_message_id and not force:
-        after = getattr(discord, "Object", lambda id: None)(id=int(state.last_message_id)) if discord else None
-        history_kwargs: dict[str, Any] = {
-            "after": after,
-            "oldest_first": True,
-            "limit": None,
-        }
-    else:
-        history_kwargs = {"oldest_first": True, "limit": None}
-
-    await store.set_sync_state(
-        ArchiveSyncState(
-            scope_key=f"{guild_id}:{channel_id}:{thread_id or ''}",
-            guild_id=guild_id,
-            channel_id=channel_id,
-            thread_id=thread_id,
-            last_message_id=state.last_message_id if state else None,
-            last_synced_at=utc_now_iso(),
-            status="running",
-        ),
-    )
-
+    last_message_id = None if force or state is None else state.last_message_id
+    detail = {"guild_id": guild_id, "channel_id": channel_id, "thread_id": thread_id}
     processed = 0
-    batch: list[ArchiveMessageBundle] = []
-    last_message_id = state.last_message_id if state else None
-    try:
-        async for message in source.history(**history_kwargs):
-            bundle = build_bundle_from_message(
-                message,
-                max_message_chars=max_message_chars,
-                include_bot_messages=include_bot_messages,
-            )
-            if bundle is None:
-                continue
-            batch.append(bundle)
-            if len(batch) >= batch_size:
-                processed += await store.upsert_bundles(batch)
-                last_message_id = batch[-1].message.message_id
-                await store.set_sync_state(
-                    ArchiveSyncState(
-                        scope_key=f"{guild_id}:{channel_id}:{thread_id or ''}",
-                        guild_id=guild_id,
-                        channel_id=channel_id,
-                        thread_id=thread_id,
-                        last_message_id=last_message_id,
-                        last_synced_at=utc_now_iso(),
-                        status="running",
-                    ),
-                )
-                batch.clear()
-        if batch:
-            processed += await store.upsert_bundles(batch)
-            last_message_id = batch[-1].message.message_id
+
+    async def save(status: str, error: str | None = None) -> None:
         await store.set_sync_state(
             ArchiveSyncState(
                 scope_key=f"{guild_id}:{channel_id}:{thread_id or ''}",
@@ -274,67 +230,60 @@ async def _sync_history_scope(
                 thread_id=thread_id,
                 last_message_id=last_message_id,
                 last_synced_at=utc_now_iso(),
-                status="complete",
+                status=status,
+                error=error,
             ),
         )
-        return processed
-    except _SYNC_ERRORS as exc:
+
+    await save("running")
+    # What was written before this must turn up below. The minute is for clocks that differ from Discord's.
+    asked_at = _iso(discord.utils.utcnow() - timedelta(minutes=1))
+    after = discord.Object(int(last_message_id)) if last_message_id else None
+    since = _iso(after.created_at) if after else ""
+    try:
+        async for page in discord.utils.as_chunks(source.history(after=after, oldest_first=True, limit=None), PAGE_SIZE):
+            bundles = [bundle for message in page if (bundle := to_bundle(message)) is not None]
+            processed += await store.upsert_bundles(bundles)
+            until = _iso(page[-1].created_at)
+            await store.hide_others(channel_id, since=since, until=until, keep={bundle.message.message_id for bundle in bundles})
+            last_message_id, since = str(page[-1].id), until
+            await save("running")
+            if len(page) == PAGE_SIZE:  # a shorter page is the last one
+                await asyncio.sleep(PAGE_PAUSE_S)
+            if go is not None:
+                await go.wait()
+        if not _may_read_history(source):
+            await save("permission_error", "read_message_history")
+            return processed
+        await store.hide_others(channel_id, since=since, until=asked_at, keep=set())  # nothing came after the last page
+        await save("complete")
+    except discord.HTTPException as exc:
         logger.warning(
             "Server archive sync skipped due to permission/fetch error",
-            extra={
-                "subsys": "server_archive",
-                "event": "archive_sync_permission_error",
-                "detail": {
-                    "guild_id": guild_id,
-                    "channel_id": channel_id,
-                    "thread_id": thread_id,
-                    "error_type": type(exc).__name__,
-                },
-            },
+            extra={"subsys": "server_archive", "event": "archive_sync_permission_error", "detail": {**detail, "error_type": type(exc).__name__}},
         )
-        await store.set_sync_state(
-            ArchiveSyncState(
-                scope_key=f"{guild_id}:{channel_id}:{thread_id or ''}",
-                guild_id=guild_id,
-                channel_id=channel_id,
-                thread_id=thread_id,
-                last_message_id=last_message_id,
-                last_synced_at=utc_now_iso(),
-                status="permission_error",
-                error=type(exc).__name__,
-            ),
-        )
-        return processed
+        await save("permission_error", type(exc).__name__)
     except Exception as exc:
         logger.exception(
             "Server archive sync failed",
-            extra={
-                "subsys": "server_archive",
-                "event": "archive_sync_failed",
-                "detail": {
-                    "guild_id": guild_id,
-                    "channel_id": channel_id,
-                    "thread_id": thread_id,
-                    "error_type": type(exc).__name__,
-                },
-            },
+            extra={"subsys": "server_archive", "event": "archive_sync_failed", "detail": {**detail, "error_type": type(exc).__name__}},
         )
-        await store.set_sync_state(
-            ArchiveSyncState(
-                scope_key=f"{guild_id}:{channel_id}:{thread_id or ''}",
-                guild_id=guild_id,
-                channel_id=channel_id,
-                thread_id=thread_id,
-                last_message_id=last_message_id,
-                last_synced_at=utc_now_iso(),
-                status="error",
-                error=type(exc).__name__,
-            ),
-        )
-        return processed
+        await save("error", type(exc).__name__)
+    return processed
 
 
-async def sync_channel_archive(store: ServerArchiveStore, channel: Any, *, force: bool = False) -> int:
+async def sync_channel_archive(
+    store: ServerArchiveStore,
+    channel: Any,
+    *,
+    force: bool = False,
+    to_bundle: ToBundle = build_bundle_from_message,
+    go: asyncio.Event | None = None,
+) -> int:
+    """Copy a channel's or thread's history.
+
+    ``to_bundle`` returns None for messages that do not belong in the archive. While ``go`` is not set, the copy waits.
+    """
     guild = getattr(channel, "guild", None)
     if guild is None:
         return 0
@@ -350,24 +299,8 @@ async def sync_channel_archive(store: ServerArchiveStore, channel: Any, *, force
         channel_id=channel_id,
         thread_id=thread_id,
         force=force,
-    )
-
-
-async def sync_thread_archive(store: ServerArchiveStore, thread: Any, *, force: bool = False) -> int:
-    guild = getattr(thread, "guild", None)
-    if guild is None:
-        return 0
-    guild_id = _id(getattr(guild, "id", None))
-    thread_id = _id(getattr(thread, "id", None))
-    if not guild_id or not thread_id:
-        return 0
-    return await _sync_history_scope(
-        store,
-        thread,
-        guild_id=guild_id,
-        channel_id=thread_id,
-        thread_id=thread_id,
-        force=force,
+        to_bundle=to_bundle,
+        go=go,
     )
 
 
@@ -384,7 +317,15 @@ def _guild_sync_targets(guild: Any) -> list[Any]:
     return targets
 
 
-async def sync_guild_archive(store: ServerArchiveStore, guild: Any, *, force: bool = False) -> int:
+async def sync_guild_archive(
+    store: ServerArchiveStore,
+    guild: Any,
+    *,
+    force: bool = False,
+    to_bundle: ToBundle = build_bundle_from_message,
+    go: asyncio.Event | None = None,
+) -> int:
+    """Copy every channel and active thread, a few at a time. For ``to_bundle`` and ``go`` see ``sync_channel_archive``."""
     guild_id = _id(getattr(guild, "id", None))
     if not guild_id:
         return 0
@@ -412,39 +353,27 @@ async def sync_guild_archive(store: ServerArchiveStore, guild: Any, *, force: bo
         ),
     )
 
-    processed = 0
-    had_errors = False
-    semaphore = asyncio.Semaphore(2)
+    semaphore = asyncio.Semaphore(CHANNELS_AT_ONCE)
 
-    async def _run_target(target: Any) -> int:
+    async def _run_target(target: Any) -> tuple[int, bool]:
+        """How many messages were written, and if all went well."""
+        target_id = _id(getattr(target, "id", None))
         async with semaphore:
             try:
-                return await sync_channel_archive(store, target, force=force)
+                count = await sync_channel_archive(store, target, force=force, to_bundle=to_bundle, go=go)
             except Exception:
                 logger.exception(
                     "Server archive target sync failed",
-                    extra={
-                        "subsys": "server_archive",
-                        "event": "archive_target_sync_failed",
-                        "detail": {
-                            "guild_id": guild_id,
-                            "target_id": _id(getattr(target, "id", None)),
-                        },
-                    },
+                    extra={"subsys": "server_archive", "event": "archive_target_sync_failed", "detail": {"guild_id": guild_id, "target_id": target_id}},
                 )
-                return -1
+                return 0, False
+        thread_id = target_id if getattr(target, "parent_id", None) is not None else None
+        target_state = await store.get_sync_state(guild_id=guild_id, channel_id=target_id, thread_id=thread_id)
+        return count, target_state is None or target_state.status in {"complete", "idle"}
 
-    for target in targets:
-        count = await _run_target(target)
-        processed += max(0, count)
-        target_id = _id(getattr(target, "id", None))
-        target_state = await store.get_sync_state(
-            guild_id=guild_id,
-            channel_id=target_id,
-            thread_id=target_id if getattr(target, "parent_id", None) is not None else None,
-        )
-        if count < 0 or (target_state is not None and target_state.status not in {"complete", "idle"}):
-            had_errors = True
+    results = await asyncio.gather(*(_run_target(target) for target in targets))
+    processed = sum(count for count, _ in results)
+    had_errors = not all(went_well for _, went_well in results)
 
     await store.set_sync_state(
         ArchiveSyncState(

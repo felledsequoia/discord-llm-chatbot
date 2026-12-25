@@ -516,7 +516,7 @@ Python port of [SaucyBot](https://github.com/Sn0wCrack/saucybot-discord)'s link 
 * Context & privacy: `!context_reset`, `!context_stats`, `!privacy_optout`, `!privacy_optin`
 * Admin/Config: `!reload-config`, `!config-status`, `!alert`, `!rag <subcommand>`
 * Janitor: `!janitor run`, `!janitor status`
-* Server Archive: `!archive-search <query>`, `!archive-status`, `!archive-sync`
+* Server Archive: `!archive-search <query>`, `!archive-status`, `!archive-sync`, `!archive-pause`, `!archive-resume`
 
 ---
 

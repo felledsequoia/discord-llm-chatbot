@@ -269,7 +269,7 @@
 | `SEARCH_SAFE` | `moderate` | off|moderate|strict |
 | `SENTENCE_TRANSFORMERS_HOME` | `—` | Configuration for sentence transformers home. |
 | `SERVER_ARCHIVE_ADMIN_ONLY` | `true` | Configuration for server archive admin only. |
-| `SERVER_ARCHIVE_ARCHIVE_BOT_MESSAGES` | `false` | Configuration for server archive archive bot messages. |
+| `SERVER_ARCHIVE_ARCHIVE_BOT_MESSAGES` | `false` | Also store what bots write, this one included. |
 | `SERVER_ARCHIVE_BATCH_SIZE` | `100` | Configuration for server archive batch size. |
 | `SERVER_ARCHIVE_DB_PATH` | `./data/server_archive.db` | Path to server archive db. |
 | `SERVER_ARCHIVE_ENABLE` | `—` | Enable or disable server archive. |
@@ -279,7 +279,7 @@
 | `SERVER_ARCHIVE_MAX_MESSAGE_CHARS` | `8000` | Configuration for server archive max message chars. |
 | `SERVER_ARCHIVE_QUEUE_MAX` | `1000` | Configuration for server archive queue max. |
 | `SERVER_ARCHIVE_SEARCH_LIMIT` | `10` | Configuration for server archive search limit. |
-| `SERVER_ARCHIVE_SYNC_ON_START` | `true` | Configuration for server archive sync on start. |
+| `SERVER_ARCHIVE_SYNC_ON_START` | `true` | At every connection, copy in the background what Discord has and the archive lacks, and hide what was deleted there. The first time that is the whole history and takes hours; `!archive-pause` holds it until `!archive-resume` or a restart. |
 | `SERVER_PROFILE_DIR` | `server_profiles` | Directory for server profile. |
 | `SIGHTENGINE_API_SECRET` | `—` | API setting for sightengine secret. |
 | `SIGHTENGINE_API_USER` | `—` | "@bot is this AI?" image check (free account: dashboard.sightengine.com, ~400 checks/month) |

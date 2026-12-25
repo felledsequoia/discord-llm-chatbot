@@ -74,9 +74,7 @@ class ArchiveIngestionQueue:
         if not self._worker_tasks:
             return
         self._shutdown.set()
-        try:
-            await asyncio.wait_for(self._queue.join(), timeout=timeout)
-        except TimeoutError:
+        if not await self.drain(timeout):
             logger.warning(
                 "Timed out waiting for server archive queue to drain",
                 extra={
@@ -88,6 +86,14 @@ class ArchiveIngestionQueue:
             task.cancel()
         await asyncio.gather(*self._worker_tasks, return_exceptions=True)
         self._worker_tasks.clear()
+
+    async def drain(self, timeout: float = 5.0) -> bool:
+        """Wait until everything queued so far is written. False if that takes longer than ``timeout``."""
+        try:
+            await asyncio.wait_for(self._queue.join(), timeout=timeout)
+        except TimeoutError:
+            return False
+        return True
 
     async def enqueue(self, bundle: ArchiveMessageBundle) -> bool:
         if not self.enabled:

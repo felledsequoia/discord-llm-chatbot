@@ -92,6 +92,7 @@ class LiveBot:
         self.sent: list[str] = []
         self.asked: list[list[dict]] = []  # what the model was given
         self.errors: list[str] = []
+        self.history: list[dict] = []  # what Discord has in its channels, newest first
 
     async def type(self, text: str, *, by: int = ADMIN, where: int = CHANNEL, then: str | None = None, **extra) -> str:
         """Send ``text`` to the bot, and ``then`` once it asks something back. Returns all it sent."""
@@ -135,7 +136,10 @@ class LiveBot:
             raise discord.NotFound(SimpleNamespace(status=404, reason="Not Found"), "Unknown Message")
         if route.path == "/users/@me/channels":
             return {"id": str(DM), "type": 1, "recipients": [_user(int(body["recipient_id"]))]}
-        return [] if route.path.endswith("/messages") else {}
+        if route.path.endswith("/messages"):
+            after = int((kwargs.get("params") or {}).get("after", 0))
+            return [message for message in self.history if message["channel_id"] == str(route.channel_id) and int(message["id"]) > after]
+        return {}
 
     async def answer(self, _completions, *, messages=(), model="", **_kwargs) -> ChatCompletion:
         """The model's side."""

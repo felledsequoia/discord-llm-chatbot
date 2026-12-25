@@ -5,6 +5,8 @@ from __future__ import annotations
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
+import discord
+
 from bot.server_archive.models import ArchiveSearchResult
 from bot.tools import ToolContext
 from bot.tools.builtins import markets
@@ -33,17 +35,36 @@ def _result(message_id: str, channel_id: str, snippet: str = "knicks in 5", auth
     )
 
 
-def _archive_ctx(visible_channels: set[int]) -> ToolContext:
+def _archive_ctx(
+    visible_channels: set[int],
+    *,
+    asked_in: int = 10,
+    roles: dict[str, set[int]] | None = None,
+    threads: dict[int, object] | None = None,
+) -> ToolContext:
+    """A question from someone who can read ``visible_channels``.
+
+    ``roles``: the channels each role can read. Default: one role that reads what the asker reads.
+    """
+    asker = SimpleNamespace(id=5)
+    roles = roles or {"member": visible_channels}
+
     def channel(cid: int):
-        ch = MagicMock()
-        allowed = cid in visible_channels
-        ch.permissions_for.return_value = SimpleNamespace(view_channel=allowed, read_message_history=allowed)
-        return ch
+        if cid in (threads or {}):
+            return threads[cid]
+
+        def permissions_for(who):
+            allowed = cid in (visible_channels if who is asker else roles[who.id])
+            return SimpleNamespace(view_channel=allowed, read_message_history=allowed)
+
+        return SimpleNamespace(id=cid, permissions_for=permissions_for)
 
     guild = MagicMock()
     guild.id = 1
+    guild.me.id = 77
+    guild.roles = [SimpleNamespace(id=name, is_bot_managed=lambda name=name: name.endswith("bot")) for name in roles]
     guild.get_channel_or_thread.side_effect = channel
-    message = SimpleNamespace(id=999, guild=guild, author=SimpleNamespace(id=5))
+    message = SimpleNamespace(id=999, guild=guild, author=asker, channel=channel(asked_in))
     return ToolContext(message=message, config={})
 
 
@@ -67,9 +88,82 @@ async def test_chat_history_author_mention_becomes_author_id(monkeypatch):
 
 
 async def test_chat_history_sanitises_mentions(monkeypatch):
-    monkeypatch.setattr("bot.server_archive.search_archive", AsyncMock(return_value=[_result("1", "10", "yo <@123> and @everyone")]))
+    text = "yo <@123> and @everyone"
+    monkeypatch.setattr("bot.server_archive.search_archive", AsyncMock(return_value=[_result("1", "10", text)]))
     result = await execute_tool("search_chat_history", {"query": "yo"}, _archive_ctx({10}))
     assert "<@123>" not in result.content and "@everyone" not in result.content
+
+
+async def test_chat_history_does_not_bring_staff_talk_to_the_main_channel(monkeypatch):
+    """The asker may read both, but the answer is read by everyone where the question was asked."""
+    monkeypatch.setattr("bot.server_archive.search_archive", AsyncMock(return_value=[_result("1", "10"), _result("2", "11", "knicks ban vote")]))
+    roles = {"member": {10}, "staff": {10, 11}}
+    in_main = await execute_tool("search_chat_history", {"query": "knicks"}, _archive_ctx({10, 11}, asked_in=10, roles=roles))
+    assert "knicks in 5" in in_main.content and "ban vote" not in in_main.content
+    in_staff = await execute_tool("search_chat_history", {"query": "knicks"}, _archive_ctx({10, 11}, asked_in=11, roles=roles))
+    assert "knicks in 5" in in_staff.content and "ban vote" in in_staff.content
+
+
+async def test_chat_history_a_bots_role_is_nobody_reading_along(monkeypatch):
+    monkeypatch.setattr("bot.server_archive.search_archive", AsyncMock(return_value=[_result("1", "12")]))
+    roles = {"member": {10, 12}, "music bot": {10}}
+    assert "knicks in 5" in (await execute_tool("search_chat_history", {"query": "knicks"}, _archive_ctx({10, 12}, roles=roles))).content
+
+
+class _PrivateThread(discord.Thread):
+    def __init__(self, thread_id: int) -> None:
+        self.id = thread_id
+        self._type = discord.ChannelType.private_thread
+
+    def permissions_for(self, _who):  # Discord's answer for the channel around it
+        return SimpleNamespace(view_channel=True, read_message_history=True)
+
+
+async def test_chat_history_private_threads_stay_private(monkeypatch):
+    monkeypatch.setattr("bot.server_archive.search_archive", AsyncMock(return_value=[_result("1", "13")]))
+    threads = {13: _PrivateThread(13)}
+    outside = await execute_tool("search_chat_history", {"query": "knicks"}, _archive_ctx({10}, asked_in=10, threads=threads))
+    assert "knicks in 5" not in outside.content
+    inside = await execute_tool("search_chat_history", {"query": "knicks"}, _archive_ctx({10}, asked_in=13, threads=threads))
+    assert "knicks in 5" in inside.content
+
+
+async def test_chat_history_shows_whole_messages(monkeypatch):
+    """The model got ten words around the match, which often left out what was said about it."""
+    text = "knicks " + "and then this happened " * 15
+    found = _result("1", "10", text.strip())
+    found.snippet = "[knicks] and then this happened and then…"
+    monkeypatch.setattr("bot.server_archive.search_archive", AsyncMock(return_value=[found]))
+    result = await execute_tool("search_chat_history", {"query": "knicks"}, _archive_ctx({10}))
+    assert text.strip() in result.content
+
+
+async def test_chat_history_takes_the_closest_when_only_the_question_has_every_word(monkeypatch):
+    """The question is archived as it arrives, so it always turns up itself."""
+
+    async def search(_query, *, any_word, **_kwargs):
+        return [_result("999", "10", "did anyone say knicks trade")] + ([_result("1", "10")] if any_word else [])
+
+    monkeypatch.setattr("bot.server_archive.search_archive", search)
+    result = await execute_tool("search_chat_history", {"query": "knicks trade"}, _archive_ctx({10}))
+    assert "No message has all of these words" in result.content
+    assert "knicks in 5" in result.content and "did anyone" not in result.content
+
+
+async def test_chat_history_does_not_widen_when_something_fits(monkeypatch):
+    search = AsyncMock(return_value=[_result("1", "10")])
+    monkeypatch.setattr("bot.server_archive.search_archive", search)
+    result = await execute_tool("search_chat_history", {"query": "knicks"}, _archive_ctx({10}))
+    assert "No message has all" not in result.content
+    assert [call.kwargs["any_word"] for call in search.await_args_list] == [False]
+
+
+async def test_chat_history_leaves_out_the_bots_own_answers_unless_asked(monkeypatch):
+    own, person = _result("1", "10", author="Ronin"), _result("2", "10")
+    own.author_id = "77"
+    monkeypatch.setattr("bot.server_archive.search_archive", AsyncMock(return_value=[own, person]))
+    assert "Ronin" not in (await execute_tool("search_chat_history", {"query": "knicks"}, _archive_ctx({10}))).content
+    assert "Ronin" in (await execute_tool("search_chat_history", {"query": "knicks", "author": "Ronin"}, _archive_ctx({10}))).content
 
 
 async def test_chat_history_needs_a_server_and_query():

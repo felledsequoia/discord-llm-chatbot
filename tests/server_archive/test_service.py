@@ -111,6 +111,7 @@ async def test_live_tail_enqueue_ignores_dms_and_bot_messages_by_default(tmp_pat
     await service.start()
     try:
         dm_message = SimpleNamespace(
+            id=100,
             guild=None,
             channel=SimpleNamespace(id=10),
             author=SimpleNamespace(id=20, bot=False, display_name="User", name="User"),
@@ -118,6 +119,7 @@ async def test_live_tail_enqueue_ignores_dms_and_bot_messages_by_default(tmp_pat
             attachments=[],
         )
         bot_message = SimpleNamespace(
+            id=101,
             guild=SimpleNamespace(id=1),
             channel=SimpleNamespace(id=11),
             author=SimpleNamespace(id=21, bot=True, display_name="Bot", name="Bot"),
@@ -148,6 +150,7 @@ async def test_live_tail_enqueue_does_not_write_to_sqlite_immediately(tmp_path, 
         monkeypatch.setattr(service.store, "upsert_bundles", fail_upsert)
 
         message = SimpleNamespace(
+            id=100,
             guild=SimpleNamespace(id=1, name="Guild"),
             channel=SimpleNamespace(id=11, name="general"),
             author=SimpleNamespace(id=21, bot=False, display_name="User", name="User"),

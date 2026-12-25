@@ -947,6 +947,8 @@ class LLMBot(commands.Bot):
             self.logger.info(f"🤖 Logged in as {self.user} (ID: {self.user.id})")
             self._is_ready.set()
             self.logger.info("🎉 Bot is ready to receive commands!")
+        if self.archive_service is not None:
+            self.archive_service.catch_up()
 
     async def on_connect(self) -> None:
         """Gateway websocket established (pre-READY). Feeds the reconnect watchdog."""
@@ -958,8 +960,20 @@ class LLMBot(commands.Bot):
             self.router.handle_reaction_add(payload)
 
     async def on_raw_message_edit(self, payload: discord.RawMessageUpdateEvent) -> None:
-        """Keep embed-fix originals suppressed when Discord's unfurl lands late."""
+        """Keep embed-fix originals suppressed when Discord's unfurl lands late, and the archived text current."""
         await embed_fix_on_message_update(payload)
+        if self.archive_service is not None:
+            await self.archive_service.on_message_edit(payload)
+
+    async def on_raw_message_delete(self, payload: discord.RawMessageDeleteEvent) -> None:
+        """A message someone deleted must not turn up in an archive search later. [SFT]"""
+        if self.archive_service is not None:
+            await self.archive_service.forget([payload.message_id])
+
+    async def on_raw_bulk_message_delete(self, payload: discord.RawBulkMessageDeleteEvent) -> None:
+        """The same for a moderator's or a bot's mass delete."""
+        if self.archive_service is not None:
+            await self.archive_service.forget(payload.message_ids)
 
     async def on_resumed(self) -> None:
         """Gateway session resumed after a drop. Feeds the reconnect watchdog."""
