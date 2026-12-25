@@ -8,7 +8,8 @@ from pathlib import Path
 import discord
 from discord.ext import commands
 
-from bot.rag.config import get_rag_environment_info, validate_rag_environment
+from bot.core.output import safe_send
+from bot.rag.config import validate_rag_environment
 from bot.rag.hybrid_search import get_hybrid_search
 from bot.server_features import is_server_feature_enabled
 from bot.utils.logging import get_logger
@@ -39,9 +40,7 @@ def is_admin_user():
 
 
 # Discord embed limits
-DISCORD_EMBED_DESCRIPTION_LIMIT = 4096
 DISCORD_EMBED_FIELD_VALUE_LIMIT = 1024
-DISCORD_EMBED_TOTAL_LIMIT = 6000
 
 
 def safe_embed_value(text: str, limit: int = DISCORD_EMBED_FIELD_VALUE_LIMIT) -> str:
@@ -55,37 +54,6 @@ def safe_embed_value(text: str, limit: int = DISCORD_EMBED_FIELD_VALUE_LIMIT) ->
     # Reserve space for ellipsis
     truncated = text[: limit - 3].rsplit(" ", 1)[0]
     return truncated + "..."
-
-
-def chunk_text(text: str, chunk_size: int = DISCORD_EMBED_FIELD_VALUE_LIMIT) -> list[str]:
-    """Split text into Discord-safe chunks."""
-    if not text:
-        return []
-
-    if len(text) <= chunk_size:
-        return [text]
-
-    chunks = []
-    for i in range(0, len(text), chunk_size):
-        chunks.append(text[i : i + chunk_size])
-
-    return chunks
-
-
-class HybridSearchExtension:
-    """Extension class to add hybrid_search method to BaseBot."""
-
-    def __init__(self, bot) -> None:
-        self.bot = bot
-        bot.hybrid_search = bot.loop.create_task(self._init_hybrid_search())
-
-    async def _init_hybrid_search(self):
-        """Initialize hybrid search."""
-        return await get_hybrid_search()
-
-
-# Track invalidation state to prevent duplicate messages
-_invalidation_in_progress = {}
 
 
 class RAGCommands(commands.Cog):
@@ -125,179 +93,98 @@ class RAGCommands(commands.Cog):
         if self.hybrid_search:
             await self.hybrid_search.close()
 
+    async def _engine(self, ctx):
+        """The search object, or None after telling the user that the knowledge base is off."""
+        if not self.hybrid_search:
+            self.hybrid_search = await get_hybrid_search()
+        if await self.hybrid_search.initialize():
+            return self.hybrid_search
+        await safe_send(ctx, "❌ The knowledge base is off or did not start. Check `ENABLE_RAG` and the log.")
+        return None
+
     @commands.group(name="rag", invoke_without_command=True)
     @is_admin_user()
     async def rag_group(self, ctx) -> None:
         """RAG system management commands."""
         embed = discord.Embed(
             title="🗂️  RAG System Management",
-            description="Use `!rag <command>` to manage the RAG system.",
+            description=(
+                "`!rag status` - what the knowledge base holds and whether it works\n"
+                "`!rag search <query>` - try a search\n"
+                "`!rag scan` - read new and changed files (`--force` reads all of them again)\n"
+                "`!rag wipe` - ⚠️ delete everything in it"
+            ),
             color=discord.Color.blue(),
         )
-
-        embed.add_field(
-            name="Status Commands",
-            value="`status` - Show RAG system status\n`test` - Run RAG system tests\n`reload` - Reload text index",
-            inline=False,
-        )
-
-        embed.add_field(
-            name="Management Commands",
-            value="`clear` - Remove documents\n`wipe` - ⚠️ Wipe entire database\n`invalidate` - Invalidate collection",
-            inline=False,
-        )
-
-        embed.add_field(
-            name="Search Commands",
-            value="`search <query>` - Search for documents\n`index <path>` - Index documents from directory",
-            inline=False,
-        )
-
-        await ctx.send(embed=embed)
+        await safe_send(ctx, embed=embed)
 
     @rag_group.command(name="status")
     @is_admin_user()
     async def rag_status(self, ctx) -> None:
-        """Show the status of the RAG system."""
+        """Show what the knowledge base holds and whether its settings are valid."""
         try:
-            # Get environment info
-            env_info = get_rag_environment_info()
+            engine = self.hybrid_search or await get_hybrid_search()
+            collection = (await engine.get_stats()).get("collection_stats", {})
+            valid, problems = await asyncio.to_thread(validate_rag_environment)
 
-            # Create status embed
             embed = discord.Embed(title="🗂️  RAG System Status", color=discord.Color.blue())
-
-            # Environment info
-            env_text = f"**Mode:** {env_info.get('mode', 'unknown')}\n"
-            if env_info.get("mode") == "dedicated":
-                env_text += f"**Host:** {env_info.get('host', 'unknown')}\n"
-            env_text += f"**Embeddings:** {env_info.get('embedding_model', 'unknown')}"
-
-            embed.add_field(name="🔧 Environment", value=env_text, inline=False)
-
-            # Collection stats
-            if self.hybrid_search and self.hybrid_search.client:
-                try:
-                    stats = await self.hybrid_search.get_stats()
-                    collection_stats = stats.get("collection_stats", {})
-
-                    stats_text = (
-                        f"**Documents:** {collection_stats.get('doc_count', 'N/A')}\n**Chunks:** {collection_stats.get('total_chunks', 'N/A')}\n**Avg chunks/doc:** {collection_stats.get('avg_chunks_per_doc', 'N/A'):.1f}"
-                    )
-
-                    embed.add_field(name="📊 Collection Stats", value=stats_text, inline=False)
-                except (AttributeError, TypeError, ValueError) as e:
-                    embed.add_field(
-                        name="📊 Collection Stats",
-                        value=f"Error getting stats: {e!s}",
-                        inline=False,
-                    )
-            else:
-                embed.add_field(
-                    name="📊 Collection Stats",
-                    value="Hybrid search not initialized",
-                    inline=False,
-                )
-
-            # Health check
-            health_emoji = "✅" if await validate_rag_environment() else "❌"
-            embed.add_field(name="💚 Health Check", value=f"{health_emoji} Environment valid")
-
-            await ctx.send(embed=embed)
+            embed.add_field(name="Enabled", value="yes" if engine.enable_rag else "no (`ENABLE_RAG`)")
+            embed.add_field(name="Index", value=engine.get_index_state())
+            embed.add_field(name="Chunks", value=collection.get("total_chunks", "-"))
+            embed.add_field(name="Folder", value=engine.kb_path)
+            embed.add_field(name="Embeddings", value=collection.get("embedding_model", "-"))
+            embed.add_field(name="Settings", value="✅ valid" if valid else safe_embed_value("❌ " + "\n".join(problems)), inline=False)
+            await safe_send(ctx, embed=embed)
 
         except Exception as e:
             logger.exception(f"[RAG Commands] Status command failed: {e}")
-            await ctx.send(f"❌ **Error:** {safe_embed_value(str(e))}")
+            await safe_send(ctx, f"❌ **Error:** {safe_embed_value(str(e))}")
 
-    @rag_group.command(name="test")
+    @rag_group.command(name="search")
     @is_admin_user()
-    async def rag_test(self, ctx) -> None:
-        """Run comprehensive tests on the RAG system."""
+    async def rag_search(self, ctx, *, query: str) -> None:
+        """Search the knowledge base."""
         try:
-            # Initial message
-            message = await ctx.send("🧪 Running RAG system tests...")
+            if (engine := await self._engine(ctx)) is None:
+                return
+            results = await engine.search(query, max_results=10)
 
-            test_results = []
-
-            # Test 1: Environment validation
-            try:
-                is_valid = await asyncio.to_thread(validate_rag_environment)
-                test_results.append(
-                    (
-                        "✅" if is_valid else "❌",
-                        "Environment",
-                        "Valid" if is_valid else "Invalid configuration",
-                    ),
-                )
-            except (AttributeError, TypeError, ValueError, RuntimeError) as e:
-                error_msg = safe_embed_value(str(e), 50)
-                test_results.append(("❌", "Environment", f"Error: {error_msg}"))
-
-            # Test 2: Hybrid search initialization
-            try:
-                if not self.hybrid_search:
-                    self.hybrid_search = await get_hybrid_search()
-                test_results.append(("✅", "Hybrid Search", "Successfully initialized"))
-            except (AttributeError, TypeError, ValueError, RuntimeError, ImportError) as e:
-                error_msg = safe_embed_value(str(e), 50)
-                test_results.append(("❌", "Hybrid Search", f"Failed: {error_msg}"))
-
-            # Test 3: Search functionality
-            try:
-                if self.hybrid_search:
-                    results = await self.hybrid_search.search("test query", top_k=1)
-                    result_count = len(results) if isinstance(results, list) else 0
-                    test_results.append(("✅", "Search Functionality", f"Found {result_count} results"))
-                else:
-                    test_results.append(("⚠️", "Search Functionality", "Hybrid search not available"))
-            except (AttributeError, TypeError, ValueError, RuntimeError) as e:
-                error_msg = safe_embed_value(str(e), 50)
-                test_results.append(("❌", "Search Functionality", f"Failed: {error_msg}"))
-
-            # Test 4: Collection stats
-            try:
-                search_engine_var = locals().get("search_engine")
-                if search_engine_var is not None and hasattr(search_engine_var, "get_stats"):
-                    stats = await search_engine_var.get_stats()
-                    if "collection_stats" in stats:
-                        chunks = stats["collection_stats"].get("total_chunks", 0)
-                        test_results.append(("✅", "Collection Access", f"{chunks} chunks available"))
-                    else:
-                        test_results.append(("⚠️", "Collection Access", "No collection stats"))
-                else:
-                    test_results.append(("❌", "Collection Access", "Search engine not available"))
-            except (AttributeError, TypeError, ValueError, RuntimeError) as e:
-                error_msg = safe_embed_value(str(e), 50)
-                test_results.append(("❌", "Collection Access", f"Failed: {error_msg}"))
-
-            # Update embed with test results
-            embed = discord.Embed(title="🧪 RAG System Test Results", color=discord.Color.green())
-
-            # Add test results to embed with safe truncation
-            for icon, test_name, result in test_results:
+            embed = discord.Embed(
+                title=f"🔍 Results for '{safe_embed_value(query, 100)}'",
+                description=None if results else "No results found.",
+                color=discord.Color.blue(),
+            )
+            for i, result in enumerate(results, 1):
                 embed.add_field(
-                    name=f"{icon} {safe_embed_value(test_name, 256)}",
-                    value=safe_embed_value(result),
+                    name=f"{i}. {safe_embed_value(result.title, 200)} ({result.score:.2f})",
+                    value=safe_embed_value(result.snippet, 500) or "-",
                     inline=False,
                 )
-
-            # Overall status
-            passed_tests = sum(1 for icon, _, _ in test_results if icon == "✅")
-            total_tests = len(test_results)
-
-            summary_text = f"**Passed:** {passed_tests}/{total_tests} tests\n**Status:** {'✅ All systems operational' if passed_tests == total_tests else '⚠️ Some issues detected'}"
-
-            embed.add_field(name="📊 Summary", value=safe_embed_value(summary_text), inline=False)
-
-            await message.edit(embed=embed)
+            await safe_send(ctx, embed=embed)
 
         except Exception as e:
-            logger.exception(f"[RAG Commands] Test command failed: {e}")
-            embed = discord.Embed(
-                title="❌ Test Error",
-                description=safe_embed_value(f"Test execution failed: {e!s}"),
-                color=discord.Color.red(),
-            )
-            await ctx.send(embed=embed)
+            logger.exception(f"[RAG Commands] Search command failed: {e}")
+            await safe_send(ctx, f"❌ **Error:** {safe_embed_value(str(e))}")
+
+    @rag_group.command(name="scan", aliases=["bootstrap"])
+    @commands.max_concurrency(1)
+    @is_admin_user()
+    async def rag_scan(self, ctx, option: str = "") -> None:
+        """Read new and changed files from the knowledge base folder; `--force` reads all of them again."""
+        try:
+            if (engine := await self._engine(ctx)) is None:
+                return
+            await safe_send(ctx, "📚 Reading the knowledge base folder. Big files take a while...")
+            result = await engine.bootstrap.bootstrap_knowledge_base(force_refresh=option == "--force")
+
+            lines = [f"Read {result['files_processed']} files ({result.get('total_chunks', 0)} chunks), {result.get('files_skipped', 0)} unchanged."]
+            lines += [f"⚠️ {result[key]}" for key in ("error", "warning") if key in result]
+            lines += [f"⚠️ {error}" for error in result.get("errors", [])]
+            await safe_send(ctx, "\n".join(lines))
+
+        except Exception as e:
+            logger.exception(f"[RAG Commands] Scan command failed: {e}")
+            await safe_send(ctx, f"❌ **Error:** {safe_embed_value(str(e))}")
 
     @rag_group.command(name="wipe")
     @is_admin_user()
@@ -359,117 +246,6 @@ class RAGCommands(commands.Cog):
 
         except Exception as e:
             logger.exception(f"[RAG Commands] Wipe command failed: {e}")
-            await ctx.send(f"❌ **Error:** {safe_embed_value(str(e))}")
-
-    @rag_group.command(name="clear")
-    @commands.cooldown(1, 120, type=commands.BucketType.user)
-    @is_admin_user()
-    async def rag_clear(self, ctx, *source_patterns: str) -> None:
-        """Clear documents from the RAG database.
-
-        Args:
-            source_patterns: Optional source patterns to filter by
-
-        """
-        try:
-            # Verify hybrid search is initialized
-            if not self.hybrid_search:
-                self.hybrid_search = await get_hybrid_search()
-
-            # Create initial embed
-            embed = discord.Embed(
-                title="🗑️ Removing Documents",
-                description=f"Removing documents matching: {', '.join(source_patterns) if source_patterns else 'all sources'}\n...",
-                color=discord.Color.yellow(),
-            )
-            message = await ctx.send(embed=embed)
-
-            # Clear documents
-            if source_patterns:
-                # Currently hybrid_search.clear() doesn't take source_patterns
-                # But we should handle this case - for now, clear all
-                await self.hybrid_search.clear()
-                note = "Cleared all documents (source filtering not yet implemented)"
-            else:
-                await self.hybrid_search.clear()
-                note = "Cleared all documents"
-
-            embed = discord.Embed(
-                title="✅ Documents Removed",
-                description=f"Documents have been cleared.\n{note}",
-                color=discord.Color.green(),
-            )
-            await message.edit(embed=embed)
-
-        except Exception as e:
-            logger.exception(f"[RAG Commands] Clear command failed: {e}")
-            await ctx.send(f"❌ **Error:** {safe_embed_value(str(e))}")
-
-    @rag_group.command(name="search")
-    @is_admin_user()
-    async def rag_search(self, ctx, *, query: str) -> None:
-        """Search the RAG database.
-
-        Args:
-            query: The search query
-
-        """
-        try:
-            # Verify hybrid search is initialized
-            if not self.hybrid_search:
-                self.hybrid_search = await get_hybrid_search()
-
-            # Send searching message
-            message = await ctx.send("🔍 Searching...")
-
-            # Perform search
-            results = await self.hybrid_search.search(query, top_k=10)
-
-            if not results:
-                embed = discord.Embed(
-                    title="🔍 Search Results",
-                    description="No results found.",
-                    color=discord.Color.yellow(),
-                )
-                await message.edit(embed=embed)
-                return
-
-            # Create result embeds
-            total_length = 0
-            embeds = []
-
-            # Create main results embed
-            main_embed = discord.Embed(
-                title=f"🔍 Results for '{safe_embed_value(query, 100)}'",
-                color=discord.Color.blue(),
-            )
-
-            for i, result in enumerate(results, 1):
-                content = safe_embed_value(result.get("content", ""), 500)
-                meta = safe_embed_value(result.get("metadata", ""), 200)
-                score = result.get("score", 0)
-
-                field_name = f"Result {i} (Score: {score:.2f})"
-                field_value = f"{content}\n\nMetadata: {meta}"
-
-                # Check length limits
-                field_length = len(field_name) + len(field_value)
-                if total_length + field_length > DISCORD_EMBED_TOTAL_LIMIT - 1000:
-                    break
-
-                main_embed.add_field(
-                    name=safe_embed_value(field_name, 256),
-                    value=safe_embed_value(field_value),
-                    inline=False,
-                )
-                total_length += field_length
-
-            embeds.append(main_embed)
-
-            await message.edit(embeds=embeds)
-
-        except Exception as e:
-            logger.exception(f"[RAG Commands] Search command failed: {e}")
             await ctx.send(f"❌ **Error:** {safe_embed_value(str(e))}")
 
     @commands.command(name="index")
@@ -604,168 +380,6 @@ class RAGCommands(commands.Cog):
             await ctx.send(summary)
         except Exception as e:
             logger.exception(f"[RAG Commands] Index-this command failed: {e}")
-            await ctx.send(f"❌ **Error:** {safe_embed_value(str(e))}")
-
-    @rag_group.command(name="index")
-    @is_admin_user()
-    async def rag_index(self, ctx, directory: str | None = None) -> None:
-        """Index documents from a directory into the RAG database.
-
-        Args:
-            directory: Path to the directory to index (defaults to config paths)
-
-        """
-        try:
-            from bot.rag.config import get_text_index_paths
-            from bot.rag.document_processing import index_text_directory
-
-            # Get paths from config or use provided directory
-            paths = [Path(directory)] if directory else get_text_index_paths()
-
-            if not paths:
-                await ctx.send("❌ **Error**: No text index paths configured. Set TEXT_INDEX_PATHS in .env")
-                return
-
-            # Send initial status
-            message = await ctx.send("📚 Starting document indexing...")
-
-            total_indexed = 0
-            errors = []
-
-            for path in paths:
-                if not path.exists():
-                    errors.append(f"Path does not exist: {path}")
-                    continue
-
-                embed = discord.Embed(
-                    title="📚 Indexing Documents",
-                    description=f"Processing: `{path}`\n...",
-                    color=discord.Color.yellow(),
-                )
-                await message.edit(embed=embed)
-
-                try:
-                    count = await index_text_directory(path)
-                    total_indexed += count
-                except (OSError, ValueError, TypeError, RuntimeError) as e:
-                    errors.append(f"Error indexing {path}: {e!s}")
-
-            # Final status
-            if errors:
-                error_text = "\n".join(f"- {err}" for err in errors[:5])
-                if len(errors) > 5:
-                    error_text += f"\n... and {len(errors) - 5} more errors"
-
-                embed = discord.Embed(
-                    title="⚠️ Indexing Completed with Errors",
-                    description=f"Indexed {total_indexed} documents\n\nErrors:\n{error_text}",
-                    color=discord.Color.yellow(),
-                )
-            else:
-                embed = discord.Embed(
-                    title="✅ Indexing Complete",
-                    description=f"Successfully indexed {total_indexed} documents",
-                    color=discord.Color.green(),
-                )
-
-            await message.edit(embed=embed)
-
-        except Exception as e:
-            logger.exception(f"[RAG Commands] Index command failed: {e}")
-            await ctx.send(f"❌ **Error:** {safe_embed_value(str(e))}")
-
-    @rag_group.command(name="reload")
-    @is_admin_user()
-    async def rag_reload(self, ctx) -> None:
-        """Reload the text index into the ChromaDB vector store."""
-        try:
-            from bot.rag.document_processing import reload_text_index
-
-            message = await ctx.send("🔄 Reloading text index...")
-
-            try:
-                result = await reload_text_index()
-
-                # Check result type - could be dict or int
-                if isinstance(result, dict):
-                    indexed = result.get("indexed", 0)
-                    errors = result.get("errors", [])
-                else:
-                    indexed = result
-                    errors = []
-
-                if errors:
-                    error_text = "\n".join(f"- {err}" for err in errors[:5])
-                    if len(errors) > 5:
-                        error_text += f"\n... and {len(errors) - 5} more"
-                    description = f"Indexed {indexed} documents\n\n⚠️ Errors:\n{error_text}"
-                    color = discord.Color.yellow()
-                else:
-                    description = f"Successfully indexed {indexed} documents"
-                    color = discord.Color.green()
-
-                embed = discord.Embed(
-                    title="✅ Text Index Reloaded",
-                    description=description,
-                    color=color,
-                )
-            except (OSError, ValueError, TypeError, RuntimeError) as e:
-                embed = discord.Embed(
-                    title="❌ Reload Failed",
-                    description=f"Error: {safe_embed_value(str(e))}",
-                    color=discord.Color.red(),
-                )
-
-            await message.edit(embed=embed)
-
-        except (AttributeError, TypeError, ValueError, RuntimeError) as e:
-            logger.exception(f"[RAG Commands] Reload command failed: {e}")
-            await ctx.send(f"❌ **Error:** {safe_embed_value(str(e))}")
-
-    @rag_group.command(name="invalidate")
-    @is_admin_user()
-    async def rag_invalidate(self, ctx) -> None:
-        """Invalidate and rebuild the ChromaDB collection."""
-        try:
-            global _invalidation_in_progress
-
-            # Check if an invalidation is already in progress
-            request_id = f"{ctx.guild.id if ctx.guild else 'DM'}:{ctx.channel.id}"
-            if _invalidation_in_progress.get(request_id, False):
-                await ctx.send("⚠️ **Invalidation already in progress**\nPlease wait for the current invalidation to complete.")
-                return
-
-            # Mark invalidation as in progress
-            _invalidation_in_progress[request_id] = True
-
-            try:
-                from bot.rag.document_processing import invalidate_collection
-
-                message = await ctx.send("🔄 Invalidating collection...")
-
-                result = await invalidate_collection()
-
-                if result.get("success"):
-                    embed = discord.Embed(
-                        title="✅ Collection Invalidated",
-                        description=f"Successfully rebuilt collection with {result.get('indexed', 0)} documents",
-                        color=discord.Color.green(),
-                    )
-                else:
-                    embed = discord.Embed(
-                        title="❌ Invalidation Failed",
-                        description=f"Error: {result.get('error', 'Unknown error')}",
-                        color=discord.Color.red(),
-                    )
-
-                await message.edit(embed=embed)
-
-            finally:
-                # Clear the invalidation flag
-                _invalidation_in_progress[request_id] = False
-
-        except Exception as e:
-            logger.exception(f"[RAG Commands] Invalidate command failed: {e}")
             await ctx.send(f"❌ **Error:** {safe_embed_value(str(e))}")
 
 

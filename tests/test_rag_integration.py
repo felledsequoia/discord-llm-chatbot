@@ -286,10 +286,11 @@ class TestRAGBootstrap:
             # Create test files
             (kb_path / "test1.txt").write_text("This is test file 1 content.")
             (kb_path / "test2.md").write_text("# Test File 2\n\nThis is markdown content.")
+            (kb_path / "empty.txt").write_text(" ")
 
             # Mock RAG backend
             mock_backend = AsyncMock()
-            mock_backend.add_document.return_value = [VectorDocument.create("test", "chunk", np.random.rand(384), 0)]
+            mock_backend.update_document.return_value = [VectorDocument.create("test", "chunk", np.random.rand(384), 0)]
 
             bootstrap = RAGBootstrap(mock_backend, str(kb_path))
 
@@ -299,9 +300,12 @@ class TestRAGBootstrap:
             assert result["files_processed"] == 2
             assert result["total_chunks"] == 2
             assert len(result["processed_files"]) == 2
+            assert result["files_skipped"] == 0  # a file that failed is not "unchanged"
+            assert "empty.txt" in result["errors"][0]
 
-            # Verify backend was called for each file
-            assert mock_backend.add_document.call_count == 2
+            # update_document replaces a file's old chunks; add_document would keep both versions.
+            assert mock_backend.update_document.call_count == 2
+            mock_backend.add_document.assert_not_called()
 
     async def test_incremental_update(self) -> None:
         """Test incremental update functionality."""
@@ -314,7 +318,7 @@ class TestRAGBootstrap:
             test_file.write_text("Initial content")
 
             mock_backend = AsyncMock()
-            mock_backend.add_document.return_value = [VectorDocument.create("test", "chunk", np.random.rand(384), 0)]
+            mock_backend.update_document.return_value = [VectorDocument.create("test", "chunk", np.random.rand(384), 0)]
 
             bootstrap = RAGBootstrap(mock_backend, str(kb_path))
 

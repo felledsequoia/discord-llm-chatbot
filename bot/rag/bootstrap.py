@@ -84,6 +84,8 @@ class RAGBootstrap:
                             "status": "processed",
                         },
                     )
+                elif file_result.get("error"):
+                    results["errors"].append(f"{file_path.name}: {file_result['error']}")
                 else:
                     results["files_skipped"] += 1
                     results["processed_files"].append(
@@ -160,7 +162,8 @@ class RAGBootstrap:
 
             # Ingest the document
             logger.info(f"[RAG Bootstrap] Processing: {relative_path}")
-            documents = await self.rag_backend.add_document(
+            # update, not add: a changed file would leave its old chunks next to the new ones. [REH]
+            documents = await self.rag_backend.update_document(
                 source_id=relative_path,
                 text=content,
                 metadata=metadata,

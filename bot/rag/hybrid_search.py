@@ -10,7 +10,6 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import TYPE_CHECKING, Any
 
-from bot.search import SearchResult as LegacySearchResult
 from bot.search.factory import get_search_provider
 from bot.search.types import SafeSearch, SearchQueryParams
 from bot.utils.logging import get_logger
@@ -52,15 +51,6 @@ class HybridSearchResult:
     search_type: str  # "vector", "keyword", "hybrid", "fallback"
     explanation: str | None = None
     metadata: dict[str, Any] | None = None
-
-    def to_legacy_result(self) -> LegacySearchResult:
-        """Convert to legacy SearchResult format for backward compatibility."""
-        return LegacySearchResult(
-            title=self.title,
-            url="",  # RAG results don't have URLs
-            snippet=self.snippet,
-            source=f"{self.source} ({self.search_type})",
-        )
 
 
 class HybridRAGSearch:
@@ -720,6 +710,9 @@ class HybridRAGSearch:
         try:
             # Wipe the collection in the backend
             await self.rag_backend.wipe_collection()
+            if self.bootstrap:
+                # Or the next scan skips every file as "unchanged" and the collection stays empty. [REH]
+                self.bootstrap.version_file.unlink(missing_ok=True)
 
             # Reset search statistics
             self.search_stats = {
@@ -797,28 +790,3 @@ def set_shutdown_flag(shutdown: bool = True) -> None:
         logger.info("[RAG] Shutdown flag set - blocking new RAG initialization")
     else:
         logger.info("[RAG] Shutdown flag cleared - RAG initialization allowed")
-
-
-async def hybrid_search(
-    query: str,
-    user_id: str | None = None,
-    guild_id: str | None = None,
-    max_results: int = 5,
-    search_type: str = "hybrid",
-) -> list[LegacySearchResult]:
-    """Convenience function for hybrid search that returns legacy SearchResult format.
-
-    This function maintains backward compatibility with existing code.
-    """
-    search_engine = await get_hybrid_search()
-
-    hybrid_results = await search_engine.search(
-        query=query,
-        user_id=user_id,
-        guild_id=guild_id,
-        max_results=max_results,
-        search_type=search_type,
-    )
-
-    # Convert to legacy format
-    return [result.to_legacy_result() for result in hybrid_results]
