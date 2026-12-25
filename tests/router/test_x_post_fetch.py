@@ -17,7 +17,7 @@ from bot.router_components import fxtwitter_gone_reason, has_visual_facts_sectio
 
 ID = "2135074344657178728"
 URL = f"https://x.com/ann/status/{ID}"
-V2, V1 = f"fxtwitter.com/2/thread/{ID}", f"fxtwitter.com/status/{ID}"
+V2, V1 = f"fxtwitter.com/2/conversation/{ID}", f"fxtwitter.com/status/{ID}"
 OEMBED = {"html": "<blockquote><p>words from oembed</p></blockquote>", "author_name": "Ann", "author_url": "https://x.com/ann"}
 
 
@@ -31,7 +31,8 @@ PHOTOS = {"photos": [{"url": f"https://pbs.twimg.com/media/{n}.jpg"} for n in ("
 
 
 def _reply(status: dict, *others: dict) -> tuple[int, dict]:
-    return 200, {"code": 200, "status": status, "thread": [status, *others]}
+    replies = [{**other, "replying_to": {"screen_name": "ann", "status": status["id"]}} for other in others]
+    return 200, {"code": 200, "status": status, "thread": [status], "replies": replies}
 
 
 class _Client:

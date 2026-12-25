@@ -1,9 +1,9 @@
-"""The X thread around a linked post, read from fxtwitter's ``/2/thread/<id>``.
+"""The X thread around a linked post, read from fxtwitter's ``/2/conversation/<id>``.
 [CA][IV]
 
-One reply holds the linked post, the posts it answers (by anyone) and the author's
-own continuation, oldest first. X's logged-out status page used to carry the same
-data, but it has been an empty shell since 2026-12-11.
+One reply holds the linked post, the posts it answers (by anyone) and the replies to
+it, the author's own continuation among them. X's logged-out status page used to carry
+the same data, but it has been an empty shell since 2026-12-11.
 """
 
 from __future__ import annotations
@@ -87,12 +87,30 @@ def to_post(status: Any) -> Post | None:
     )
 
 
+def _own_followups(payload: dict[str, Any], linked: Post, known: set[str]) -> list[Post]:
+    """The author's own posts further down, picked out of everybody's replies.
+
+    An answer is always newer than what it answers, so one pass in time order finds
+    them, also when the author answered one post several times. fxtwitter's own
+    ``/2/thread/`` follows a single branch there and gave 3 posts of 23.
+    """
+    replies = [(p, _node(s, "replying_to").get("status")) for s in payload.get("replies") or [] if (p := to_post(s))]
+    seen, found = set(known), []
+    for post, parent in sorted(replies, key=lambda reply: int(reply[0].id)):
+        if parent in seen and post.id not in seen and post.handle.lower() == linked.handle.lower():
+            seen.add(post.id)
+            found.append(post)
+    return found
+
+
 def thread_from_fx(payload: Any, *, max_posts: int = DEFAULT_MAX_POSTS) -> Thread | None:
     """The linked post with what surrounds it, or None for a post on its own."""
     linked = to_post(_node(payload, "status"))
     if linked is None:
         return None
     posts = [p for status in payload.get("thread") or [] if (p := to_post(status))]
+    posts += _own_followups(payload, linked, {p.id for p in posts})
+    posts.sort(key=lambda p: int(p.id))  # ids grow with time; the reply lists the earlier posts in any order
     # Earlier posts are what the linked one answers; later ones count only from its author.
     chain = [p for p in posts if int(p.id) <= int(linked.id) or p.handle.lower() == linked.handle.lower()]
     linked = next((p for p in chain if p.id == linked.id), None)

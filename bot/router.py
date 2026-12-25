@@ -1043,7 +1043,7 @@ class Router:
         config = RequestConfig(connect_timeout=3.0, read_timeout=X_POST_TIMEOUT_S, total_timeout=X_POST_TIMEOUT_S, max_retries=0)
         try:
             http_client = await get_http_client()
-            resp = await http_client.get(f"https://api.fxtwitter.com/2/thread/{tweet_id}", config=config)
+            resp = await http_client.get(f"https://api.fxtwitter.com/2/conversation/{tweet_id}", config=config)
             payload = resp.json()
             if gone := fxtwitter_gone_reason(payload):
                 self.logger.info(f"x.post.gone | tweet_id={tweet_id} reason={gone}")

@@ -465,7 +465,7 @@ uv run python -m bot.main
 
 - Enabled by default. Toggle off with `TWITTER_UNROLL_ENABLED=false`.
 - Limits (env): `TWITTER_UNROLL_MAX_TWEETS` (default 100), `TWITTER_UNROLL_MAX_CHARS` (default 20000). The linked post is always kept.
-- Behavior: one `api.fxtwitter.com/2/thread/<id>` request returns the post, its media, quote, X Article and thread. A text post gives the numbered thread; a post with media or an article gives its transcript, image analysis or article first, then the other posts. A reply also shows the posts it answers. If fxtwitter fails, X's syndication CDN and oEmbed are tried for the single post. Non-Twitter links unaffected.
+- Behavior: one `api.fxtwitter.com/2/conversation/<id>` request returns the post, its media, quote, X Article and thread. A text post gives the numbered thread; a post with media or an article gives its transcript, image analysis or article first, then the other posts. A reply also shows the posts it answers. If fxtwitter fails, X's syndication CDN and oEmbed are tried for the single post. Non-Twitter links unaffected.
 - A post that fxtwitter lists without media is never sent to speech-to-text.
 - Validate manually:
   - Post a long author thread → bot replies with consolidated context (count shown as [i/N] lines).
