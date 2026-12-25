@@ -61,7 +61,7 @@ async def test_harvested_reply_x_url_skips_reply_perception_gate(monkeypatch) ->
     monkeypatch.setattr(router_mod, "map_item_to_modality", _fake_map_item_to_modality)
 
     class _RetryManager:
-        async def run_with_fallback(self, *, modality, coro_factory, per_item_budget):
+        async def run_with_fallback(self, *, modality, coro_factory, per_item_budget, hedge_after):
             return SimpleNamespace(
                 success=True,
                 total_time=0.01,

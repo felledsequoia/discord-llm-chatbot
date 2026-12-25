@@ -36,7 +36,7 @@ import importlib
 
 from bot.config import get_vl_model_ladder, load_config
 from bot.config.prompts import render_prompt_vars
-from bot.enhanced_retry import get_retry_manager, is_dead_model_error
+from bot.enhanced_retry import get_retry_manager, is_dead_model_error, ladder_hedge_after_s
 from bot.exceptions import APIError
 from bot.memory import get_profile, get_server_profile
 from bot.retry_utils import (
@@ -926,7 +926,9 @@ Server Context: {server_context}"""
             with contextlib.suppress(Exception):
                 logger.info(f"[OpenAI] text.budget seconds={per_item_budget}")
             try:
-                rr = await retry_mgr.run_with_fallback("text", _coro_factory, per_item_budget=per_item_budget)
+                # Someone waits for this one: ask a second model rather than sit out a hung first. [PA]
+                hedge_after = ladder_hedge_after_s() if ambient_remaining is not None else 0.0
+                rr = await retry_mgr.run_with_fallback("text", _coro_factory, per_item_budget=per_item_budget, hedge_after=hedge_after)
             finally:
                 await _safe_aclose_openai_client(client)
             if not rr.success:
@@ -1377,7 +1379,8 @@ async def _generate_vl_response_with_retry(
             else:
                 logger.info(f"[VL] vision.budget seconds={per_item_budget}")
 
-        rr = await retry_mgr.run_with_fallback("vision", _coro_factory, per_item_budget=per_item_budget)
+        hedge_after = ladder_hedge_after_s() if ambient_remaining is not None else 0.0
+        rr = await retry_mgr.run_with_fallback("vision", _coro_factory, per_item_budget=per_item_budget, hedge_after=hedge_after)
 
         if not rr.success:
             # Enrich error with ladder context for better observability [REH]

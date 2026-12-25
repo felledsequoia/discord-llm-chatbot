@@ -7,6 +7,7 @@ import logging
 import os
 import random
 import time
+from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from enum import Enum
@@ -312,6 +313,18 @@ def _timeout_skips_provider_retry() -> bool:
     return os.getenv("LADDER_TIMEOUT_SKIPS_RETRY", "1").strip().lower() not in ("0", "false", "no")
 
 
+def ladder_hedge_after_s() -> float:
+    """Seconds without an answer before the next model is asked too. Env: LADDER_HEDGE_AFTER_S. [CMV]
+
+    The first text model answers nine of ten times within 8 s. Without this, a model that hangs
+    keeps its window of 20 to 60 s to itself.
+    """
+    try:
+        return max(0.0, float(os.getenv("LADDER_HEDGE_AFTER_S", "8")))
+    except (ValueError, TypeError):
+        return 8.0
+
+
 def _rate_limit_skips_provider_retry() -> bool:
     """Whether a 429 rate limit ends this provider's attempts. Env: LADDER_RATELIMIT_SKIPS_RETRY. [CMV]
 
@@ -443,6 +456,29 @@ class RetryResult:
     total_time: float = 0.0
     provider_used: str | None = None
     fallback_occurred: bool = False
+
+
+@dataclass
+class _Request:
+    """One request on its way down the ladder: what all its walkers share."""
+
+    modality: str
+    ask: Callable[[ProviderConfig], Callable[[], Any]]
+    budget: float
+    start_time: float
+    rungs: deque[ProviderConfig]
+    answered: bool = False
+    total_attempts: int = 0
+    fallback_occurred: bool = False
+    last_exception: Exception | None = None
+    last_provider_key: str | None = None
+    budget_exhausted: bool = False
+    quota_skipped: int = 0
+    rejected_keys: set[str] = field(default_factory=set)  # providers that refused our key
+
+
+# asyncio keeps only weak references to tasks, so a call nobody waits for is held here. [RM]
+_late_walkers: set[asyncio.Task[Any]] = set()
 
 
 class EnhancedRetryManager:
@@ -993,6 +1029,7 @@ class EnhancedRetryManager:
         modality: str,
         coro_factory: Callable[[ProviderConfig], Callable[[], Any]],
         per_item_budget: float = 45.0,
+        hedge_after: float = 0.0,
     ) -> RetryResult:
         """Run operation with provider fallback ladder and circuit breaker.
 
@@ -1000,6 +1037,9 @@ class EnhancedRetryManager:
             modality: Type of operation (vision, text, etc.)
             coro_factory: Factory function that takes ProviderConfig and returns coroutine
             per_item_budget: Maximum wall-clock time for this item
+            hedge_after: Whenever this many seconds pass without an answer, the next model is
+                asked too, and the first answer wins. 0 asks one model at a time. Only for work
+                that may run twice at once.
 
         """
         start_time = time.time()
@@ -1012,52 +1052,78 @@ class EnhancedRetryManager:
                 total_time=time.time() - start_time,
             )
 
-        total_attempts = 0
-        fallback_occurred = False
-        last_exception: Exception | None = None
-        last_provider_key: str | None = None
-        budget_exhausted = False
-
-        quota_skipped = 0
-        rejected_keys: set[str] = set()  # providers that refused our key during this call
-
         self._ensure_probe_when_all_circuits_open(providers)
+        request = _Request(modality, coro_factory, per_item_budget, start_time, deque(providers))
+        answer = await (self._walk_staggered(request, hedge_after) if hedge_after > 0 else self._walk(request))
+        return answer or self._gave_up(request)
 
-        for provider_idx, provider_config in enumerate(providers):
+    async def _walk_staggered(self, request: "_Request", every_s: float) -> RetryResult | None:
+        """Walk the ladder, with one more walker whenever ``every_s`` pass without an answer.
+
+        The walkers share the rungs, so no model is asked twice. A model that is still busy when
+        another one answers is left to finish: that is how a hung one gets benched. [PA][REH]
+        """
+        walkers = {asyncio.create_task(self._walk(request))}
+        try:
+            while walkers:
+                done, walkers = await asyncio.wait(walkers, timeout=every_s if request.rungs else None, return_when=asyncio.FIRST_COMPLETED)
+                answer = next((walker.result() for walker in done if walker.result()), None)
+                if answer:
+                    request.answered = True
+                    for late in walkers:
+                        _late_walkers.add(late)
+                        late.add_done_callback(_late_walkers.discard)
+                    walkers = set()
+                    return answer
+                if not done:
+                    logger.info(f"🐢 No {request.modality} answer from {request.last_provider_key} after {time.time() - request.start_time:.1f}s, asking the next model too")
+                    request.fallback_occurred = True
+                    walkers.add(asyncio.create_task(self._walk(request)))
+            return None
+        finally:
+            for walker in walkers:
+                walker.cancel()
+
+    async def _walk(self, request: "_Request") -> RetryResult | None:
+        """Ask one model after the other. None when none of them answered, or another walker was faster."""
+        while request.rungs and not request.answered:
+            provider_config = request.rungs.popleft()
             provider_key = f"{provider_config.name}:{provider_config.model}"
-            has_next_provider = provider_idx < len(providers) - 1
+            has_next_provider = bool(request.rungs)
 
             # OpenRouter free daily quota is account-wide: once spent, every ":free"
             # rung 429s until reset, so go straight to non-free rungs. [REH][PA]
             if openrouter_quota.is_benched(provider_config.name, provider_config.model):
-                if not quota_skipped:
+                if not request.quota_skipped:
                     logger.info(f"⚡ Skipping OpenRouter :free rungs (daily free quota spent, resets in {openrouter_quota.remaining_s():.0f}s)")
-                quota_skipped += 1
-                fallback_occurred = True
+                request.quota_skipped += 1
+                request.fallback_occurred = True
                 continue
 
-            if provider_config.name in rejected_keys:
+            if provider_config.name in request.rejected_keys:
                 logger.info(f"⚡ Skipping {provider_key} (same rejected key)")
                 continue
 
             # Check circuit breaker
             if not self._is_provider_available(provider_key):
                 logger.info(f"⚡ Skipping {provider_key} (circuit open)")
-                fallback_occurred = True
+                request.fallback_occurred = True
                 continue
 
             # Check remaining budget
-            elapsed = time.time() - start_time
-            if elapsed >= per_item_budget:
-                logger.warning(f"⏱️ Per-item budget ({per_item_budget}s) exceeded, aborting")
+            elapsed = time.time() - request.start_time
+            if elapsed >= request.budget:
+                logger.warning(f"⏱️ Per-item budget ({request.budget}s) exceeded, aborting")
                 break
 
             # Try this provider with retries
             provider_attempts = 0
             for attempt in range(provider_config.max_attempts):
+                if request.answered:
+                    return None
                 # Check budget before each attempt
-                elapsed = time.time() - start_time
-                remaining_budget = per_item_budget - elapsed
+                elapsed = time.time() - request.start_time
+                remaining_budget = request.budget - elapsed
                 if remaining_budget <= 0:
                     logger.warning(f"⏱️ No budget remaining for attempt {attempt + 1}")
                     break
@@ -1067,29 +1133,32 @@ class EnhancedRetryManager:
                 attempt_started = time.monotonic()
 
                 try:
-                    total_attempts += 1
+                    request.total_attempts += 1
                     provider_attempts += 1
 
                     logger.info(f"🔄 Attempt {attempt + 1}/{provider_config.max_attempts} with {provider_key} (timeout: {attempt_timeout:.1f}s)")
-                    last_provider_key = provider_key
+                    request.last_provider_key = provider_key
 
                     # Create and run the coroutine with timeout
-                    coro = coro_factory(provider_config)()
+                    coro = request.ask(provider_config)()
                     result = await asyncio.wait_for(coro, timeout=attempt_timeout)
 
                     # Success!
                     self._record_success(provider_key)
-                    total_time = time.time() - start_time
+                    total_time = time.time() - request.start_time
+                    if request.answered:
+                        logger.info(f"🐢 {provider_key} answered as well, after {total_time:.1f}s: too late, not used")
+                        return None
 
                     logger.info(f"✅ Success with {provider_key} after {provider_attempts} attempts ({total_time:.2f}s)")
 
                     return RetryResult(
                         success=True,
                         result=result,
-                        attempts=total_attempts,
+                        attempts=request.total_attempts,
                         total_time=total_time,
                         provider_used=provider_key,
-                        fallback_occurred=fallback_occurred or provider_idx > 0,
+                        fallback_occurred=request.fallback_occurred,
                     )
 
                 except Exception as e:
@@ -1115,7 +1184,7 @@ class EnhancedRetryManager:
                     if openrouter_quota.is_free_model(provider_config.name, provider_config.model) and openrouter_quota.is_quota_error(e):
                         openrouter_quota.note_quota_exhausted(e)
                         logger.warning(f"⚠️ Attempt {attempt + 1} failed with {provider_key}: OpenRouter free daily quota spent; skipping remaining :free rungs")
-                        last_exception = e
+                        request.last_exception = e
                         break
                     # Retired / unknown model: permanent, so bench the rung instead of
                     # re-walking it on every request until the .env is edited. [REH][PA]
@@ -1128,8 +1197,8 @@ class EnhancedRetryManager:
                         )
                         logger.debug(f"Dead-model detail for {provider_key}", exc_info=True)
                         # Self-heal: refresh the free vision catalogue right away.
-                        _schedule_vision_rediscovery(modality)
-                        last_exception = e
+                        _schedule_vision_rediscovery(request.modality)
+                        request.last_exception = e
                         self._record_failure(provider_key)
                         breaker = self._get_circuit_breaker(provider_key)
                         breaker.status = ProviderStatus.CIRCUIT_OPEN
@@ -1155,13 +1224,13 @@ class EnhancedRetryManager:
                             and "502" not in msg_lower
                         ):
                             logger.error(f"❌ Authentication failure for {provider_key}; skipping its other models: {type(e).__name__}: {e}", exc_info=True)
-                            rejected_keys.add(provider_config.name)
-                            last_exception = e
+                            request.rejected_keys.add(provider_config.name)
+                            request.last_exception = e
                             break
 
                     logger.warning(f"⚠️ Attempt {attempt + 1} failed with {provider_key}: {type(e).__name__}: {e}")
                     # Keep track of the last exception so callers can inspect specifics (e.g., Retry-After)
-                    last_exception = e
+                    request.last_exception = e
 
                     if not self._is_retryable_error(e):
                         # Handled routing decision, not a crash: this provider is
@@ -1227,45 +1296,52 @@ class EnhancedRetryManager:
                             delay *= 0.8 + random.random() * 0.4  # nosec B311
 
                         # Check if we have budget for the delay
-                        elapsed = time.time() - start_time
-                        if elapsed + delay >= per_item_budget:
+                        elapsed = time.time() - request.start_time
+                        if elapsed + delay >= request.budget:
                             logger.warning(f"⏱️ No budget for {delay:.1f}s delay, skipping to next provider")
-                            budget_exhausted = True
+                            request.budget_exhausted = True
                             break
 
                         logger.info(f"⏳ Retrying in {delay:.2f}s...{extra_note}")
                         await asyncio.sleep(delay)
 
+            if request.answered:
+                return None
             # If we get here, all attempts for this provider failed
-            fallback_occurred = True
+            request.fallback_occurred = True
             if has_next_provider:
                 logger.warning(f"❌ All attempts failed for {provider_key}, trying next provider")
             else:
                 logger.warning(f"❌ All attempts failed for {provider_key}, last provider in ladder")
 
-        # All providers exhausted
-        total_time = time.time() - start_time
-        if budget_exhausted and (last_exception is None or "budget" not in str(last_exception).lower()):
+        return None
+
+    @staticmethod
+    def _gave_up(request: "_Request") -> RetryResult:
+        """What to report when every model failed, was skipped, or ran out of time."""
+        last_exception = request.last_exception
+        total_time = time.time() - request.start_time
+        if request.budget_exhausted and (last_exception is None or "budget" not in str(last_exception).lower()):
             # Keep the real cause and the provider attribution. Synthesizing a
             # bare TimeoutError here dropped both, which is why callers logged
             # "last_provider=unknown" with no hint of what actually failed. [REH]
             prior = last_exception
             detail = f" (last error: {type(prior).__name__}: {prior})" if prior is not None else ""
-            budget_err = TimeoutError(f"Per-item budget of {per_item_budget}s exceeded{detail}")
+            budget_err = TimeoutError(f"Per-item budget of {request.budget}s exceeded{detail}")
             prior_key = getattr(prior, "provider_key", None) if prior is not None else None
-            if prior_key or last_provider_key:
-                budget_err.provider_key = prior_key or last_provider_key
+            if prior_key or request.last_provider_key:
+                budget_err.provider_key = prior_key or request.last_provider_key
             budget_err.__cause__ = prior
             last_exception = budget_err
-        if last_exception is None and quota_skipped:
-            last_exception = RuntimeError(f"429 OpenRouter free-model daily quota spent; no non-free {modality} rung configured")
+        if last_exception is None and request.quota_skipped:
+            last_exception = RuntimeError(f"429 OpenRouter free-model daily quota spent; no non-free {request.modality} rung configured")
         return RetryResult(
             success=False,
             error=last_exception or Exception("All providers exhausted"),
-            attempts=total_attempts,
+            attempts=request.total_attempts,
             total_time=total_time,
-            provider_used=(getattr(last_exception, "provider_key", None) if last_exception is not None else None) or last_provider_key,
-            fallback_occurred=fallback_occurred,
+            provider_used=(getattr(last_exception, "provider_key", None) if last_exception is not None else None) or request.last_provider_key,
+            fallback_occurred=request.fallback_occurred,
         )
 
 

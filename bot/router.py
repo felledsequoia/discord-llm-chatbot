@@ -42,7 +42,7 @@ from .attachment_classifier import AttachmentBucket, classify_attachments, get_b
 from .brain import brain_infer
 from .command_parser import COMMAND_MAP, parse_command
 from .document_ingest import fit_prompt, ingest_document_attachment, ingest_document_from_url
-from .enhanced_retry import ProviderConfig, get_retry_manager
+from .enhanced_retry import ProviderConfig, get_retry_manager, ladder_hedge_after_s
 from .evidence import EvidenceBundle
 from .exceptions import APIError, DispatchEmptyError, NoAudioStreamError, VisionDownloadError, VisionRungError
 from .embed_fix.sites import is_embed_fix_post
@@ -5687,7 +5687,12 @@ class Router:
             return handler_coro
 
         try:
-            result = await retry_manager.run_with_fallback(modality=retry_modality, coro_factory=create_handler_coro, per_item_budget=selected_budget)
+            result = await retry_manager.run_with_fallback(
+                modality=retry_modality,
+                coro_factory=create_handler_coro,
+                per_item_budget=selected_budget,
+                hedge_after=ladder_hedge_after_s(),
+            )
         except Exception as e:
             self.logger.exception(f"❌ Item {i} exception: {e}")
             return f"❌ Exception: {e}", False, 0.0, 0
