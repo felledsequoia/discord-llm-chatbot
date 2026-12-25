@@ -60,6 +60,9 @@ class FakeHistoryChannel:
         self._messages = list(messages or [])
         self.history_calls: list[dict] = []
 
+    def permissions_for(self, _member) -> SimpleNamespace:
+        return SimpleNamespace(read_message_history=True)
+
     def history(self, **kwargs):
         self.history_calls.append(kwargs)
         after = kwargs.get("after")
@@ -200,7 +203,7 @@ async def test_sync_checkpoint_is_stored_and_reused(tmp_path, archive_config, mo
     store = ServerArchiveStore(tmp_path / "archive.sqlite3")
     await store.initialize()
 
-    guild = SimpleNamespace(id="123", name="Guild", channels=[], threads=[])
+    guild = SimpleNamespace(id="123", name="Guild", channels=[], threads=[], me=None)
     channel = FakeHistoryChannel(
         guild,
         "456",
@@ -283,7 +286,7 @@ async def test_failed_channel_sync_does_not_abort_whole_guild_sync(tmp_path, arc
     store = ServerArchiveStore(tmp_path / "archive.sqlite3")
     await store.initialize()
 
-    guild = SimpleNamespace(id="999", name="Guild", channels=[], threads=[])
+    guild = SimpleNamespace(id="999", name="Guild", channels=[], threads=[], me=None)
     good_channel = FakeHistoryChannel(
         guild,
         "111",

@@ -241,6 +241,9 @@ async def _sync_history_scope(
     after = discord.Object(int(last_message_id)) if last_message_id else None
     since = _iso(after.created_at) if after else ""
     try:
+        if not _may_read_history(source):  # a server can have dozens, and Discord would refuse each at every start [PA]
+            await save("permission_error", "read_message_history")
+            return 0
         async for page in discord.utils.as_chunks(source.history(after=after, oldest_first=True, limit=None), PAGE_SIZE):
             bundles = [bundle for message in page if (bundle := to_bundle(message)) is not None]
             processed += await store.upsert_bundles(bundles)

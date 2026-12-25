@@ -213,14 +213,24 @@ async def test_a_channel_that_was_emptied_is_empty_here_too(start) -> None:
     assert await _found(service, "hello") == []
 
 
-async def test_a_channel_the_bot_may_no_longer_read_is_not_emptied(start) -> None:
+@pytest.mark.parametrize("at_first", [False, True], ids=["from the start", "during the copy"])
+async def test_a_channel_the_bot_may_no_longer_read_is_not_emptied(start, at_first) -> None:
     """Without the right to read the history Discord answers with no messages instead of refusing."""
     service = await start()
     await service.enqueue_live_message(_message(_at(0), "hello"))
     await service.queue.drain()
-    await service.sync_channel(_Channel(id=11, guild=GUILD, messages=[], permissions_for=lambda _member: discord.Permissions.none()))
+    rights = iter([at_first])
+    channel = _Channel(id=11, guild=GUILD, messages=[], permissions_for=lambda _member: discord.Permissions(read_message_history=next(rights, False)))
+    await service.sync_channel(channel)
     assert await _found(service, "hello") == [str(_at(0))]
     assert (await service.store.get_sync_state(guild_id="1", channel_id="11")).status == "permission_error"
+
+
+async def test_a_closed_channel_is_not_asked_for_messages(start) -> None:
+    """At every start Discord was asked for 23 channels that it refuses."""
+    service = await start()
+    channel = _Channel(id=11, guild=GUILD, messages=[_message(_at(0), "hello")], permissions_for=lambda _member: discord.Permissions.none())
+    assert (await service.sync_channel(channel), channel.read) == (0, [])
 
 
 async def test_a_copy_leaves_room_for_replies(start, monkeypatch) -> None:
