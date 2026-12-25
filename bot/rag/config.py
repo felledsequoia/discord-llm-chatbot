@@ -18,7 +18,7 @@ def load_rag_config() -> HybridSearchConfig:
     """
     config = HybridSearchConfig(
         # Vector search parameters
-        vector_confidence_threshold=float(os.getenv("RAG_VECTOR_CONFIDENCE_THRESHOLD", "0.7")),
+        vector_confidence_threshold=float(os.getenv("RAG_VECTOR_CONFIDENCE_THRESHOLD", "0.3")),
         max_vector_results=int(os.getenv("RAG_MAX_VECTOR_RESULTS", "5")),
         vector_weight=float(os.getenv("RAG_VECTOR_WEIGHT", "0.7")),
         # Keyword search parameters
@@ -82,7 +82,7 @@ def get_rag_environment_info() -> dict:
         "RAG_EMBEDDING_MODEL_TYPE": os.getenv("RAG_EMBEDDING_MODEL_TYPE", "sentence-transformers"),
         "RAG_EMBEDDING_MODEL_NAME": os.getenv("RAG_EMBEDDING_MODEL_NAME", "sentence-transformers/all-MiniLM-L6-v2"),
         # Search parameters
-        "RAG_VECTOR_CONFIDENCE_THRESHOLD": os.getenv("RAG_VECTOR_CONFIDENCE_THRESHOLD", "0.7"),
+        "RAG_VECTOR_CONFIDENCE_THRESHOLD": os.getenv("RAG_VECTOR_CONFIDENCE_THRESHOLD", "0.3"),
         "RAG_MAX_VECTOR_RESULTS": os.getenv("RAG_MAX_VECTOR_RESULTS", "5"),
         "RAG_VECTOR_WEIGHT": os.getenv("RAG_VECTOR_WEIGHT", "0.7"),
         "RAG_MAX_KEYWORD_RESULTS": os.getenv("RAG_MAX_KEYWORD_RESULTS", "3"),

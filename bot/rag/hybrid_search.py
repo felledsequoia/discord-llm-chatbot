@@ -15,6 +15,7 @@ from bot.search.types import SafeSearch, SearchQueryParams
 from bot.utils.logging import get_logger
 
 from .bootstrap import create_rag_system
+from .config import get_rag_config
 from .indexing_queue import IndexingQueue, IndexingTask
 from .vector_schema import HybridSearchConfig
 
@@ -776,7 +777,11 @@ async def get_hybrid_search() -> HybridRAGSearch:
 
     if _hybrid_search is None:
         logger.info("[RAG] Initializing hybrid search system...")
-        _hybrid_search = HybridRAGSearch()
+        _hybrid_search = HybridRAGSearch(
+            kb_path=os.getenv("RAG_KB_PATH") or "kb",
+            db_path=os.getenv("RAG_DB_PATH") or "./chroma_db",
+            config=get_rag_config(),
+        )
         await _hybrid_search.initialize()
 
     return _hybrid_search

@@ -133,7 +133,7 @@
 | `RAG_MAX_VECTOR_RESULTS` | `5` | Maximum vector search results |
 | `RAG_MIN_CHUNK_SIZE` | `100` | Minimum chunk size |
 | `RAG_MIN_RESULTS_THRESHOLD` | `1` | Minimum results before fallback |
-| `RAG_VECTOR_CONFIDENCE_THRESHOLD` | `0.7` | Minimum confidence for vector results |
+| `RAG_VECTOR_CONFIDENCE_THRESHOLD` | `0.3` | Minimum confidence for vector results: 1/(1+distance), so 0.7 drops nearly all |
 | `RAG_VECTOR_WEIGHT` | `0.7` | Weight for vector search (0.0-1.0) |
 | `REASONING_EFFORT` | `none` | Reasoning effort for all providers: `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`. OpenRouter: `reasoning.effort`. NIM: `none` = thinking off; others = thinking on + `reasoning_effort` clamped to low/medium/high. |
 | `REASONING_FALLBACK_EFFORT` | `low` | Effort used for a model that fails with reasoning off (mandatory-reasoning error or empty reply). Never `none`. |
