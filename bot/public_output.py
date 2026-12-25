@@ -209,10 +209,29 @@ def _compute_text_hash(text: str) -> str:
 # salvaged reply to be sent instead of the safe fallback. [CMV]
 _MIN_SALVAGE_CHARS = 40
 
-_REASONING_BLOCK_RE = re.compile(
-    r"<(thinking|reasoning|scratchpad|analysis)>.*?</\1>",
-    re.IGNORECASE | re.DOTALL,
-)
+# Thinking that some models write into the reply itself. After a backtick it is talk about the tag.
+_THINKING_RE = re.compile(r"(?<!`)<(think|thinking|reasoning|scratchpad|analysis)>.*?</\1>", re.IGNORECASE | re.DOTALL)
+
+_CODE_BLOCK_RE = re.compile(r"```.*?(?:```|\Z)", re.DOTALL)
+
+
+def without_thinking(text: str) -> str:
+    """The reply without the thinking some models write into it. Nothing else is taken out. [REH]
+
+    One of the two tags can be missing: the first when it was part of the
+    prompt, the last when the reply was cut short.
+    """
+    text = _THINKING_RE.sub("", text)
+    before, closing, after = text.partition("</think>")
+    talk_about_it = before.endswith("`") or "<think>" in before or before.count("```") % 2
+    if closing and not talk_about_it:
+        text = after
+    return "" if text.lstrip().startswith("<think>") else text.strip()
+
+
+def _with_code_blanked(text: str) -> str:
+    """The same lines, but empty where there is code: a ``]`` or ``steps:`` in code is no leaked thinking."""
+    return _CODE_BLOCK_RE.sub(lambda block: "\n" * block[0].count("\n"), text)
 
 
 def _strip_leaking_lines(text: str) -> str:
@@ -225,9 +244,8 @@ def _strip_leaking_lines(text: str) -> str:
     whole span from the FIRST leak-matching line through the LAST one — lines
     before and after the region (the actual reply) survive.
     """
-    text = _REASONING_BLOCK_RE.sub("", text)
-    lines = text.splitlines()
-    match_idx = [i for i, line in enumerate(lines) if _reasoning_pattern.search(line)]
+    lines = text.split("\n")
+    match_idx = [i for i, line in enumerate(_with_code_blanked(text).split("\n")) if _reasoning_pattern.search(line)]
     if not match_idx:
         return text.strip()
     kept = lines[: match_idx[0]] + lines[match_idx[-1] + 1 :]
@@ -263,7 +281,7 @@ def _matches_reasoning_pattern(text: str) -> tuple[bool, str]:
     if not text:
         return False, ""
 
-    match = _reasoning_pattern.search(text)
+    match = _reasoning_pattern.search(_with_code_blanked(text))
     if match:
         return True, match.group(0)
     return False, ""
@@ -317,7 +335,7 @@ def extract_public_reply_text(
         return SAFE_FALLBACK_MESSAGE
 
     # Strip basic whitespace but preserve content
-    cleaned = content.strip()
+    cleaned = without_thinking(content)
     if not cleaned:
         return SAFE_FALLBACK_MESSAGE
 
@@ -438,7 +456,7 @@ def has_reasoning_leakage(content: str | None) -> bool:
     if not content:
         return False
     matched, _ = _matches_reasoning_pattern(content)
-    return matched
+    return matched or without_thinking(content) != content.strip()
 
 
 def sanitize_public_text(text: str) -> str:
@@ -457,7 +475,7 @@ def sanitize_public_text(text: str) -> str:
 
     original_len = len(text)
     original_stripped_len = len(text.strip())
-    cleaned = strip_leading_mode_preamble(text)
+    cleaned = strip_leading_mode_preamble(without_thinking(text))
 
     unsafe_fallback, matched_fallback = _matches_unsafe_fallback_pattern(cleaned)
     if unsafe_fallback:

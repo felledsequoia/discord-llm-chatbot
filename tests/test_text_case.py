@@ -3,7 +3,7 @@
 import pytest
 
 from bot import brain
-from bot.core.text_case import collapse_line_breaks_outside_code, lowercase_outside_protected
+from bot.core.text_case import collapse_line_breaks_outside_code, cut_at_sentence, lowercase_outside_protected
 
 
 def test_lowercases_plain_text():
@@ -80,3 +80,18 @@ async def test_brain_infer_collapses_by_default(monkeypatch):
     assert (await brain.brain_infer("hi")).content == "yo 💀 that's crazy"
     monkeypatch.setenv("COLLAPSE_REPLY_LINE_BREAKS", "false")
     assert (await brain.brain_infer("hi")).content == "yo 💀\n\nthat's crazy"
+
+
+@pytest.mark.parametrize(
+    ("text", "limit", "shown"),
+    [
+        ("one two three", 0, "one two three"),
+        ("one two three", 13, "one two three"),
+        ("one. two three four", 14, "one.…"),
+        ("one two three four", 12, "one two…"),
+        ("onetwothreefour", 5, "onetw…"),
+    ],
+    ids=["no limit", "fits", "ends at a sentence", "ends at a word", "no place to end"],
+)
+def test_a_reply_over_the_limit_ends_at_a_good_place(text: str, limit: int, shown: str) -> None:
+    assert cut_at_sentence(text, limit) == shown

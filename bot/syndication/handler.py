@@ -30,6 +30,11 @@ except Exception:  # noqa: BLE001
     VL_CONCURRENCY_LIMIT = 4
 
 
+def _without_pictures(text: str, why: str) -> str:
+    """The post's own words still answer most questions, so a failed picture must not take them away. [REH]"""
+    return f"{text}\n\n(Got this post, but {why}.)" if text else f"Got this post, but {why}."
+
+
 async def handle_twitter_syndication_to_vl(
     tweet_json: dict[str, Any],
     url: str,
@@ -122,7 +127,7 @@ async def handle_twitter_syndication_to_vl(
                 if await download_robust_image(ImageRef(url=image_url), path):
                     paths.append(path)
             if not paths:
-                return "Got the tweet but couldn't download any images."
+                return _without_pictures(text, "its pictures could not be loaded")
             result = await unified_vl_pipeline_func(paths, text, "Tweet analysis")  # the tweet's text as caption
 
         # Extract content from BotAction if that's what's returned
@@ -130,4 +135,4 @@ async def handle_twitter_syndication_to_vl(
 
     except Exception as e:
         log.exception(f"Unified VL pipeline failed for syndication: {e}")
-        return f"Got the tweet but image analysis failed: {str(e)[:100]}"
+        return _without_pictures(text, "its pictures could not be looked at")

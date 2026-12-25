@@ -120,6 +120,27 @@ async def test_chunk_prefers_simple_sentence_boundaries(bot_stub) -> None:
     assert all(len(chunk) <= _DISCORD_MAX_CONTENT_LEN for chunk in chunks)
 
 
+@pytest.mark.parametrize(
+    ("text", "ending"),
+    [
+        ("first. " * 200 + "\n\n" + "word " * 200, "\n\n"),
+        ("first. " * 200 + "\n" + "word " * 200, "\n"),
+        ("word " * 300 + "end. " + "word " * 200, "end. "),
+        ("a\n\n" + "word " * 500, "word "),
+        ("```py\n" + "    call(1, 2)\n" * 200 + "```", ")\n"),
+        ("word " * 250 + "\n```py\n" + "    call(1, 2)\n" * 60 + "```", "word \n"),
+        ("word " * 50 + "\n```py\n" + "    call(1, 2)\n" * 200 + "```", ")\n"),
+        ("word " * 180 + "\n```py\n" + "a = 1\n\nb = 2\n" * 30 + "```\n" + "word " * 300, "```\n"),
+    ],
+    ids=["paragraph", "line", "sentence", "word rather than a tiny part", "line of code", "before a code block that fits in one part", "inside a code block rather than a tiny part", "after a code block, not inside it"],
+)
+async def test_a_part_ends_at_the_best_place(bot_stub, text: str, ending: str) -> None:
+    chunks = LLMBot._chunk_message_content(bot_stub, text)
+    assert "".join(chunks) == text
+    assert len(chunks[0]) > _DISCORD_MAX_CONTENT_LEN // 2
+    assert chunks[0].endswith(ending)
+
+
 @pytest.mark.asyncio
 async def test_chunk_hard_splits_long_unbroken_text(bot_stub) -> None:
     text = "z" * ((_DISCORD_MAX_CONTENT_LEN * 2) + 17)

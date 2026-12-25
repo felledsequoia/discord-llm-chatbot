@@ -39,6 +39,7 @@ from bot.config.prompts import render_prompt_vars
 from bot.enhanced_retry import get_retry_manager, is_dead_model_error, ladder_hedge_after_s
 from bot.exceptions import APIError
 from bot.memory import get_profile, get_server_profile
+from bot.public_output import without_thinking
 from bot.retry_utils import (
     API_RETRY_CONFIG,
     with_retry,
@@ -745,13 +746,7 @@ Server Context: {server_context}"""
                     raise APIError(msg_0)
                 first = response_obj.choices[0]
                 content = getattr(getattr(first, "message", None), "content", "") or ""
-                try:
-                    from .vl.postprocess import sanitize_model_output
-
-                    usable_content = sanitize_model_output(content)
-                except Exception:  # noqa: BLE001
-                    usable_content = content
-                if not str(usable_content or "").strip():
+                if not without_thinking(str(content)):
                     msg_0 = f"Empty text response from model {used_model}"
                     raise APIError(msg_0)
                 usage = getattr(response_obj, "usage", None)

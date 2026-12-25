@@ -58,6 +58,27 @@ def _apply_fence_toggles(text: str, fence_open: bool, fence_lang: str) -> tuple[
     return fence_open, fence_lang
 
 
+# Where a part may end, best kind first: a paragraph, a line, a sentence, a word. [CMV]
+_BOUNDARIES = (("\n\n",), ("\n",), (". ", "! ", "? "), (" ", "\t"))
+
+
+def _best_break(window: str, fence_open: bool, fence_lang: str) -> int:
+    """Where to end a part that starts with ``window``; 0 when nothing in it is a good place.
+
+    A place outside code wins over one inside it. A place in the first half
+    makes a tiny part, so it is taken only when there is no later one.
+    """
+    half = len(window) // 2
+    ends_in_code, _ = _apply_fence_toggles(window, fence_open, fence_lang)
+    if ends_in_code and (block := window.rfind("```")) >= half:
+        return block  # the code block may still fit in the next part whole
+    ends = [max(at + len(mark) if (at := window.rfind(mark)) >= 0 else 0 for mark in kind) for kind in _BOUNDARIES]
+    found = [end for end in ends if end]
+    outside_code = [end for end in found if not _apply_fence_toggles(window[:end], fence_open, fence_lang)[0]]
+    usable = outside_code or found
+    return next((end for end in usable if end >= half), max(usable, default=0))
+
+
 def split_for_discord(content: str, max_len: int = DISCORD_MAX_CONTENT_LEN) -> list[str]:
     """Split a text payload into Discord-safe chunks.
 
@@ -104,54 +125,7 @@ def split_for_discord(content: str, max_len: int = DISCORD_MAX_CONTENT_LEN) -> l
             chunks.append(text[start:])
             break
 
-        window = text[start : start + max_len]
-
-        # Candidate split positions (relative to start), in priority order.
-        candidates: list[int] = []
-
-        para_idx = window.rfind("\n\n")
-        if para_idx != -1:
-            candidates.append(para_idx + 2)
-
-        line_idx = window.rfind("\n")
-        if line_idx != -1:
-            candidates.append(line_idx + 1)
-
-        sentence_idx = max(
-            window.rfind(". "),
-            window.rfind("! "),
-            window.rfind("? "),
-        )
-        if sentence_idx != -1:
-            candidates.append(sentence_idx + 2)
-
-        space_idx = max(window.rfind(" "), window.rfind("\t"))
-        if space_idx != -1:
-            candidates.append(space_idx + 1)
-
-        # Deduplicate while preserving order.
-        seen: set[int] = set()
-        uniq_candidates: list[int] = []
-        for c in candidates:
-            if c not in seen and c > 0:
-                seen.add(c)
-                uniq_candidates.append(c)
-
-        best_break: int | None = None
-
-        # Prefer boundaries that leave us OUTSIDE a fenced code block, evaluated
-        # cumulatively (fence_open carried in) rather than assuming each window
-        # starts unfenced. [REH]
-        for candidate in sorted(uniq_candidates, reverse=True):
-            segment = text[start : start + candidate]
-            candidate_open, _ = _apply_fence_toggles(segment, fence_open, fence_lang)
-            if not candidate_open:
-                best_break = candidate
-                break
-
-        # If none chosen by code-fence logic, take the last viable candidate.
-        if best_break is None:
-            best_break = max(uniq_candidates) if uniq_candidates else max_len
+        best_break = _best_break(text[start : start + max_len], fence_open, fence_lang) or max_len
 
         # Safety clamp: never exceed max_len.
         if best_break <= 0 or (start + best_break > n):

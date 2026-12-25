@@ -22,7 +22,6 @@ Hierarchy (single-chain inheritance, no diamond MRO):
     |   |   +-- CorruptionError
     |   |   +-- AtomicWriteError
     |   +-- RAGIndexError
-    |   +-- PermissionDeniedError
     |   +-- UrlSafetyError
     |   +-- CommandError
     +-- DispatchEmptyError
@@ -152,20 +151,12 @@ class RAGIndexError(BotError):
     """Raised for RAG / vector index failures."""
 
 
-class PermissionDeniedError(BotError):
-    """Raised when a user lacks required permissions."""
-
-
 class UrlSafetyError(BotError):
     """Raised for URL safety / SSRF violations."""
 
 
 class CommandError(BotError):
     """Raised for command parsing / execution failures."""
-
-
-class VisionDownloadError(BotError):
-    """Raised when downloading an image/video for vision analysis fails."""
 
 
 class ProviderError(BotError):

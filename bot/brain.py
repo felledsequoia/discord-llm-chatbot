@@ -1,15 +1,14 @@
 """Centralized text inference module (brain)."""
 
 import contextlib
-import re
 
 from .action import BotAction
 from .ai_backend import generate_response, is_handled_provider_failure
 from .core.text_case import shape_reply
 from .enhanced_retry import is_dead_model_error
 from .exceptions import InferenceError
+from .public_output import without_thinking
 from .utils.logging import get_logger
-from .vl.postprocess import sanitize_model_output
 
 logger = get_logger(__name__)
 
@@ -22,15 +21,8 @@ async def brain_infer(prompt: str, context: str = "", system_prompt: str | None 
         # The response is already processed in openai_backend.py
         # It should have a 'text' key with the generated content
         if "text" in response:
-            raw_text = response.get("text") or ""
-            # Apply sanitization before measuring length (removes CoT/leakage) [SFT]
-            try:
-                safe_text = sanitize_model_output(raw_text)
-            except (re.error, AttributeError, TypeError) as exc:
-                logger.debug(f"sanitize_model_output failed: {exc}")
-                safe_text = raw_text
-
-            if safe_text and safe_text.strip():
+            safe_text = without_thinking(response.get("text") or "")
+            if safe_text:
                 safe_text = shape_reply(safe_text)
                 logger.info(f"✅ Brain inference completed: {len(safe_text)} characters")
                 return BotAction(content=safe_text.strip())

@@ -209,15 +209,6 @@ def extract_text_and_images_from_syndication(tw: dict[str, Any]) -> dict[str, An
 
     image_urls = deduped
 
-    # Metrics (optional, non-breaking)
-    try:
-        from bot.metrics import METRICS  # type: ignore
-
-        METRICS.counter("x.syndication.photos_extracted").inc(len(tw.get("photos") or []))
-        METRICS.counter("x.syndication.photos_highres").inc(len(image_urls))
-    except (ImportError, AttributeError, TypeError) as exc:
-        log.debug(f"metrics recording failed: {exc}")
-
     log.debug(
         "Syndication extract: text_len=%d chosen=%d source=%s",
         len(text),

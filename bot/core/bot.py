@@ -60,6 +60,7 @@ from .text_chunking import (
     DISCORD_ERR_UNKNOWN_MESSAGE,
     DISCORD_MAX_CONTENT_LEN,
     fence_wrap_markers,
+    render_chunks_for_discord,
     split_for_discord,
 )
 
@@ -543,37 +544,9 @@ class LLMBot(commands.Bot):
                         labels=["reason"],
                     )
                     # X photo→VL routing counters [CMV][REH]
-                    # Note on labels:
-                    # - .attempt/.success/.failure use an index label (idx)
-                    # - .skipped uses an 'enabled' label to indicate false
-                    # - .enabled and .no_urls are simple counters (no labels)
                     self.metrics.define_counter(
                         "x.photo_to_vl.enabled",
                         "X photos routed to VL (feature enabled)",
-                    )
-                    self.metrics.define_counter(
-                        "x.photo_to_vl.no_urls",
-                        "X photo routing: no photo URLs available",
-                    )
-                    self.metrics.define_counter(
-                        "x.photo_to_vl.skipped",
-                        "X photo routing skipped",
-                        labels=["enabled"],
-                    )
-                    self.metrics.define_counter(
-                        "x.photo_to_vl.attempt",
-                        "X photo routing attempts",
-                        labels=["idx"],
-                    )
-                    self.metrics.define_counter(
-                        "x.photo_to_vl.success",
-                        "X photo routing success",
-                        labels=["idx"],
-                    )
-                    self.metrics.define_counter(
-                        "x.photo_to_vl.failure",
-                        "X photo routing failure",
-                        labels=["idx"],
                     )
                     # X syndication tier counters [CMV][REH][PA]
                     # Label schema mirrors Router._get_tweet_via_syndication() usage
@@ -635,7 +608,7 @@ class LLMBot(commands.Bot):
                     self.metrics.define_counter(
                         "vision.route.intent",
                         "Vision route intent processing",
-                        labels=["route"],
+                        labels=["stage"],
                     )
                     self.metrics.define_counter(
                         "vision.route.blocked",
@@ -1634,6 +1607,8 @@ class LLMBot(commands.Bot):
         max_len = _DISCORD_MAX_CONTENT_LEN
         chunks = self._chunk_message_content(content) if content and len(content) > max_len else [content]
         needs_chunking = len(chunks) > 1
+        if not needs_chunking:
+            content = render_chunks_for_discord([content])[0]  # closes a code block that the token limit cut short
         if needs_chunking:
             try:
                 joined = "".join(chunks)
@@ -2158,9 +2133,9 @@ class LLMBot(commands.Bot):
         total_parts = len(chunks)
         last_sent: discord.Message | None = None
 
-        # Fence prefix/suffix per raw chunk, computed once up front from the
-        # UNSANITIZED chunks so fence state tracks the actual ``` occurrences.
-        # Applied around each part's sanitized text below -- a code block split
+        # Fence prefix/suffix per chunk, computed once up front so fence state
+        # tracks the actual ``` occurrences.
+        # Applied around each part's text below -- a code block split
         # across parts still renders as code in every part, without changing
         # what `chunks` itself means for the mismatch/oversize checks upstream. [REH]
         fence_markers = fence_wrap_markers(chunks)
@@ -2168,9 +2143,9 @@ class LLMBot(commands.Bot):
         for part_idx, base_chunk in enumerate(chunks, start=1):
             is_first_part = part_idx == 1
             fence_prefix, fence_suffix = fence_markers[part_idx - 1]
-            chunk_content = sanitize_public_text(base_chunk)
-            if chunk_content:
-                chunk_content = f"{fence_prefix}{chunk_content}{fence_suffix}"
+            # The whole text was cleaned before the split. Cleaning a part again would
+            # take the indentation off its first line of code.
+            chunk_content = f"{fence_prefix}{base_chunk}{fence_suffix}" if base_chunk.strip() else ""
 
             # Apply explicit mention only to the first part.
             try:

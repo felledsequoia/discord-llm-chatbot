@@ -35,7 +35,7 @@ from .builtins.local_time import asked_time
 from .hedge import first_reply
 from .registry import ALLOWED_TOOL_NAMES, execute_tool, get_registry
 from bot.core.refusals import is_refusal
-from bot.public_output import SAFE_FALLBACK_MESSAGE
+from bot.public_output import SAFE_FALLBACK_MESSAGE, without_thinking
 from bot.time_budget import DISPATCH_RESERVE_S, LADDER_MIN_BUDGET_S, remaining_seconds
 from .scout import lookup_or_reply, scout
 from .textual_calls import TextualCall, find_textual_calls, strip_textual_calls
@@ -382,14 +382,7 @@ def _extract(response: Any) -> tuple[str, str]:
         message = response.choices[0].message
     except (AttributeError, IndexError):
         return "", ""
-    raw = getattr(message, "content", "") or ""
-    try:
-        from bot.vl.postprocess import sanitize_model_output
-
-        content = sanitize_model_output(raw) or ""
-    except Exception:  # [REH] sanitiser must never cost us the answer  # noqa: BLE001
-        content = raw
-    return content.strip(), _reasoning_of(message)
+    return without_thinking(getattr(message, "content", "") or ""), _reasoning_of(message)
 
 
 # How much of the reasoning must prefix the content before we call it a leak.

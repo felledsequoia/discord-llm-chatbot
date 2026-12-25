@@ -15,6 +15,8 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any
 
+from bot.public_output import without_thinking
+
 logger = logging.getLogger("bot.ambient")
 
 # Curated unicode set: reactions a laid-back person in a group chat actually uses. [CMV]
@@ -150,13 +152,7 @@ async def choose_reaction(message: Any, generate: Generate, timeout_s: float) ->
     except Exception as exc:  # noqa: BLE001 — a reaction is optional; any failure means no reaction
         logger.debug("ambient.react model call failed: %s", exc)
         return ReactResult(OUTCOME_ERROR, raw=str(exc)[:200])
-    raw = str((response or {}).get("text") or "")
-    try:
-        from bot.vl.postprocess import sanitize_model_output
-
-        raw = sanitize_model_output(raw)
-    except Exception as exc:  # noqa: BLE001
-        logger.debug("ambient.react sanitize failed: %s", exc)
+    raw = without_thinking(str((response or {}).get("text") or ""))
     outcome, emoji = parse_choice(raw, options)
     return ReactResult(outcome, emoji, raw[:200])
 

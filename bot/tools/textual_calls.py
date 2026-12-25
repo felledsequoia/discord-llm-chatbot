@@ -178,8 +178,9 @@ def strip_textual_calls(content: str | None) -> str:
     text = _STRAY_TAG_RE.sub("", text)
     if _botched_call_re().search(text):
         return ""  # "let me check <get_price> BTC": a promise nobody keeps is no answer
-    text = re.sub(r"\n{3,}", "\n\n", text)
-    return re.sub(r"[ \t]{2,}", " ", text).strip()
+    if text != content:  # tidy only after taking something out, and never the start of a line: that is how code is indented [IV]
+        text = re.sub(r"(?<=\S)[ \t]{2,}", " ", re.sub(r"\n{3,}", "\n\n", text))
+    return text.strip()
 
 
 def has_textual_call_markup(content: str | None) -> bool:

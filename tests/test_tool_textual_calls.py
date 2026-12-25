@@ -105,6 +105,16 @@ def test_answer_about_xml_is_kept():
     assert strip_textual_calls(answer) == answer
 
 
+def test_text_without_a_call_is_left_alone():
+    code = "```python\nname   = 1\nlonger = 2\n\n\ndef f(): ...\n```"
+    assert strip_textual_calls(code) == code
+
+
+def test_code_next_to_a_removed_call_keeps_its_indentation():
+    code = "```python\nif x:\n    return 1\n```"
+    assert strip_textual_calls(f"lemme check  <function=web_search><parameter=query>q</parameter></function>  now\n{code}") == f"lemme check now\n{code}"
+
+
 # -- tool loop -------------------------------------------------------------
 
 

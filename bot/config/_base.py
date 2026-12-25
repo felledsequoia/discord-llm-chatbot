@@ -718,12 +718,8 @@ def _build_config(env_getter: Callable[[str, str | None], str | None]) -> dict[s
         "OPENROUTER_REASONING_EXCLUDE": _parse_bool_str(_clean_env_value(env_getter("OPENROUTER_REASONING_EXCLUDE", None)), False),
         "VISION_T2I_ENABLED": _t2i,
         "VISION_REPLY_IMAGE_FORCE_VL": _parse_bool_str(_clean_env_value(env_getter("VISION_REPLY_IMAGE_FORCE_VL", None)), True),
-        "VISION_REPLY_IMAGE_SILENT": _parse_bool_str(_clean_env_value(env_getter("VISION_REPLY_IMAGE_SILENT", None)), True),
         "HYBRID_FORCE_PERCEPTION_ON_REPLY": _parse_bool_str(_clean_env_value(env_getter("HYBRID_FORCE_PERCEPTION_ON_REPLY", None)), True),
-        "VL_REPLY_MAX_CHARS": _safe_int(env_getter("VL_REPLY_MAX_CHARS", None), "420", "VL_REPLY_MAX_CHARS"),
-        "VL_STRIP_REASONING": _parse_bool_str(_clean_env_value(env_getter("VL_STRIP_REASONING", None)), True),
         "VL_NOTES_MAX_CHARS": _safe_int(env_getter("VL_NOTES_MAX_CHARS", None), "1600", "VL_NOTES_MAX_CHARS"),
-        "TEXT_FINAL_MAX_CHARS": _safe_int(env_getter("TEXT_FINAL_MAX_CHARS", None), "0", "TEXT_FINAL_MAX_CHARS"),
         "VISION_API_KEY": _clean_env_value(env_getter("VISION_API_KEY", None)),
         # Free image-edit providers (bot/vision/free_edit_providers.py). Keys read raw. [CA]
         # The Cloudflare keys also give the vision ladder its first rung (bot/enhanced_retry.py).
@@ -804,7 +800,7 @@ def _build_config(env_getter: Callable[[str, str | None], str | None]) -> dict[s
         ),
         "VISION_EPHEMERAL_RESPONSES": _parse_bool_str(_clean_env_value(env_getter("VISION_EPHEMERAL_RESPONSES", None)), True),
         "VISION_DRY_RUN_MODE": _parse_bool_str(_clean_env_value(env_getter("VISION_DRY_RUN_MODE", None)), False),
-        # Conversational image editing (mention/reply img2img, no /imgedit needed) [CMV]
+        # Conversational image editing (mention/reply img2img) [CMV]
         "VISION_CONVERSATIONAL_EDIT_ENABLED": _parse_bool_str(_clean_env_value(env_getter("VISION_CONVERSATIONAL_EDIT_ENABLED", None)), True),
         "VISION_CONVERSATIONAL_EDIT_TIMEOUT_S": _safe_float(
             env_getter("VISION_CONVERSATIONAL_EDIT_TIMEOUT_S", None),

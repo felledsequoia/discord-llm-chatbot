@@ -101,4 +101,17 @@ async def test_a_picture_on_our_own_network_is_not_fetched() -> None:
         raise AssertionError("there is no picture to look at")
 
     answer = await handle_twitter_syndication_to_vl({"text": "hi", "photos": [{"url": "http://127.0.0.1:9/a.jpg"}]}, "https://x.com/user/status/1", _never)
-    assert "couldn't download any images" in answer
+    assert answer == "hi\n\n(Got this post, but its pictures could not be loaded.)"
+
+
+@pytest.mark.parametrize(
+    ("words", "answer"), [("the shop closes on friday", "the shop closes on friday\n\n(Got this post, but its pictures could not be looked at.)"), ("", "Got this post, but its pictures could not be looked at.")]
+)
+async def test_the_words_of_a_post_survive_a_picture_model_that_fails(monkeypatch, words, answer) -> None:
+    monkeypatch.setattr(handler, "download_robust_image", _download)
+
+    async def _down(*_args):
+        raise RuntimeError("503 from https://provider.example/v1")
+
+    post = {"text": words, "photos": [{"url": "https://pbs.twimg.com/media/a.jpg"}]}
+    assert await handle_twitter_syndication_to_vl(post, "https://x.com/user/status/1", _down) == answer

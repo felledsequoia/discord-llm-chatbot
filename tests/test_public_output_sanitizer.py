@@ -2,12 +2,8 @@
 
 import pytest
 
-pytestmark = pytest.mark.skip(reason="Requires public output sanitizer refactoring")
-from bot.public_output import (
-    SAFE_FALLBACK_MESSAGE,
-    extract_public_reply_text,
-    has_reasoning_leakage,
-)
+from bot.action import BotAction
+from bot.public_output import SAFE_FALLBACK_MESSAGE, extract_public_reply_text, has_reasoning_leakage, sanitize_public_text
 
 
 class TestExtractPublicReplyText:
@@ -228,12 +224,6 @@ class TestEnhancedReasoningPatterns:
         result = extract_public_reply_text(text)
         assert result == SAFE_FALLBACK_MESSAGE
 
-    def test_blocks_chinese_think_tags(self) -> None:
-        """Text with  <think> /思考 tags should be blocked."""
-        text = " <think> This is internal thinking思考"
-        result = extract_public_reply_text(text)
-        assert result == SAFE_FALLBACK_MESSAGE
-
     def test_blocks_analysis_tags(self) -> None:
         """Text with <analysis> tags should be blocked."""
         text = "<analysis>This is internal analysis</analysis>"
@@ -287,3 +277,41 @@ class TestLogMetadata:
             message_id="msg-456",
         )
         assert result == text
+
+
+THINKING = [
+    ("<think>they want a joke</think>\n\nwhy did the cat sit down?", "why did the cat sit down?"),
+    ("they want a joke, keep it short\n</think>\n\nwhy did the cat sit down?", "why did the cat sit down?"),
+    ("<think>they want a joke\n\ni could tell the one about the cat that sat down, it is short", SAFE_FALLBACK_MESSAGE),
+    ("why did the cat sit down? <reasoning>is that funny?</reasoning>", "why did the cat sit down?"),
+    ("the model ends its thinking with `</think>` and then answers", "the model ends its thinking with `</think>` and then answers"),
+    ("it writes `<think>like this</think>` before the answer", "it writes `<think>like this</think>` before the answer"),
+    ('cut it off:\n```python\nanswer = text.split("</think>")[-1]\n```', 'cut it off:\n```python\nanswer = text.split("</think>")[-1]\n```'),
+]
+
+
+@pytest.mark.parametrize(("reply", "shown"), THINKING)
+def test_thinking_in_front_of_a_reply_is_never_shown(reply: str, shown: str) -> None:
+    assert extract_public_reply_text(reply) == shown
+    assert sanitize_public_text(reply) == shown
+    assert BotAction(content=reply).content == shown
+
+
+CODE = """```yaml
+steps:
+  - run: echo hi
+names: [
+  a
+]
+plan: small
+```"""
+
+
+@pytest.mark.parametrize("answer", [CODE, f"here is the file:\n{CODE}\nsave it as ci.yml", f"here is the file:\n{CODE[:-3]}"], ids=["only code", "in a sentence", "cut short"])
+def test_code_is_not_taken_for_leaked_thinking(answer: str) -> None:
+    assert BotAction(content=answer).content == answer.strip()
+
+
+def test_leaked_thinking_next_to_code_is_still_taken_out() -> None:
+    answer = f"The user wants a workflow file.\n{CODE}\nsave it as ci.yml, then push it to your repo"
+    assert BotAction(content=answer).content == f"{CODE}\nsave it as ci.yml, then push it to your repo"

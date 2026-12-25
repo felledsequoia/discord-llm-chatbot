@@ -110,12 +110,12 @@
 | `HF_SPACE_EDIT_TIMEOUT_S` | `—` | Timeout for hf space edit in seconds. |
 | `HF_TOKEN` | `—` | Configuration for hf token. |
 | `HISTORY_WINDOW` | `10` | Configuration for history window. |
-| `HTTP2_ENABLE` | `true` | HTTP/2 for the shared web client, when the `h2` package is installed. |
-| `HTTP_CONNECT_TIMEOUT_MS` | `1500` | Time to connect, for requests that bring no limit of their own. |
-| `HTTP_MAX_CONNECTIONS` | `64` | Connections the shared web client may have open at once. |
-| `HTTP_MAX_KEEPALIVE_CONNECTIONS` | `32` | How many of them stay open for the next request. |
-| `HTTP_READ_TIMEOUT_MS` | `5000` | Longest silence while an answer arrives. |
-| `HTTP_TOTAL_DEADLINE_MS` | `6000` | Time for a request with all its retries, when it brings no limit of its own. |
+| `HTTP2_ENABLE` | `true` | Enable or disable http2. |
+| `HTTP_CONNECT_TIMEOUT_MS` | `1500` | Timeout for http connect in ms. |
+| `HTTP_MAX_CONNECTIONS` | `64` | Configuration for http max connections. |
+| `HTTP_MAX_KEEPALIVE_CONNECTIONS` | `32` | Configuration for http max keepalive connections. |
+| `HTTP_READ_TIMEOUT_MS` | `5000` | Timeout for http read in ms. |
+| `HTTP_TOTAL_DEADLINE_MS` | `6000` | Configuration for http total deadline ms. |
 | `HYBRID_FORCE_PERCEPTION_ON_REPLY` | `—` | Configuration for hybrid force perception on reply. |
 | `IMAGEDL_DEBUG` | `0` | Configuration for imagedl debug. |
 | `IMAGEDL_REFERER` | `https://x.com/` | Configuration for imagedl referer. |
@@ -513,6 +513,6 @@
 | `X_TWEET_FIELDS` | `id,text,created_at,author_id,public_metrics,possibly_sensitive,lang,attachments,entities,referenced_tweets,conversation_id` | Configuration for x tweet fields. |
 | `X_TWITTER_STT_PROBE_FIRST` | `true` | Fast probe: attempt STT on X URLs before API/syndication (helps video tweets route to STT) |
 | `X_USER_FIELDS` | `id,name,username,profile_image_url,verified,protected` | Configuration for x user fields. |
-| `YOUTUBE_TRANSCRIPT_PREFERRED_LANGS` | `en,en-US` | Caption languages to take first. After them comes the language of the video. Machine translations are never used. |
+| `YOUTUBE_TRANSCRIPT_PREFERRED_LANGS` | `—` | Configuration for youtube transcript preferred langs. |
 | `YTDLP_PROBE_CACHE_MAX_ENTRIES` | `—` | Configuration for ytdlp probe cache max entries. |
 | `YTDLP_PROBE_CACHE_TTL_S` | `—` | Configuration for ytdlp probe cache ttl s. |

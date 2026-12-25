@@ -23,7 +23,7 @@ import tempfile
 import time
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import datetime
 from enum import Enum, auto
 from pathlib import Path
 from types import SimpleNamespace
@@ -44,7 +44,7 @@ from .command_parser import COMMAND_MAP, command_name, is_command, parse_command
 from .document_ingest import fit_prompt, ingest_document_attachment, ingest_document_from_url
 from .enhanced_retry import ProviderConfig, get_retry_manager, ladder_hedge_after_s
 from .evidence import EvidenceBundle
-from .exceptions import APIError, DispatchEmptyError, NoAudioStreamError, VisionDownloadError, VisionRungError
+from .exceptions import APIError, DispatchEmptyError, NoAudioStreamError, VisionRungError
 from .embed_fix.sites import is_embed_fix_post
 from .hear import hear_infer, hear_infer_from_url
 from .http_client import RequestConfig, get_http_client
@@ -70,6 +70,7 @@ from .modality import (
     map_item_to_modality,
 )
 from .reply_note import with_reply_note
+from .public_output import without_thinking
 from .result_aggregator import ResultAggregator
 from .router_components import (
     RouterRuntimeCompat,
@@ -181,8 +182,8 @@ from .utils.attachment_text import read_attachment_text
 from .utils.file_utils import download_file
 from .utils.logging import get_logger
 from .vision.types import FREE_PROVIDERS, VisionError, VisionErrorType
+from .core.text_case import cut_at_sentence
 from .core.output import safe_edit, safe_reply, safe_send
-from .vl.postprocess import sanitize_model_output, sanitize_vl_reply_text
 from .web import process_url
 from .web_extraction_service import web_extractor
 from .youtube_transcript import extract_youtube_video_id
@@ -5252,22 +5253,12 @@ class Router:
                     )
 
                 # Invoke TEXT flow with injected perception notes (context unchanged here)
-                action = await self._invoke_text_flow(
+                return await self._invoke_text_flow(
                     original_text,
                     message,
                     context_str,
                     perception_notes=perception_injection,
                 )
-                # Optional visible cap (TEXT_FINAL_MAX_CHARS > 0). Off by default: plain
-                # text replies have no cap, and a 420-char cap silently dropped most
-                # of a normal-length image reply. safe_send splits long text. [REH]
-                try:
-                    max_final = int(self.config.get("TEXT_FINAL_MAX_CHARS", 0))
-                except Exception:  # noqa: BLE001
-                    max_final = 0
-                if action and getattr(action, "content", None) and max_final > 0:
-                    action.content = self._truncate_final_text(action.content, max_final)
-                return action
             except Exception as e:
                 self.logger.error(f"Perception→TEXT routing failed: {e}", exc_info=True)
                 # Fall back to normal text flow on error
@@ -8085,38 +8076,8 @@ class Router:
             return BotAction(content="I had trouble processing that text.", error=True)
 
     def _sanitize_perception_notes(self, raw_text: str) -> str:
-        """Clean VL notes that feed the text model (not shown to users). [REH]
-
-        Uses VL_NOTES_MAX_CHARS and keeps all lines. The reply-sized defaults
-        (VL_REPLY_MAX_CHARS=420, first few lines) hid most of a screenshot's
-        text from the text model.
-        """
-        try:
-            notes_max = int(self.config.get("VL_NOTES_MAX_CHARS", 1600))
-        except Exception:  # noqa: BLE001
-            notes_max = 1600
-        strip_reason = bool(self.config.get("VL_STRIP_REASONING", True))
-        return sanitize_vl_reply_text(raw_text or "", max_chars=notes_max, strip_reasoning=strip_reason, keep_all_lines=True)
-
-    def _truncate_final_text(self, text: str, max_chars: int) -> str:
-        """Cleanly truncate final visible text at sentence/space boundary with ellipsis."""
-        try:
-            if max_chars <= 0 or len(text) <= max_chars:
-                return text.strip()
-            s = text.strip()
-            # Prefer last sentence boundary within max range
-            boundary = -1
-            for i in range(min(len(s), max_chars), max(0, max_chars - 300), -1):
-                if s[i - 1] in ".!?":
-                    boundary = i
-                    break
-            if boundary == -1:
-                space_idx = s.rfind(" ", 0, max_chars)
-                boundary = space_idx if space_idx != -1 else max_chars
-            return s[:boundary].rstrip() + "…"
-        except Exception:  # noqa: BLE001
-            # Fallback hard cut
-            return (text or "")[:max_chars].rstrip() + ("…" if len(text or "") > max_chars else "")
+        """What the picture model wrote, for the text model to read. No line is dropped: a numbered list is what the picture says. [REH]"""
+        return cut_at_sentence(without_thinking(raw_text or ""), int(self.config.get("VL_NOTES_MAX_CHARS", 1600)))
 
     def _x_stt_timeout_for(self, dur: Any) -> float:
         """X video transcribe budget for a media duration (seconds; 0/None = unknown). [REH]
@@ -8833,8 +8794,7 @@ class Router:
                     vision_result = await see_infer(image_path=image_path, prompt=self._vl_prompt_with_caption(vl_prompt, user_caption, intent))
                     if vision_result and getattr(vision_result, "content", None):
                         raw_content = str(vision_result.content).strip()
-                        # Sanitize VL output immediately
-                        sanitized_content = sanitize_model_output(raw_content)
+                        sanitized_content = self._sanitize_perception_notes(raw_content)
                         vl_results.append(f"Image {i + 1}: {sanitized_content}")
                         vl_raw_contents.append(sanitized_content)
                     else:
@@ -9653,8 +9613,8 @@ class Router:
 
         Two trigger forms are recognised:
         1. Explicit: ``edit: <prompt>`` or ``edit <prompt>`` — unambiguous, routes
-           directly without heuristic classification. Accepts /imgedit-style
-           flags (``-seed``/``-steps``/``-strength``/``-guidance``/``-negative``/
+           directly without heuristic classification. Accepts flags
+           (``-seed``/``-steps``/``-strength``/``-guidance``/``-negative``/
            ``-provider``/``-use``/``-h``) parsed by ``parse_edit_flags``.
         2. Heuristic: keyword-based via ``classify_edit_intent`` (existing, no
            flag support — the whole message is the prompt).
@@ -9716,9 +9676,8 @@ class Router:
 
     @staticmethod
     def _edit_flags_to_request_kwargs(flags: ParsedEditFlags | None) -> dict:
-        """Map parsed edit flags onto the VisionRequest fields /imgedit exposes
-        as slash-command options. Returns {} for None (heuristic trigger, pure
-        defaults). [CA]
+        """Map parsed edit flags onto VisionRequest fields. Returns {} for None
+        (heuristic trigger, pure defaults). [CA]
         """
         from .vision.types import VisionProvider
 
@@ -9744,12 +9703,10 @@ class Router:
 
     async def _run_conversational_edit_job(self, message: Message, edit_prompt: str, resolved, flags: ParsedEditFlags | None = None) -> BotAction:
         """Submit the img2img job (safety+budget gated by the orchestrator) and
-        await its result, same provider path as /imgedit. [REH][SFT]
+        await its result. [REH][SFT]
 
-        ``flags`` (parsed from the explicit "edit:" trigger by
-        ``parse_edit_flags``) map onto the same VisionRequest fields /imgedit
-        exposes as slash-command options. The heuristic trigger passes ``None``
-        and gets pure defaults, matching behaviour before flags existed.
+        ``flags`` come from the explicit "edit:" trigger (``parse_edit_flags``).
+        The heuristic trigger passes ``None`` and gets pure defaults.
         """
         from .vision.types import VisionRequest, VisionTask
 
@@ -9836,7 +9793,7 @@ class Router:
 
     async def _finish_conversational_edit(self, message: Message, job) -> BotAction:
         """Turn a completed/failed edit job into a Discord reply-with-attachment,
-        or a short error message on the same error surface as /imgedit. [REH]
+        or a short error message. [REH]
         """
         if job is None:
             self._metric_inc("vision.route.conversational_edit", {"outcome": "provider_error"})
@@ -9859,283 +9816,6 @@ class Router:
 
         self._metric_inc("vision.route.conversational_edit", {"outcome": "success"})
         return BotAction(content="", files=files)
-
-    async def _handle_reply_image_analysis(
-        self,
-        image_items: list[InputItem],
-        text_instruction: str,
-        message: Message,
-        context_str: str,
-    ) -> BotAction:
-        """Handle reply-image → VL analysis with silent mode (no cards) [CA][REH]."""
-        if not image_items:
-            self.logger.info("Reply-image VL failed | reason=no_images")
-            return BotAction(content="I couldn’t fetch the image you replied to. Please re-upload it or try again.")
-
-        # Check silent mode config (default on)
-        silent_mode = self.config.get("VISION_REPLY_IMAGE_SILENT", True)
-
-        if not silent_mode:
-            # Fall back to card-based UI for backward compatibility
-            return await self._handle_reply_image_analysis_with_cards(image_items, text_instruction, message, context_str)
-
-        # Silent mode: no cards, just plain text responses
-        try:
-            # Collect and convert ImageRef objects for robust downloading
-            import tempfile
-
-            from .modality import collect_image_urls_from_message
-            from .utils.file_utils import download_robust_image
-
-            # Harvest image refs from referenced and current messages (no dependency on reference only)
-            image_refs = []
-            if message.reference:
-                try:
-                    ref_message = await self._fetch_referenced_message(message)
-                    if ref_message is not None:
-                        image_refs.extend(collect_image_urls_from_message(ref_message) or [])
-                except Exception as exc:  # noqa: BLE001
-                    self.logger.debug(f"reference image collect failed: {exc}")
-            image_refs.extend(collect_image_urls_from_message(message) or [])
-
-            if not image_refs:
-                self.logger.info("Reply-image VL failed | reason=no_images")
-                return BotAction(content="I couldn’t fetch the image you replied to. Please re-upload it or try again.")
-
-            # Cap at provider limit (assume 1 for simplicity, could be configurable)
-            provider_limit = 1  # Most VL providers handle 1 image well
-            truncated = len(image_refs) > provider_limit
-            if truncated:
-                image_refs = image_refs[:provider_limit]
-                self.logger.debug(f"Truncated image batch from {len(image_refs)} to {provider_limit}")
-
-            # Download first available image using robust method
-            downloaded_paths = []
-
-            for img_ref in image_refs:
-                try:
-                    with tempfile.NamedTemporaryFile(delete=False, suffix=".jpg") as tmp_file:
-                        tmp_path = tmp_file.name
-
-                    success = await download_robust_image(img_ref, tmp_path)
-                    if success:
-                        downloaded_paths.append(tmp_path)
-                        break  # Use first successful download for simplicity
-                    # Clean up failed download
-                    with suppress(Exception):
-                        os.unlink(tmp_path)
-
-                except Exception as e:  # noqa: BLE001
-                    self.logger.debug(f"Image download attempt failed: {e}")
-                    continue
-
-            if not downloaded_paths:
-                self.logger.info("Reply-image VL failed | reason=all_downloads_failed")
-                return BotAction(content="I couldn’t fetch the image you replied to. Please re-upload it or try again.")
-
-            # Use existing VL analysis pipeline
-            prompt = text_instruction.strip() or "Analyze this image in detail. Describe what you see, including objects, text, and context."
-
-            try:
-                vision_result = await see_infer(image_path=downloaded_paths[0], prompt=prompt)
-
-                if not vision_result or getattr(vision_result, "error", None):
-                    msg = "Vision analysis returned no results"
-                    raise VisionDownloadError(msg)
-
-                raw_text = str(vision_result.content).strip()
-
-                # Optional expand path: if user asked to "expand", return full text (still no files)
-                instr_lc = (text_instruction or "").strip().lower()
-                expand_tokens = {
-                    "expand",
-                    "more details",
-                    "more detail",
-                    "more",
-                    "expand please",
-                }
-                if instr_lc in expand_tokens:
-                    final_text = raw_text
-                    # Soft guard: Discord 2000 char limit
-                    return BotAction(content=final_text)
-
-                # Concise path: sanitize and truncate per config
-                max_chars = 0
-                try:
-                    max_chars = int(self.config.get("VL_REPLY_MAX_CHARS", 420))
-                except Exception:  # noqa: BLE001
-                    max_chars = 420
-                strip_reasoning = bool(self.config.get("VL_STRIP_REASONING", True))
-                final_text = sanitize_vl_reply_text(raw_text, max_chars=max_chars, strip_reasoning=strip_reasoning)
-
-                if not final_text:
-                    final_text = "I can't produce a concise description. Say 'expand' if you want the long version."
-
-                return BotAction(content=final_text)
-
-            finally:
-                # Cleanup temp files
-                for tmp_path in downloaded_paths:
-                    with suppress(Exception):
-                        os.unlink(tmp_path)
-
-        except Exception as e:  # noqa: BLE001
-            self.logger.info(f"Reply-image VL failed | reason=provider_error | error={str(e)[:100]}")
-            self.logger.debug(f"Reply-image VL analysis failed: {e}", exc_info=True)
-            return BotAction(content="Vision analysis failed. Please try again or re-upload the image.")
-
-    async def _handle_reply_image_analysis_with_cards(
-        self,
-        image_items: list[InputItem],
-        text_instruction: str,
-        message: Message,
-        context_str: str,
-    ) -> BotAction:
-        """Legacy card-based reply-image analysis for backward compatibility [CA][REH]."""
-        # This preserves the original card-based implementation when silent mode is off
-        if not image_items:
-            return BotAction(content="❌ No images found for analysis.", error=True)
-
-        # Create compact "Working" card
-        embed = discord.Embed(
-            title="🖼️ Vision Analysis Working",
-            color=0x3498DB,  # Blue for working
-            timestamp=datetime.now(UTC),
-        )
-        embed.add_field(name="Task", value="Image Analysis", inline=True)
-        embed.add_field(name="Images", value=str(len(image_items)), inline=True)
-        embed.add_field(name="Status", value="Processing...", inline=True)
-
-        if text_instruction.strip():
-            # Truncate instruction to fit embed limits
-            instruction_display = text_instruction[:1020] + "..." if len(text_instruction) > 1020 else text_instruction
-            embed.add_field(name="Instruction", value=f"`{instruction_display}`", inline=False)
-
-        # Post working card
-        working_msg = await safe_send(message.channel, embed=embed)
-
-        try:
-            # Process first image (respect provider limits - using first image for simplicity)
-            first_item = image_items[0]
-            image_url = str(first_item.payload)
-
-            # Use existing VL analysis pipeline
-            prompt = text_instruction.strip() or "Analyze this image in detail. Describe what you see, including objects, text, and context."
-
-            # Download and analyze image
-            analysis_start = time.time()
-            tmp_path = None
-
-            try:
-                # Download image to temp file
-                import tempfile
-
-                from .utils.file_utils import download_file
-
-                with tempfile.NamedTemporaryFile(delete=False, suffix=".jpg") as tmp_file:
-                    tmp_path = tmp_file.name
-
-                success = await download_file(image_url, tmp_path)
-                if not success:
-                    msg = f"Failed to download image from {image_url}"
-                    raise VisionDownloadError(msg)
-
-                # Use existing see_infer for VL analysis
-                vision_result = await see_infer(image_path=tmp_path, prompt=prompt)
-
-                processing_time = time.time() - analysis_start
-
-                if vision_result and hasattr(vision_result, "content") and vision_result.content:
-                    # Success - update to Complete card
-                    embed = discord.Embed(
-                        title="✅ Vision Analysis Complete",
-                        color=0x2ECC71,  # Green for success
-                        timestamp=datetime.now(UTC),
-                    )
-                    embed.add_field(name="Task", value="Image Analysis", inline=True)
-                    embed.add_field(name="Images", value=str(len(image_items)), inline=True)
-                    embed.add_field(
-                        name="Processing Time",
-                        value=f"{processing_time:.2f}s",
-                        inline=True,
-                    )
-
-                    if text_instruction.strip():
-                        instruction_display = text_instruction[:1020] + "..." if len(text_instruction) > 1020 else text_instruction
-                        embed.add_field(
-                            name="Prompt",
-                            value=f"`{instruction_display}`",
-                            inline=False,
-                        )
-
-                    # Truncate result to fit embed limits
-                    result_content = str(vision_result.content).strip()
-                    if len(result_content) > 1020:
-                        result_content = result_content[:1020] + "..."
-
-                    embed.add_field(name="Analysis", value=result_content, inline=False)
-
-                    if len(image_items) > 1:
-                        embed.add_field(
-                            name="Note",
-                            value=f"Analyzed first image of {len(image_items)} total",
-                            inline=False,
-                        )
-
-                    await safe_edit(working_msg, embed=embed)
-                    return BotAction(
-                        content="Vision analysis completed",
-                        meta={"discord_msg": working_msg},
-                    )
-
-                msg = "Vision analysis returned no results"
-                raise VisionDownloadError(msg)
-
-            finally:
-                # Cleanup temp file
-                if tmp_path and os.path.exists(tmp_path):
-                    with suppress(Exception):
-                        os.unlink(tmp_path)
-
-        except Exception as e:
-            self.logger.error(f"Reply-image VL analysis failed: {e}", exc_info=True)
-
-            # Error - update to Failed card using unified system
-            embed = discord.Embed(
-                title="❌ Vision Analysis Failed",
-                color=0xED4245,  # Discord brand red
-                timestamp=datetime.now(UTC),
-            )
-            embed.add_field(name="Task", value="Image Analysis", inline=True)
-            embed.add_field(name="Images", value=str(len(image_items)), inline=True)
-            embed.add_field(name="Status", value="Failed", inline=True)
-
-            # Sanitize error message - remove stack traces, keep it concise
-            error_msg = str(e)
-            if len(error_msg) > 220:
-                error_msg = error_msg[:217] + "..."
-            embed.add_field(name="Error", value=error_msg, inline=False)
-
-            # Add prompt if provided
-            if text_instruction.strip():
-                prompt_display = text_instruction[:350] + "..." if len(text_instruction) > 350 else text_instruction
-                embed.add_field(name="Prompt", value=f"`{prompt_display}`", inline=False)
-
-            # Footer with user info
-            if message.author:
-                footer_text = f"Requested by {message.author.display_name}"
-                embed.set_footer(text=footer_text)
-
-            try:
-                await safe_edit(working_msg, embed=embed)
-            except Exception as exc:  # noqa: BLE001
-                self.logger.debug(f"error embed edit failed: {exc}")  # Don't fail if edit fails
-
-            return BotAction(
-                content="❌ Vision analysis failed. Please try again or re-upload the image.",
-                error=True,
-                meta={"discord_msg": working_msg},
-            )
 
     async def _handle_img_command(self, parsed_command, message: Message) -> BotAction:
         """Handle !img prefix command - delegate to existing image-gen handler [CA]."""

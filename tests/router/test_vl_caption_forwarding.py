@@ -122,7 +122,6 @@ async def test_perception_notes_keep_full_transcription(monkeypatch) -> None:
     router.config = {
         "VL_NOTES_TIMEOUT_S": 5.0,
         "VL_NOTES_MAX_CHARS": 2000,
-        "VL_STRIP_REASONING": True,
     }
     message = SimpleNamespace(reference=None)
 

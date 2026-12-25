@@ -178,12 +178,6 @@ async def download_file(url: str, save_path: Path, session: aiohttp.ClientSessio
     except TimeoutError:
         if debug:
             logging.info(f"IMAGEDL_DEBUG | timeout | url={url}")
-        try:
-            from bot.metrics import METRICS  # type: ignore
-
-            METRICS.counter("x.syndication.image_fetch_timeout").inc(1)
-        except (ImportError, AttributeError, TypeError) as exc:
-            logging.debug(f"metrics timeout counter failed: {exc}")
         # Handled condition: the caller retries with a lower-res variant, so log
         # a concise warning rather than an ERROR-level traceback. [REH]
         logging.warning(f"Timeout downloading {url} after {total_s:.1f}s (falling back to lower-res variant)")

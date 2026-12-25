@@ -68,16 +68,14 @@ class TestExtractPublicReplyText:
         assert result == text
 
     def test_thinking_tags_blocked(self) -> None:
-        """Content with <thinking> tags should be blocked."""
+        """The thinking is never shown; the answer after it is."""
         text = "<thinking>I need to analyze this</thinking> Here's the answer."
-        result = extract_public_reply_text(text)
-        assert result == SAFE_FALLBACK_MESSAGE
+        assert extract_public_reply_text(text) == "Here's the answer."
 
     def test_reasoning_tags_blocked(self) -> None:
-        """Content with <reasoning> tags should be blocked."""
+        """The reasoning is never shown; the answer after it is."""
         text = "<reasoning>Analyzing the request...</reasoning> Result is 42."
-        result = extract_public_reply_text(text)
-        assert result == SAFE_FALLBACK_MESSAGE
+        assert extract_public_reply_text(text) == "Result is 42."
 
     def test_whitespace_normalized(self) -> None:
         """Excessive whitespace should be normalized."""

@@ -101,7 +101,7 @@ async def test_empty_reply_tries_next_model_first(monkeypatch):
 
 
 async def test_sanitised_leak_placeholder_is_not_an_answer(monkeypatch):
-    """sanitize_model_output turns a leaked deliberation into SAFE_FALLBACK_MESSAGE; never post it."""
+    """SAFE_FALLBACK_MESSAGE stands in for a leaked deliberation; never post it as an answer."""
     from bot.public_output import SAFE_FALLBACK_MESSAGE
 
     completions = _install(monkeypatch, [_response(SAFE_FALLBACK_MESSAGE), _response("detector says 99% ai, that's slop")])
