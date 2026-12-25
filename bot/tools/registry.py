@@ -86,7 +86,9 @@ class ToolRegistry:
         logger.debug("tool.registered name=%s", spec.name)
 
     def get(self, name: str) -> ToolSpec | None:
-        return self._tools.get(name)
+        """The tool called ``name``; also with its words in another order, as models write search_web for web_search. [REH]"""
+        words = sorted(str(name).split("_"))
+        return self._tools.get(name) or next((spec for known, spec in self._tools.items() if sorted(known.split("_")) == words), None)
 
     def names(self) -> list[str]:
         return sorted(self._tools)

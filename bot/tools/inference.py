@@ -18,6 +18,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import time
 from dataclasses import dataclass
 from functools import partial
@@ -268,13 +269,14 @@ def _synthetic_calls(calls: list[TextualCall], iteration: int) -> list[Any]:
 
 
 async def run_textual_calls(calls: list[TextualCall], ctx: ToolContext) -> str:
-    """Run text-written tool calls; return their results as one context block."""
-    blocks = []
-    for call in calls:
+    """Run text-written tool calls side by side; return their results as one context block. [PA]"""
+
+    async def run(call: TextualCall) -> str:
         logger.info("tool.call.textual name=%s args=%s", call.name, str(call.arguments)[:200])
         result = await execute_tool(call.name, call.arguments, ctx)
-        blocks.append(f"[{call.name} result]\n{result.to_message_content()}")
-    return "\n\n".join(blocks)
+        return f"[{call.name} result]\n{result.to_message_content()}"
+
+    return "\n\n".join(await asyncio.gather(*map(run, calls)))
 
 
 def _default_system_prompt(cfg: dict[str, Any]) -> str | None:
@@ -299,7 +301,8 @@ TOOL_OUTPUT_DIRECTIVE = (
     "You have tools available. Call them when they help, then reply to the user directly.\n"
     "Today is {today}. Your training data is out of date: games, consoles, ports, news and prices have come out "
     "or changed since then. Anything a search result dates before today has ALREADY happened -- say it came out "
-    "or happened, never that it is upcoming.\n"
+    "or happened, never that it is upcoming. The newest one you remember of anything is rarely the newest one now: "
+    "take it from the results.\n"
     "If the answer could depend on anything recent, or a user tells you something you don't recognise or believe "
     "is wrong, search before answering -- never argue against a user from memory alone. When search results "
     "contradict your memory (release dates, whether a console or game exists yet), the search results are right "
@@ -470,21 +473,41 @@ def _transcript_size(messages: list[dict[str, Any]]) -> int:
 
 
 async def _run_tool_calls(tool_calls: list[Any], ctx: ToolContext) -> list[dict[str, Any]]:
-    """Execute each requested tool, returning the `tool` role turns."""
-    turns: list[dict[str, Any]] = []
-    for call in tool_calls:
+    """Run the requested tools side by side; their `tool` role turns, in the order asked for. [PA]"""
+
+    async def run(call: Any) -> dict[str, Any]:
         name = getattr(getattr(call, "function", None), "name", "") or ""
         arguments = _parse_arguments(getattr(getattr(call, "function", None), "arguments", None))
         logger.info("tool.call name=%s args=%s", name, str(arguments)[:200])
         result = await execute_tool(name, arguments, ctx)
-        turns.append(
-            {
-                "role": "tool",
-                "tool_call_id": getattr(call, "id", ""),
-                "content": result.to_message_content(),
-            }
-        )
-    return turns
+        return {"role": "tool", "tool_call_id": getattr(call, "id", ""), "content": result.to_message_content()}
+
+    return await asyncio.gather(*map(run, tool_calls))
+
+
+# [words](link), <link> or a bare link, with the space before it.
+_LINK_RE = re.compile(r"\[(?P<words>[^\]\n]+)\]\(<?(?P<behind>https?://[^\s)>]+)>?\)|\s*<?(?P<bare>https?://[^\s<>]+)>?")
+_LINK_START_RE = re.compile(r"^https?://(?:www\.)?")
+
+
+def _without_invented_links(content: str, messages: list[dict[str, Any]]) -> str:
+    """``content`` without the links that no tool, user or prompt mentioned. [IV]
+
+    Asked for its best source after a search, the model sometimes writes an address that
+    does not exist. When no tool gave it links, it may still write the ones it knows.
+    """
+    if not any(m.get("role") == "tool" and "://" in str(m.get("content")) for m in messages):
+        return content
+    seen = " ".join(str(m.get("content") or "") for m in messages)
+
+    def keep(match: re.Match[str]) -> str:
+        link = match["behind"] or match["bare"]
+        if _LINK_START_RE.sub("", link).rstrip(".,;:!?)/*_") in seen:
+            return match[0]
+        logger.info("tools.invented_link link=%s", link[:120])
+        return match["words"] or ""
+
+    return _LINK_RE.sub(keep, content).strip() or content
 
 
 def _call_budget(deadline: float, floor: float = 0.0, cap: float | None = None) -> float:
@@ -617,7 +640,7 @@ async def _force_answer(
     content = strip_textual_calls(content)
     if content and not _is_unusable(content) and not _is_reasoning_leak(content, reasoning):
         logger.info("tools.force_answer_ok chars=%d", len(content))
-        return content
+        return _without_invented_links(content, messages)
     if written:
         logger.info("tools.force_answer_textual_calls names=%s", [c.name for c in written])
         results = await run_textual_calls(written, ctx)
@@ -745,7 +768,7 @@ async def run_tool_conversation(
                     models.pop(0)
                     continue
                 logger.info("tools.answered iterations=%d", iteration)
-                return content
+                return _without_invented_links(content, messages)
             # Either empty, or the provider echoed the chain of thought as the
             # answer. Both mean "deliberated, never concluded". An empty reply is
             # often a silent refusal (nemotron-3.5-lightning does this on edgy

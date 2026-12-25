@@ -10,6 +10,7 @@ call itself as text. Formats seen live::
     <tool_call>{"name": "web_search", "arguments": {"query": "q"}}</tool_call>
     {"tool": "search", "query": "uk bmi stats"}
     <|tool_call>call:functions.get_price<|tool_call_separator|>{"symbol": "TSLA"}<|tool_call_separator|>
+    web_search(query="uk bmi stats")
 
 Sent as-is, that markup lands in Discord. This module finds those calls so the
 caller can run them, and strips the markup from anything shown to users.
@@ -20,6 +21,7 @@ other call.
 
 from __future__ import annotations
 
+import ast
 import json
 import re
 from dataclasses import dataclass, field
@@ -53,6 +55,8 @@ _TOOL_CALL_JSON_RE = re.compile(r"<tool_call>\s*(\{.*?\})\s*(?:</tool_call>|$)",
 _JSON_LINE_RE = re.compile(r"^[ \t]*(\{[^\n]*\"(?:tool|name|function)\"\s*:[^\n]*\})[ \t]*$", re.MULTILINE)
 # <|tool_call>call:functions.name<|tool_call_separator|>{...}<|..., often with an invented result after it.
 _TOKEN_CALL_RE = re.compile(r"<\|tool_call\W+(?:call:)?(?:functions\.)?([A-Za-z_]\w{0,63})[^{]{0,40}(\{.*?\})\s*(?=<\||$)", re.DOTALL)
+# A whole message that is one Python-style call: web_search(query="...")
+_PYTHON_CALL_RE = re.compile(r"\W*([a-z]+(?:_[a-z]+)+)\s*(\(.{0,500}\))\W*", re.DOTALL)
 # Wrapper/stray tags that come with any style.
 _STRAY_TAG_RE = re.compile(
     r"</?(?:invoke|functions|function_calls|tool_call|tool_calls)\b[^>]*>|</?parameter[^>]*>|</function>",
@@ -126,9 +130,39 @@ def _from_json(pattern: re.Pattern[str], content: str) -> list[TextualCall]:
     return calls
 
 
+def _from_python_call(content: str) -> list[TextualCall]:
+    """The call when ``content`` is nothing but ``web_search(query="...")``. A lone value is the tool's first parameter."""
+    from .registry import get_registry
+
+    match = _PYTHON_CALL_RE.fullmatch(content)
+    spec = get_registry().get(match.group(1)) if match else None
+    if match is None or spec is None:
+        return []
+    try:
+        call = ast.parse(f"f{match.group(2)}", mode="eval").body
+        if not isinstance(call, ast.Call):
+            return []
+        arguments = dict(zip(spec.parameters.get("properties", {}), map(ast.literal_eval, call.args)))
+        arguments |= {keyword.arg: ast.literal_eval(keyword.value) for keyword in call.keywords if keyword.arg}
+    except (SyntaxError, ValueError):
+        return []
+    return [TextualCall(spec.name, arguments)]
+
+
+def _is_bare_call(content: str) -> bool:
+    """The whole message is a call of one of our tools, or only its name. [IV]"""
+    from .registry import ALLOWED_TOOL_NAMES
+
+    return content.strip(" \n`*") in ALLOWED_TOOL_NAMES or bool(_from_python_call(content))
+
+
 def find_textual_calls(content: str | None, allowed: set[str] | frozenset[str]) -> list[TextualCall]:
     """Registered tool calls written as text in ``content`` (at most a few)."""
-    if not content or ("<" not in content and "{" not in content):
+    if not content:
+        return []
+    if python_call := _from_python_call(content):
+        return [c for c in python_call if c.name in allowed]
+    if "<" not in content and "{" not in content:
         return []
     calls = _from_function_tags(content) + _from_invoke_tags(content) + _from_json(_TOOL_CALL_JSON_RE, content) + _from_json(_JSON_LINE_RE, content)
     calls += [TextualCall(name, args) for name, raw in _TOKEN_CALL_RE.findall(content) if isinstance(args := _coerce(raw), dict)]
@@ -169,7 +203,7 @@ def _botched_call_re() -> re.Pattern[str]:
 
 def strip_textual_calls(content: str | None) -> str:
     """``content`` with any written-out tool-call markup removed; "" when some of it cannot be read."""
-    if not content:
+    if not content or _is_bare_call(content):
         return ""
     text = _FUNCTION_RE.sub("", content)
     text = _INVOKE_RE.sub("", text)
@@ -186,6 +220,6 @@ def strip_textual_calls(content: str | None) -> str:
 def has_textual_call_markup(content: str | None) -> bool:
     if not content:
         return False
-    if any(pattern.search(content) for pattern in (_FUNCTION_RE, _INVOKE_RE, _TOOL_CALL_JSON_RE, _botched_call_re())):
+    if _is_bare_call(content) or any(pattern.search(content) for pattern in (_FUNCTION_RE, _INVOKE_RE, _TOOL_CALL_JSON_RE, _botched_call_re())):
         return True
     return any(_is_json_tool_line(m) == "" for m in _JSON_LINE_RE.finditer(content))

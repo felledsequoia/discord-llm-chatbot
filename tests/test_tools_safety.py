@@ -200,6 +200,15 @@ async def test_unknown_tool_name_is_a_miss_not_a_dispatch():
         assert "unknown tool" in (result.error or "")
 
 
+def test_a_tool_is_found_with_its_words_in_another_order_and_not_with_others():
+    """Models write search_web for web_search, and got "unknown tool" for it."""
+    from bot.tools.registry import get_registry
+
+    registry = get_registry()
+    assert registry.get("search_web") is registry.get("web_search") is not None
+    assert not any(map(registry.get, ("", "web", "search", "web_search_rm", "websearch")))
+
+
 async def test_non_dict_arguments_rejected():
     from bot.tools import ToolContext, execute_tool
 

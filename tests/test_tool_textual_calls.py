@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -9,7 +10,9 @@ import pytest
 
 from bot.action import BotAction
 from bot.tools import ToolContext, inference
-from bot.tools.textual_calls import find_textual_calls, has_textual_call_markup, strip_textual_calls
+from bot.tools.registry import ALLOWED_TOOL_NAMES
+from bot.tools.textual_calls import TextualCall, find_textual_calls, has_textual_call_markup, strip_textual_calls
+from bot.tools.types import ToolResult
 
 ALLOWED = frozenset({"web_search", "get_price"})
 LIVE = "<function=web_search> <parameter=query> poland vs england crime rate statistics 2024 2025 comparison </parameter> </function>\n</invoke>"
@@ -99,6 +102,39 @@ def test_unreadable_call_is_no_answer(text):
     assert strip_textual_calls(text) == ""
 
 
+@pytest.mark.parametrize(
+    ("text", "name", "arguments"),
+    [
+        ('web_search(query="last f1 race winner")', "web_search", {"query": "last f1 race winner"}),
+        ('`search_news(query="spider-man reviews", days=30)`', "search_news", {"query": "spider-man reviews", "days": 30}),
+        ('search_news("the new avatar movie")', "search_news", {"topic": "the new avatar movie"}),
+        ('search_web(query="big mac price")', "web_search", {"query": "big mac price"}),
+    ],
+)
+def test_a_message_that_is_only_a_python_call_is_run_not_sent(text, name, arguments):
+    calls = find_textual_calls(text, ALLOWED_TOOL_NAMES)
+    assert [(call.name, call.arguments) for call in calls] == [(name, arguments)]
+    assert has_textual_call_markup(text) and strip_textual_calls(text) == ""
+
+
+def test_a_message_that_is_only_a_tool_name_is_not_sent():
+    assert has_textual_call_markup("`web_search`") and strip_textual_calls("web_search\n") == ""
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "get_price(symbol) returns the cached price",
+        "get_price(symbol)",  # not a value: somebody's code, not a call of ours
+        "call get_price('BTC') in a loop",
+        "my_function(1)",
+        "web_search(query=" + "(" * 400 + ")" * 400 + ")",
+    ],
+)
+def test_code_that_is_no_call_of_ours_is_kept(text):
+    assert find_textual_calls(text, ALLOWED_TOOL_NAMES) == [] and strip_textual_calls(text) == text
+
+
 def test_answer_about_xml_is_kept():
     answer = "<url><loc>https://example.com</loc></url>\n<query>select 1</query> a <| b"
     assert not has_textual_call_markup(answer)
@@ -179,6 +215,19 @@ async def test_textual_call_in_loop_is_executed(monkeypatch):
     assert run.await_args.args[:2] == ("web_search", {"query": "poland vs england crime rate statistics 2024 2025 comparison"})
     tool_turn = completions.calls[1]["messages"][-1]
     assert tool_turn["role"] == "tool" and tool_turn["content"] == "stats..."
+
+
+async def test_written_calls_run_side_by_side(monkeypatch):
+    both = asyncio.Barrier(2)
+
+    async def meet(name, _arguments, _ctx):
+        async with asyncio.timeout(1):
+            await both.wait()
+        return ToolResult.success(f"from {name}")
+
+    monkeypatch.setattr(inference, "execute_tool", meet)
+    calls = [TextualCall(name=name, arguments={}) for name in ("web_search", "search_news")]
+    assert await inference.run_textual_calls(calls, ToolContext()) == "[web_search result]\nfrom web_search\n\n[search_news result]\nfrom search_news"
 
 
 async def test_unreadable_call_goes_to_the_next_model(monkeypatch):

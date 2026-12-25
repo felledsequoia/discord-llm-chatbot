@@ -14,6 +14,7 @@ import pytest
 
 from bot.time_budget import clear_deadline, set_deadline
 from bot.tools import ToolContext, inference
+from bot.tools.types import ToolResult
 
 
 # --------------------------------------------------------------------------
@@ -131,6 +132,62 @@ async def test_multiple_tool_calls_in_one_turn(monkeypatch):
         ],
     )
     assert await inference.run_tool_conversation(prompt="x", ctx=ToolContext(), cfg=CFG) == "done"
+
+
+def _searches(monkeypatch, result, seconds=0.0):
+    """web_search answers ``result(query)`` after ``seconds``."""
+
+    async def run(_name, arguments, _ctx):
+        await asyncio.sleep(seconds)
+        return ToolResult.success(result(arguments.get("query", "")))
+
+    monkeypatch.setattr(inference, "execute_tool", run)
+
+
+async def test_tools_of_one_turn_run_side_by_side_and_answer_in_order(monkeypatch):
+    calls = [_call("web_search", f'{{"query": "{n}"}}', f"c{n}") for n in range(4)]
+    client = _install(monkeypatch, [_response(tool_calls=calls), _response(content="done")])
+    waits = {"0": 0.2, "1": 0.15, "2": 0.1, "3": 0.05}
+
+    async def run(_name, arguments, _ctx):
+        await asyncio.sleep(waits[arguments["query"]])
+        return ToolResult.success(f"about {arguments['query']}")
+
+    monkeypatch.setattr(inference, "execute_tool", run)
+    started = time.monotonic()
+    assert await inference.run_tool_conversation(prompt="q", ctx=ToolContext(), cfg=CFG) == "done"
+    assert time.monotonic() - started < 0.4  # one after the other: 0.5
+    turns = [m for m in client.chat.completions.calls[1]["messages"] if m["role"] == "tool"]
+    assert [(t["tool_call_id"], t["content"]) for t in turns] == [(f"c{n}", f"about {n}") for n in range(4)]
+
+
+FOUND = "1. Zelda out now -- https://www.nintendo.com/zelda?ref=1"
+
+
+@pytest.mark.parametrize(
+    ("answer", "sent"),
+    [
+        ("it's out https://www.nintendo.com/zelda?ref=1", None),
+        ("it's out: <https://nintendo.com/zelda>.", None),
+        ("see [the page](https://www.nintendo.com/zelda?ref=1)", None),
+        ("like https://user.example/asked said", None),
+        ("it's out https://www.nintendo.com/games/zelda-new", "it's out"),
+        ("it's [out](https://zelda.example/made-up) now", "it's out now"),
+        ("https://zelda.example/made-up", None),  # better than an empty message
+    ],
+)
+async def test_links_nobody_gave_are_dropped_after_a_search(monkeypatch, answer, sent):
+    _install(monkeypatch, [_response(tool_calls=[_call("web_search", '{"query": "zelda"}')]), _response(content=answer)])
+    _searches(monkeypatch, lambda _query: FOUND)
+    out = await inference.run_tool_conversation(prompt="is https://user.example/asked right?", ctx=ToolContext(), cfg=CFG)
+    assert out == (sent or answer)
+
+
+async def test_links_stay_when_no_tool_gave_any(monkeypatch):
+    answer = "it's on https://store.steampowered.com"
+    _install(monkeypatch, [_response(tool_calls=[_call("web_search", '{"query": "zelda"}')]), _response(content=answer)])
+    _searches(monkeypatch, lambda _query: "It is noon.")
+    assert await inference.run_tool_conversation(prompt="q", ctx=ToolContext(), cfg=CFG) == answer
 
 
 async def test_failed_tool_is_reported_to_model_not_raised(monkeypatch):
