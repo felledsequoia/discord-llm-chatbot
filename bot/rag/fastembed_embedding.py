@@ -13,6 +13,7 @@ collections keep working without re-ingestion.
 
 import asyncio
 import os
+import threading
 import time
 import weakref
 
@@ -23,8 +24,10 @@ from bot.utils.logging import get_logger
 
 logger = get_logger(__name__)
 
-# Serialize first-load per process; fastembed model init is not re-entrant.
-_load_lock = asyncio.Lock()
+# One load at a time per process; fastembed model init is not re-entrant. Held by the
+# thread that loads, not by the task that waits for it: that task can be cancelled, or
+# lose its event loop, and then freed the lock too early or never. [REH]
+_load_lock = threading.Lock()
 
 _DEFAULT_MODEL = "sentence-transformers/all-MiniLM-L6-v2"
 _CACHE_DIR_ENV = "FASTEMBED_CACHE_DIR"
@@ -82,12 +85,13 @@ class FastEmbedEmbedding(EmbeddingInterface):
         _instances.add(self)
 
     async def _initialize(self) -> None:
-        if self.model is not None:
-            return
-        async with _load_lock:
-            if self.model is not None:
-                return
-            await asyncio.to_thread(self._load_sync)
+        if self.model is None:
+            await asyncio.to_thread(self._load_once)
+
+    def _load_once(self) -> None:
+        with _load_lock:
+            if self.model is None:
+                self._load_sync()
 
     def _load_sync(self) -> None:
         from fastembed import TextEmbedding
