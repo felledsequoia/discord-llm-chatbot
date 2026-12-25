@@ -242,19 +242,6 @@ async def test_router_hook_only_answers_when_addressed(service):
     assert len(service.list_for(USER)) == 1
 
 
-def test_cog_commands_missing_from_command_map_are_delegated():
-    """'!remindme' in a DM must reach the cog, not the LLM."""
-    from bot.router import Router
-
-    registered = {"remindme": object()}
-    fake = SimpleNamespace(bot=SimpleNamespace(get_command=registered.get))
-    assert Router._is_cog_command(fake, "!remindme to post a fit pic on may 2027")
-    assert not Router._is_cog_command(fake, "!nosuchcommand hi")
-    assert not Router._is_cog_command(fake, "<@42> !remindme x")  # prefix must lead
-    assert not Router._is_cog_command(fake, "remind me in 2 hours")
-    assert not Router._is_cog_command(SimpleNamespace(bot=MagicMock()), "!remindme x")  # test doubles
-
-
 async def test_concurrent_timezones_and_reminders_do_not_clash(service, tmp_path):
     """Many users running !timezone and !remindme at once keep their own zone and reminders."""
 

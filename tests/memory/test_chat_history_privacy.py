@@ -16,7 +16,7 @@ from bot.memory import enhanced_context_manager as store_module
 from bot.memory.enhanced_context_manager import EnhancedContextManager
 
 BOT, SAM, KIM = 999, 11, 22
-NAMES = {BOT: "ronin", SAM: "sam", KIM: "kim"}
+NAMES = {BOT: "ronin", SAM: "sam smith", KIM: "kim lee"}
 
 
 def _channel(channel_id: int = 5, *, dm_with: int | None = None):
@@ -77,7 +77,8 @@ async def test_the_file_shows_nothing_of_the_chat(tmp_path) -> None:
     assert await store.flush_if_dirty()
 
     on_disk = (tmp_path / "chats.json").read_text()
-    for private in ("look at", "secret-plan", "sam", "holiday", "beach", "swim"):
+    # Each has a sign that the encrypted text can't have: "sam" alone came up in it by chance.
+    for private in ("look at", "example.org", "sam smith", "holiday.png", "beach photo", "people swim"):
         assert private not in on_disk
     assert stat.S_IMODE((tmp_path / "chats.key").stat().st_mode) == 0o600
 
