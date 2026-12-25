@@ -374,11 +374,9 @@ class Janitor:
                 age_ttl_hours=3 * 24,  # 3 days
                 size_cap_mb=2048,  # 2 GB
             ),
-            "stt": DirectoryPolicy(
-                path=Path(config.get("STT_CACHE_DIR", "stt/cache")),
-                age_ttl_hours=24,  # 24 hours
-                size_cap_mb=1024,  # 1 GB
-            ),
+            # STT_CACHE_DIR is not here on purpose: it holds the speech models, not a cache.
+            # A 24 h limit deleted them a day after each download, so 7 of 16 loads in 3
+            # weeks waited 6 to 10 s for a new copy instead of 1 s. [PA]
             "stt_pcm": DirectoryPolicy(
                 path=Path(config.get("STT_PCM_CACHE_DIR", "cache/stt_pcm")),
                 age_ttl_hours=12,

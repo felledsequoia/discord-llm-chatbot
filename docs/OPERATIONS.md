@@ -43,7 +43,7 @@ Key directories:
 - `cache/stt_transcripts/` — STT JSON transcripts (janitor: 24h TTL)
 - `cache/video_audio/` — Video audio extracts (janitor: 3d TTL)
 - `cache/tts/` — Generated TTS audio (size-capped by TTS_CACHE_MAX_MB)
-- `stt/cache/` — faster-whisper model cache
+- `stt/cache/` — faster-whisper models (the janitor leaves them alone)
 - `chroma_db/` — ChromaDB vector store
 - `logs/` — JSONL structured logs (rotated, 7d retention)
 
