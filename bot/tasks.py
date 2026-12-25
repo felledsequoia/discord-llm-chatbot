@@ -485,7 +485,8 @@ class TaskManager:
 
                 # Check bot connection
                 if not self.bot.is_ready():
-                    logger.warning("Bot is not ready")
+                    # The first round always runs before the login.
+                    logger.log(logging.WARNING if health_check.current_loop else logging.DEBUG, "Bot is not ready")
                     return
 
                 # Check guild count

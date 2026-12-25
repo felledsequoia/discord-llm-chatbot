@@ -30,3 +30,18 @@ async def test_startup_does_not_wait_for_model_discovery(monkeypatch, discovery,
         await asyncio.wait_for(looking.wait(), timeout=1)
     finally:
         await discovery.stop_discovery_refresh()
+
+
+async def test_a_bot_that_is_still_logging_in_is_no_warning(caplog) -> None:
+    """The first health check runs before the login, so every restart logged a false warning."""
+    manager = TaskManager(Mock(is_ready=Mock(return_value=False)))
+    await manager._start_health_check()
+    check = manager.tasks["health_check"]
+    try:
+        await check.coro()
+        assert not [r for r in caplog.records if r.levelname == "WARNING"]
+        check._current_loop = 1
+        await check.coro()
+        assert [r.message for r in caplog.records if r.levelname == "WARNING"] == ["Bot is not ready"]
+    finally:
+        check.cancel()

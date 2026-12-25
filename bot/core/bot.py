@@ -948,7 +948,6 @@ class LLMBot(commands.Bot):
 
             # Initialize RAG system (with eager loading if configured)
             await self.setup_rag()
-            self.logger.info("✅ RAG system configured")
 
             # Load command extensions
             await self.load_extensions()
