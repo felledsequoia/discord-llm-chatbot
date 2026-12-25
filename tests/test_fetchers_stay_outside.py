@@ -95,5 +95,5 @@ async def test_image_for_the_vision_model_does_not_connect_inside(internal_servi
         with pytest.raises(APIError, match="refused to connect to internal address"):
             await openai_backend.get_base64_image(url)
     finally:
-        await openai_backend.aclose_all_clients()
+        await openai_backend._get_image_session().close()
     assert calls == []

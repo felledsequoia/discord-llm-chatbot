@@ -13,6 +13,8 @@ concurrency:
 jobs:
   lint-and-test:
     runs-on: ubuntu-latest
+    # Takes two minutes; a hung test would otherwise hold the runner for six hours.
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
 
