@@ -6,7 +6,7 @@ rate-limits, which left the model with nothing to go on. These are the
 fallbacks, none needing an account or a paid key:
 
 - Camoufox (self-hosted stealth Firefox, CAMOFOX_URL): Google results through
-  a real browser. Used only when CAMOFOX_ACCESS_KEY is set.
+  a real browser, asked last. Used only when CAMOFOX_ACCESS_KEY is set.
 - Google News RSS: dated news items; every item carries a publish date, which
   stops "is upcoming" answers about things that already happened.
 - Wikipedia API: search and article summaries for factual questions.
@@ -17,14 +17,19 @@ returns an empty result on any failure and never raises.
 
 from __future__ import annotations
 
+import asyncio
 import html
+import json
 import re
+import time
 from dataclasses import dataclass
 from datetime import datetime
 from email.utils import parsedate_to_datetime
 from typing import Any
 from urllib.parse import quote, urlencode
 
+from bot.camofox_solver import DEFAULT_CAMOFOX_URL, CamofoxTab
+from bot.search.factory import get_search_client
 from bot.search.types import SearchResult
 from bot.utils.logging import get_logger
 from bot.web import BOT_USER_AGENT
@@ -34,8 +39,6 @@ logger = get_logger(__name__)
 GOOGLE_NEWS_RSS_URL = "https://news.google.com/rss/search"
 WIKIPEDIA_API_URL = "https://en.wikipedia.org/w/api.php"
 WIKIPEDIA_PAGE_URL = "https://en.wikipedia.org/wiki/"
-DEFAULT_CAMOFOX_URL = "http://127.0.0.1:9377"
-CAMOFOX_USER_ID = "ronin-bot"
 GOOGLE_SEARCH_URL = "https://www.google.com/search"
 BROWSER_UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36"
 MAX_SNIPPET_CHARS = 300
@@ -72,64 +75,74 @@ def _clean(text: str | None, limit: int = MAX_SNIPPET_CHARS) -> str:
 
 # ── Camoufox (Google through a real browser) ─────────────────────────────────
 
-_SERP_LINK_RE = re.compile(r'^- link "(?P<title>(?:[^"\\]|\\.)*)" \[e\d+\]:\s*$')
-_SERP_FIELD_RE = re.compile(r"^\s+- (?P<key>/url|cite|text): (?P<value>.*)$")
+GOOGLE_WEB_TAB = 14  # result links only, no panels [CMV]
+GOOGLE_CHECK_S = 1.0  # Google's blank check page becomes results or a captcha within this
+GOOGLE_MAX_S = 12.0  # a browser that has to start first took up to 10.5 s
+GOOGLE_REST_S = 1800.0  # after a captcha: asking on only keeps this address refused
+_google_rests_until = 0.0
+
+# Result links are wrapped in google.com/goto?url=<token>, which opens for people
+# and for read_webpage, so the site's own name has to come from <cite>. [REH]
+_GOOGLE_RESULTS_JS = """JSON.stringify({url: location.href, rows: [...document.querySelectorAll('a:has(h3)')].map((link) => {
+  const row = link.closest('.MjjYud, .g') || link.parentElement;
+  const text = (css) => row.querySelector(css)?.innerText || '';
+  return {title: link.querySelector('h3').innerText, url: link.href, site: text('cite'), snippet: text('div[data-sncf], .VwiC3b')};
+})})"""
+
+_SITE_RE = re.compile(r"(?:https?://)?(?:www\.)?([\w-]+(?:\.[\w-]+)+)")
 
 
-def parse_google_snapshot(snapshot: str, limit: int) -> list[SearchResult]:
-    """Organic results from camofox's Google SERP snapshot.
-
-    Format (camofox extractGoogleSerp)::
-
-        - link "Title" [e5]:
-          - /url: https://example.com/page
-          - cite: example.com › page
-          - text: snippet...
-    """
-    results: list[SearchResult] = []
-    current: dict[str, str] | None = None
-
-    def flush() -> None:
-        if current and current.get("/url", "").startswith("http") and "google." not in current["/url"].split("/")[2]:
-            results.append(SearchResult(title=current["title"], url=current["/url"], snippet=current.get("text") or None))
-
-    for line in (snapshot or "").splitlines():
-        link = _SERP_LINK_RE.match(line)
-        if link:
-            flush()
-            current = {"title": _clean(re.sub(r"\\(.)", r"\1", link.group("title")))}
-            continue
-        field = _SERP_FIELD_RE.match(line)
-        if field and current is not None:
-            current[field.group("key")] = _clean(field.group("value"))
-        elif not line.startswith("  "):
-            flush()
-            current = None
-    flush()
+def google_results(rows: list[dict[str, str]], limit: int) -> list[SearchResult]:
+    """Results from the rows ``_GOOGLE_RESULTS_JS`` read, each naming the site it leads to."""
+    results = []
+    for row in rows:
+        title, url = _clean(row.get("title")), str(row.get("url") or "")
+        if title and url.startswith("http"):
+            site = _SITE_RE.match(row.get("site") or "")
+            results.append(SearchResult(title=f"{title} ({site[1]})" if site else title, url=url, snippet=_clean(row.get("snippet")) or None))
     return results[:limit]
+
+
+async def _google_page(tab: CamofoxTab) -> dict[str, Any]:
+    """Address and result rows of the open page; {} while it is still loading."""
+    try:
+        page = json.loads(await tab.evaluate(_GOOGLE_RESULTS_JS) or "{}")
+    except (TypeError, ValueError):
+        return {}
+    return page if isinstance(page, dict) else {}
+
+
+async def _read_google(tab: CamofoxTab, url: str) -> dict[str, Any]:
+    try:
+        if not await tab.open(url):
+            return {}
+        page = await _google_page(tab)
+        if not page.get("rows"):
+            await asyncio.sleep(GOOGLE_CHECK_S)
+            page = await _google_page(tab)
+        return page
+    finally:
+        await tab.close()
 
 
 async def camofox_google(query: str, limit: int, cfg: dict[str, Any]) -> list[SearchResult]:
     """Google results via the self-hosted camofox browser, or [] if unavailable."""
+    global _google_rests_until
     key = str(cfg.get("CAMOFOX_ACCESS_KEY") or "").strip()
-    if not key:
+    if not key or time.monotonic() < _google_rests_until:
         return []
     base = str(cfg.get("CAMOFOX_URL") or DEFAULT_CAMOFOX_URL).rstrip("/")
-    headers = {"Authorization": f"Bearer {key}"}
-    url = f"{GOOGLE_SEARCH_URL}?{urlencode({'q': query, 'hl': 'en', 'num': max(10, limit)})}"
-    created = await _http("POST", f"{base}/tabs", 25.0, headers=headers, json={"userId": CAMOFOX_USER_ID, "sessionKey": "search", "url": url})
-    tab_id = _json(created).get("tabId") or _json(created).get("id")
-    if not tab_id:
-        return []
+    url = f"{GOOGLE_SEARCH_URL}?{urlencode({'q': query, 'hl': 'en', 'udm': GOOGLE_WEB_TAB})}"
     try:
-        snap = await _http("GET", f"{base}/tabs/{quote(str(tab_id))}/snapshot", 20.0, headers=headers, params={"userId": CAMOFOX_USER_ID})
-        data = _json(snap)
-        if "/sorry/" in str(data.get("url", "")):
-            logger.info("web_sources.camofox_captcha query=%s", query[:60])
-            return []
-        return parse_google_snapshot(str(data.get("snapshot") or ""), limit)
-    finally:
-        await _http("DELETE", f"{base}/tabs/{quote(str(tab_id))}", 10.0, headers=headers, params={"userId": CAMOFOX_USER_ID})
+        async with asyncio.timeout(GOOGLE_MAX_S):
+            page = await _read_google(CamofoxTab(await get_search_client(), base, key, session="search"), url)
+    except Exception as exc:  # noqa: BLE001 — a failed source just falls through
+        logger.info("web_sources.google_failed error=%s: %s", type(exc).__name__, exc)
+        return []
+    if "/sorry/" in str(page.get("url") or ""):
+        _google_rests_until = time.monotonic() + GOOGLE_REST_S
+        logger.info("web_sources.google_captcha rest_s=%d", GOOGLE_REST_S)
+    return google_results(page.get("rows") or [], limit)
 
 
 def _json(response: Any) -> dict[str, Any]:

@@ -11,6 +11,7 @@ bot.url_safety (no private IPs, metadata hosts, or unsafe redirects).
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 from bot.utils.logging import get_logger
@@ -23,7 +24,8 @@ logger = get_logger(__name__)
 DEFAULT_RESULTS = 5
 MAX_RESULTS = 8
 MAX_QUERY_CHARS = 200
-SEARCH_TIMEOUT_MS = 8000
+SEARCH_TIMEOUT_MS = 3000  # 240 of 243 live DuckDuckGo hits came within 1.5 s
+WIKI_EXTRAS = 3
 MAX_NEWS_DAYS = 31
 DEFAULT_NEWS_DAYS = 7
 NEWS_LIMIT = 6
@@ -97,26 +99,30 @@ async def _ddg(ctx: ToolContext, query: str, limit: int) -> list[Any]:
         return []
 
 
+def _logged(source: str, results: list[Any]) -> list[Any]:
+    logger.info("tool.web_search.source source=%s results=%d", source, len(results))
+    return results
+
+
 async def _search_chain(ctx: ToolContext, query: str, limit: int) -> tuple[str, list[Any]]:
-    """First source with results: DDG, Google via camofox, Google News, Wikipedia. [REH]
+    """DuckDuckGo; when it has nothing, Wikipedia with Google News; Google itself last. [REH][PA]
 
     DDG answers bots with HTTP 202 and nothing when it rate-limits, so an empty
-    result moves on rather than reaching the model.
+    result moves on rather than reaching the model. Google takes a browser and
+    several seconds, and shows a captcha when asked often, so it only gets what
+    nobody else could answer.
     """
     from . import web_sources as src
 
-    attempts = (
-        ("duckduckgo", lambda: _ddg(ctx, query, limit)),
-        ("google", lambda: src.camofox_google(query, limit, ctx.config)),
-        ("google news", lambda: _news_results(query, limit)),
-        ("wikipedia", lambda: src.wikipedia_search(query, limit)),
-    )
-    for name, run in attempts:
-        results = await run()
-        logger.info("tool.web_search.source source=%s results=%d", name, len(results))
-        if results:
-            return name, results
-    return "", []
+    results = _logged("duckduckgo", await _ddg(ctx, query, limit))
+    if results:
+        return "duckduckgo", results
+    wiki, news = await asyncio.gather(src.wikipedia_search(query, WIKI_EXTRAS), _news_results(query, limit))
+    found = {"wikipedia": _logged("wikipedia", wiki), "google news": _logged("google news", news)}
+    if wiki or news:
+        # Long news links go last, because a tool result is cut at MAX_TOOL_RESULT_CHARS.
+        return " and ".join(name for name, hits in found.items() if hits), [*wiki, *news]
+    return "google", _logged("google", await src.camofox_google(query, limit, ctx.config))
 
 
 async def _news_results(query: str, limit: int) -> list[Any]:
@@ -132,7 +138,7 @@ async def web_search(ctx: ToolContext, arguments: dict[str, Any]) -> ToolResult:
         return ToolResult.failure("query is required")
     limit = _clamp_int(arguments.get("max_results"), DEFAULT_RESULTS, 1, MAX_RESULTS)
     source, results = await _search_chain(ctx, query, limit)
-    logger.info("tool.web_search query=%s source=%s results=%d", query[:80], source or "none", len(results))
+    logger.info("tool.web_search query=%s source=%s results=%d", query[:80], source, len(results))
     if not results:
         return ToolResult.success(f'No results for "{query}" from any search source. Try shorter wording, lookup_wikipedia for facts, or answer from your own knowledge.')
     return ToolResult.success(_wrap(format_search_results(results), f"web search ({source}): {query}"))
@@ -247,8 +253,8 @@ WEB_SEARCH_SPEC = ToolSpec(
     description=WEB_SEARCH_DESCRIPTION,
     parameters=WEB_SEARCH_PARAMETERS,
     handler=web_search,
-    # Worst case walks every source: DDG, camofox Google, Google News, Wikipedia. [CMV]
-    timeout_s=60.0,
+    # Worst case: DDG 3 s, then Wikipedia and Google News 8 s, then Google 12 s. [CMV]
+    timeout_s=25.0,
 )
 NEWS_SPEC = ToolSpec(
     name="search_news",

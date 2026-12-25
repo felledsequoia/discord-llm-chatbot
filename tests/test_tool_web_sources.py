@@ -1,10 +1,15 @@
-"""Keyless search fallbacks: DDG -> camofox Google -> Google News -> Wikipedia [REH][IV]."""
+"""Keyless search fallbacks: DDG, then Wikipedia with Google News, then camofox Google [REH][IV]."""
 
 from __future__ import annotations
 
+import asyncio
 from datetime import UTC, datetime
+from json import dumps
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
+
+import httpx
+import pytest
 
 from bot.search.types import SearchResult
 from bot.tools import ToolContext
@@ -19,21 +24,14 @@ RSS = """<?xml version="1.0"?><rss><channel><title>"q" - Google News</title>
 <pubDate>garbage</pubDate><source url="https://x.example">IGN</source></item>
 </channel></rss>"""
 
-SERP = """- heading "q - Google Search"
-- searchbox "Search" [e1]: q
-- navigation:
-  - link "Images" [e2]
-- link "Super Mario Galaxy 2 \\"Switch 2 Edition\\"" [e3]:
-  - /url: https://www.nintendo.com/us/store/products/smg2/
-  - cite: nintendo.com
-  - text: Play Super Mario Galaxy 2 on Nintendo Switch 2 with 4K.
-- link "Maps result" [e4]:
-  - /url: https://maps.google.com/x
-- group:
-  - text: People also ask
-- link "Wiki" [e5]:
-  - /url: https://en.wikipedia.org/wiki/Super_Mario_Galaxy_2
-"""
+GOTO = "https://www.google.com/goto?url="
+ROWS = [
+    {"title": "Python Release Python 3.14.0", "url": GOTO + "CAEScwHE", "site": "https://www.python.org › downloads › python-3140", "snippet": "7 Oct 2025 — Python 3.14.0 is the\nnewest major release"},
+    {"title": "Python 3.14 – What you need to know", "url": GOTO + "CAESkAEB", "site": "7 comments · 1 year ago", "snippet": ""},
+    {"title": "", "url": GOTO + "CAESnone", "site": "https://a.example", "snippet": "no title"},
+    {"title": "No link", "url": "", "site": "https://b.example", "snippet": "x"},
+]
+CAPTCHA = {"url": "https://www.google.com/sorry/index?continue=x", "rows": []}
 
 
 def test_parse_news_rss_dates_sources_and_cdata():
@@ -44,50 +42,91 @@ def test_parse_news_rss_dates_sources_and_cdata():
     assert "Nintendo, published 06 Apr 2026" in src.render_news(items)
 
 
-def test_parse_google_snapshot_keeps_organic_results_only():
-    results = src.parse_google_snapshot(SERP, 5)
-    assert [r.url for r in results] == [
-        "https://www.nintendo.com/us/store/products/smg2/",
-        "https://en.wikipedia.org/wiki/Super_Mario_Galaxy_2",
+# -- Google through the browser -------------------------------------------------
+
+
+class _Browser:
+    """Stands in for camofox: serves ``pages`` one read at a time and records every call."""
+
+    def __init__(self, *pages, status=200):
+        self.pages, self.status, self.calls = list(pages), status, []
+
+    def _reply(self, body):
+        return SimpleNamespace(status_code=self.status, json=lambda: body)
+
+    async def post(self, url, json, headers):
+        self.calls.append((url, json, headers))
+        if url.endswith("/tabs"):
+            return self._reply({"tabId": "t1"})
+        page = self.pages.pop(0)
+        if isinstance(page, Exception):
+            raise page
+        return self._reply({"ok": True, "result": page if page is None else dumps(page)})
+
+    async def delete(self, url, params, headers):
+        self.calls.append((url, params, headers))
+
+
+@pytest.fixture
+def google(monkeypatch):
+    """Ask Google with a browser that shows the given pages; no pauses and no captcha rest left over."""
+    monkeypatch.setattr(src, "GOOGLE_CHECK_S", 0)
+    monkeypatch.setattr(src, "_google_rests_until", 0.0)
+
+    async def ask(browser):
+        monkeypatch.setattr(src, "get_search_client", AsyncMock(return_value=browser))
+        return await src.camofox_google("python 3.14", 5, {"CAMOFOX_ACCESS_KEY": "k", "CAMOFOX_URL": "http://cf:9377/"})
+
+    return ask
+
+
+async def test_google_results_keep_wrapped_links_and_name_the_site(google):
+    browser = _Browser({"url": "https://www.google.com/search?q=x", "rows": ROWS})
+    results = await google(browser)
+    assert [(r.title, r.url) for r in results] == [
+        ("Python Release Python 3.14.0 (python.org)", GOTO + "CAEScwHE"),
+        ("Python 3.14 – What you need to know", GOTO + "CAESkAEB"),
     ]
-    assert results[0].title == 'Super Mario Galaxy 2 "Switch 2 Edition"'
-    assert results[0].snippet.startswith("Play Super Mario Galaxy 2")
+    assert src.google_results(ROWS, 1) == results[:1]
+    assert results[0].snippet == "7 Oct 2025 — Python 3.14.0 is the newest major release" and results[1].snippet is None
+    opened, read, closed = browser.calls
+    assert opened[0] == "http://cf:9377/tabs" and "q=python+3.14" in opened[1]["url"] and "udm=14" in opened[1]["url"]
+    assert opened[1]["sessionKey"] == "search" and read[0].endswith("/tabs/t1/evaluate") and closed[0].endswith("/tabs/t1")
+    assert all(headers == {"Authorization": "Bearer k"} for *_, headers in browser.calls)
 
 
-async def test_camofox_skipped_without_key(monkeypatch):
-    http = AsyncMock()
-    monkeypatch.setattr(src, "_http", http)
+async def test_google_skipped_without_key(monkeypatch):
+    client = AsyncMock()
+    monkeypatch.setattr(src, "get_search_client", client)
     assert await src.camofox_google("q", 5, {}) == []
-    http.assert_not_awaited()
+    client.assert_not_awaited()
 
 
-async def test_camofox_searches_and_always_closes_tab(monkeypatch):
-    calls = []
-
-    async def fake_http(method, url, total_s=8.0, **kw):
-        calls.append((method, url, kw.get("headers")))
-        if method == "POST":
-            return SimpleNamespace(json=lambda: {"tabId": "t1"})
-        if method == "GET":
-            return SimpleNamespace(json=lambda: {"url": "https://www.google.com/search?q=q", "snapshot": SERP})
-        return SimpleNamespace(json=lambda: {"ok": True})
-
-    monkeypatch.setattr(src, "_http", fake_http)
-    results = await src.camofox_google("q", 5, {"CAMOFOX_ACCESS_KEY": "k", "CAMOFOX_URL": "http://cf:9377/"})
-    assert len(results) == 2
-    assert [c[0] for c in calls] == ["POST", "GET", "DELETE"]
-    assert all(c[2] == {"Authorization": "Bearer k"} for c in calls)
-    assert calls[0][1] == "http://cf:9377/tabs"
+@pytest.mark.parametrize("blank", [{"url": "https://www.google.com/search?q=x", "rows": []}, None])
+async def test_google_page_is_read_again_while_google_checks_the_browser(google, blank):
+    assert len(await google(_Browser(blank, {"url": "https://www.google.com/search?q=x", "rows": ROWS}))) == 2
 
 
-async def test_camofox_captcha_page_gives_nothing(monkeypatch):
-    async def fake_http(method, url, total_s=8.0, **kw):
-        if method == "POST":
-            return SimpleNamespace(json=lambda: {"tabId": "t1"})
-        return SimpleNamespace(json=lambda: {"url": "https://www.google.com/sorry/index", "snapshot": SERP})
+async def test_google_is_left_alone_after_a_captcha(google, monkeypatch):
+    assert await google(_Browser({"url": "https://www.google.com/search?q=x", "rows": []}, CAPTCHA)) == []
+    refused = _Browser({"url": "x", "rows": ROWS})
+    assert await google(refused) == [] and refused.calls == []
+    monkeypatch.setattr(src, "_google_rests_until", src.time.monotonic() - 1)
+    assert len(await google(_Browser({"url": "x", "rows": ROWS}))) == 2
 
-    monkeypatch.setattr(src, "_http", fake_http)
-    assert await src.camofox_google("q", 5, {"CAMOFOX_ACCESS_KEY": "k"}) == []
+
+async def test_google_is_given_up_after_a_while_and_its_tab_closed(google, monkeypatch):
+    monkeypatch.setattr(src, "GOOGLE_MAX_S", 0.01)
+    monkeypatch.setattr(src, "GOOGLE_CHECK_S", 5)
+    stuck = _Browser(None, {"url": "x", "rows": ROWS})
+    assert await google(stuck) == [] and stuck.calls[-1][0].endswith("/tabs/t1") and len(stuck.pages) == 1
+
+
+async def test_google_failure_gives_nothing_and_still_closes_the_tab(google):
+    broken = _Browser(httpx.ReadTimeout("slow"))
+    assert await google(broken) == [] and broken.calls[-1][0].endswith("/tabs/t1") and len(broken.calls) == 3
+    down = _Browser(status=503)
+    assert await google(down) == [] and len(down.calls) == 1
 
 
 # -- web_search chain ---------------------------------------------------------
@@ -113,6 +152,8 @@ def _patch_sources(monkeypatch, ddg=(), google=(), news=(), wiki=()):
 
 
 R = SearchResult(title="Hit", url="https://example.com", snippet="snip")
+NEWS_HIT = SearchResult(title="Headline", url="https://news.google.com/rss/articles/a", snippet="IGN, published 06 Apr 2026")
+WIKI_HIT = SearchResult(title="Article (Wikipedia)", url="https://en.wikipedia.org/wiki/Article", snippet="facts")
 
 
 async def test_ddg_results_used_first(monkeypatch):
@@ -121,11 +162,43 @@ async def test_ddg_results_used_first(monkeypatch):
     assert order == ["ddg"] and "web search (duckduckgo)" in result.content
 
 
-async def test_empty_ddg_falls_through_to_news_then_wikipedia(monkeypatch):
-    order = _patch_sources(monkeypatch, wiki=[R])
+async def test_refused_ddg_is_answered_by_wikipedia_and_news_without_google(monkeypatch):
+    order = _patch_sources(monkeypatch, google=[R], news=[NEWS_HIT], wiki=[WIKI_HIT])
     result = await execute_tool("web_search", {"query": "q"}, ToolContext(config={}))
-    assert order == ["ddg", "google", "news", "wiki"]
-    assert result.ok and "web search (wikipedia)" in result.content and "Hit -- https://example.com" in result.content
+    assert sorted(order) == ["ddg", "news", "wiki"]
+    assert "web search (wikipedia and google news)" in result.content
+    assert result.content.index("1. Article") < result.content.index("2. Headline")
+
+
+@pytest.mark.parametrize(("found", "source"), [({"wiki": [WIKI_HIT]}, "wikipedia"), ({"news": [NEWS_HIT]}, "google news")])
+async def test_one_source_with_results_is_enough(monkeypatch, found, source):
+    order = _patch_sources(monkeypatch, google=[R], **found)
+    result = await execute_tool("web_search", {"query": "q"}, ToolContext(config={}))
+    assert "google" not in order and f"web search ({source})" in result.content
+
+
+async def test_wikipedia_and_news_are_asked_at_the_same_time(monkeypatch):
+    from bot.tools.builtins import web
+
+    _patch_sources(monkeypatch)
+    both = asyncio.Barrier(2)
+
+    async def meet(*_a):
+        async with asyncio.timeout(1):
+            await both.wait()
+        return [R]
+
+    monkeypatch.setattr(src, "wikipedia_search", meet)
+    monkeypatch.setattr(web, "_news_results", meet)
+    result = await execute_tool("web_search", {"query": "q"}, ToolContext(config={}))
+    assert result.ok and "web search (wikipedia and google news)" in result.content
+
+
+async def test_google_is_asked_last_when_nobody_else_has_anything(monkeypatch):
+    order = _patch_sources(monkeypatch, google=[R])
+    result = await execute_tool("web_search", {"query": "q"}, ToolContext(config={}))
+    assert order[0] == "ddg" and order[-1] == "google" and len(order) == 4
+    assert "web search (google)" in result.content and "Hit -- https://example.com" in result.content
 
 
 async def test_all_sources_empty_says_so(monkeypatch):

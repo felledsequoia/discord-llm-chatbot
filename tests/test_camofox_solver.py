@@ -99,7 +99,7 @@ async def test_page_without_turnstile_is_not_recovered(monkeypatch):
         async def close(self):
             pass
 
-    monkeypatch.setattr(cs, "_Camofox", FakePage)
+    monkeypatch.setattr(cs, "CamofoxTab", FakePage)
     monkeypatch.setattr(cs, "_solve_sync", lambda *_a: "NONE")
     monkeypatch.setattr(cs, "_POLL_S", 0.0)
     monkeypatch.setattr(cs, "_WIDGET_WAIT_S", 0.0)

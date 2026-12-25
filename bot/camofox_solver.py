@@ -94,18 +94,18 @@ def _solve_sync(key: str, tab: str, base: str) -> str:
         return str(module.click())
 
 
-class _Camofox:
+class CamofoxTab:
     """Minimal async REST client for one camofox tab."""
 
-    def __init__(self, http: httpx.AsyncClient, base: str, key: str) -> None:
-        self._http, self._base, self._headers = http, base, {"Authorization": f"Bearer {key}"}
+    def __init__(self, http: httpx.AsyncClient, base: str, key: str, session: str = SESSION_KEY) -> None:
+        self._http, self._base, self._session, self._headers = http, base, session, {"Authorization": f"Bearer {key}"}
         self.tab: str | None = None
 
     async def open(self, url: str) -> bool:
-        body = {"userId": CAMOFOX_USER_ID, "sessionKey": SESSION_KEY, "url": url}
+        body = {"userId": CAMOFOX_USER_ID, "sessionKey": self._session, "url": url}
         resp = await self._http.post(f"{self._base}/tabs", json=body, headers=self._headers)
         if resp.status_code != 200:
-            logger.info(f"webex.tier_d.open_failed | status={resp.status_code}")
+            logger.info(f"camofox.open_failed | session={self._session} status={resp.status_code}")
             return False
         data = resp.json()
         self.tab = str(data.get("tabId") or data.get("id") or "") or None
@@ -123,7 +123,7 @@ class _Camofox:
             await self._http.delete(f"{self._base}/tabs/{quote(self.tab)}", params={"userId": CAMOFOX_USER_ID}, headers=self._headers)
 
 
-async def _read_text(page: _Camofox, wait_s: float, *, until_clear: bool) -> str:
+async def _read_text(page: CamofoxTab, wait_s: float, *, until_clear: bool) -> str:
     """Poll the page text until it loads (and, if *until_clear*, stops looking like a wall)."""
     from .web_extraction_service import is_bot_wall
 
@@ -141,7 +141,7 @@ async def _read_text(page: _Camofox, wait_s: float, *, until_clear: bool) -> str
         await asyncio.sleep(_POLL_S)
 
 
-async def _detect_and_solve(page: _Camofox, key: str, base: str) -> str:
+async def _detect_and_solve(page: CamofoxTab, key: str, base: str) -> str:
     """Wait briefly for a Turnstile widget to render, then solve it. 'NONE' when there isn't one."""
     loop = asyncio.get_running_loop()
     deadline = loop.time() + _WIDGET_WAIT_S
@@ -157,7 +157,7 @@ async def _fetch(url: str, key: str, base: str) -> str | None:
 
     timeout = httpx.Timeout(25.0, connect=5.0)
     async with httpx.AsyncClient(timeout=timeout) as http:
-        page = _Camofox(http, base, key)
+        page = CamofoxTab(http, base, key)
         try:
             if not await page.open(url):
                 return None
