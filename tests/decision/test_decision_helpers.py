@@ -1,9 +1,4 @@
-import sys
 import types
-
-# Provide lightweight stand-ins for optional third-party modules that are
-# imported transitively by the logging helpers.
-sys.modules.setdefault("httpx", types.ModuleType("httpx"))
 
 from bot.decision_helpers import (
     choose_route,

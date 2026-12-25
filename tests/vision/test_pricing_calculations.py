@@ -1,17 +1,10 @@
 """Unit tests for vision pricing calculations and cost normalization [CA][REH][IV]."""
 
-import importlib
-import sys
 import unittest
 from decimal import Decimal
-from unittest.mock import MagicMock, Mock
+from unittest.mock import Mock
 
-# Mock the problematic modules to avoid import errors [REH]
-sys.modules["aiofiles"] = MagicMock()
-sys.modules["bot.vision.job_store"] = MagicMock()
-sys.modules["bot.vision.orchestrator"] = MagicMock()
-
-Money = importlib.import_module("bot.types.money").Money
+from bot.types.money import Money
 
 
 # Mock VisionProvider and VisionTask enums for testing [IV]
