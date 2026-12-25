@@ -303,10 +303,12 @@ class AdminAlertManager:
                     results["send_results"].append({"channel_id": dest.channel_id, "success": False, "error": "Channel not found"})
                     results["failed_sends"] += 1
                     continue
+                # The admin wrote this text, so its @everyone and role pings are meant
+                pings = discord.AllowedMentions.all()
                 if embed:
-                    msg = await safe_send(channel, alert_content, embed=embed)
+                    msg = await safe_send(channel, alert_content, embed=embed, allowed_mentions=pings)
                 else:
-                    msg = await safe_send(channel, alert_content)
+                    msg = await safe_send(channel, alert_content, allowed_mentions=pings)
                 results["send_results"].append({"channel_id": dest.channel_id, "success": True, "message_id": msg.id})
                 results["successful_sends"] += 1
             except Exception as e:

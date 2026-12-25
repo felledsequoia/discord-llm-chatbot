@@ -151,7 +151,7 @@ class AdminAlertCommands(commands.Cog):
 
             # Send alert to this guild [REH]
             try:
-                await safe_send(target_channel, content)
+                await safe_send(target_channel, content, allowed_mentions=discord.AllowedMentions.all())
                 guilds_success += 1
                 self.logger.debug(f"alert:sent guild_id={guild.id} channel_id={target_channel.id}")
             except (discord.HTTPException, discord.Forbidden, discord.NotFound) as e:

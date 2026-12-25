@@ -162,6 +162,9 @@ class LLMBot(commands.Bot):
             except (AttributeError, TypeError):
                 intents = None
             kwargs["intents"] = intents
+        # Text from a model or a user must not ping a whole server or role. A send that means
+        # to passes its own allowed_mentions. [SFT]
+        kwargs.setdefault("allowed_mentions", discord.AllowedMentions(everyone=False, roles=False))
 
         super().__init__(*args, **kwargs)
         self.config = config or {}
