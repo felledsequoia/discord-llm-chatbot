@@ -213,4 +213,5 @@ async def generate_vl_response(
         # For other errors, raise an inference-specific error
         err = InferenceError(f"Vision processing failed: {e!s}")
         err.vl_exhausted = True
+        err.retryable = False  # or the caller calls it temporary, whatever it is [REH]
         raise err from e

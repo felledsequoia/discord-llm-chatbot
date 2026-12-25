@@ -2,7 +2,6 @@
 
 import logging
 import os
-from pathlib import Path
 
 from .action import BotAction
 from .ai_backend import generate_vl_response
@@ -11,66 +10,14 @@ from .retry_utils import VISION_RETRY_CONFIG, is_retryable_error
 
 logger = logging.getLogger(__name__)
 
-# Phase 15: VL resource caps
-VL_MAX_IMAGES = 5  # overridden by config VL_MAX_IMAGES
 VL_MAX_TOTAL_BYTES = 20 * 1024 * 1024  # 20 MB default; overridden by MULTIMODAL_MAX_TOTAL_BYTES
-IMAGE_MAX_DIMENSION = 2048  # overridden by config IMAGE_MAX_DIMENSION
-
-
-def _load_vl_caps():
-    """Load VL caps from config (cached per call, cheap)."""
-    config = load_config()
-    return {
-        "vl_max_images": config.get("VL_MAX_IMAGES", VL_MAX_IMAGES),
-        "vl_max_total_bytes": config.get("MULTIMODAL_MAX_TOTAL_BYTES", VL_MAX_TOTAL_BYTES),
-        "image_max_dimension": config.get("IMAGE_MAX_DIMENSION", IMAGE_MAX_DIMENSION),
-    }
-
-
-def _downsample_image(image_path: str, max_dimension: int) -> str:
-    """Downsample an image so its longest side <= max_dimension.
-
-    Returns the path to the downsampled image (a temp JPEG), or the original
-    path if downsizing was not needed.
-    """
-    try:
-        from PIL import Image
-
-        with Image.open(image_path) as img:
-            w, h = img.size
-            if w <= max_dimension and h <= max_dimension:
-                return image_path
-
-            ratio = max_dimension / max(w, h)
-            new_w = max(1, int(w * ratio))
-            new_h = max(1, int(h * ratio))
-            img = img.resize((new_w, new_h), Image.LANCZOS)
-
-            tmp_dir = Path("temp")
-            tmp_dir.mkdir(parents=True, exist_ok=True)
-            tmp_path = tmp_dir / f"vl_downsample_{os.path.basename(image_path)}.jpg"
-            img.convert("RGB").save(str(tmp_path), "JPEG", quality=85)
-            logger.info(
-                "vl.downsample original=%dx%d resized=%dx%d path=%s",
-                w,
-                h,
-                new_w,
-                new_h,
-                tmp_path,
-            )
-            return str(tmp_path)
-    except Exception:  # noqa: BLE001 - never-fail downsample fallback; logged with traceback, original returned
-        logger.warning("vl.downsample failed, using original image %s", image_path, exc_info=True)
-        return image_path
 
 
 async def see_infer(image_path: str, prompt: str | None = None, model_override: str | None = None) -> BotAction:
     """Generate response from image path and prompt."""
     logger.debug(f"Processing image at path: {image_path}")
 
-    caps = _load_vl_caps()
-    max_dimension = caps["image_max_dimension"]
-    max_total_bytes = caps["vl_max_total_bytes"]
+    max_total_bytes = load_config().get("MULTIMODAL_MAX_TOTAL_BYTES", VL_MAX_TOTAL_BYTES)
 
     if not os.path.exists(image_path):
         logger.error(f"Image file not found: {image_path}")
@@ -98,15 +45,6 @@ async def see_infer(image_path: str, prompt: str | None = None, model_override: 
     except OSError:
         pass
 
-    # Phase 15: Downsample large images before VL
-    image_path_str = str(image_path)
-    image_path_str = _downsample_image(image_path_str, max_dimension)
-
-    mime_type = (
-        "image/jpeg" if image_path_str.lower().endswith((".jpg", ".jpeg")) else "image/png" if image_path_str.lower().endswith(".png") else "image/webp" if image_path_str.lower().endswith(".webp") else "image/unknown"
-    )
-    logger.debug(f"Detected MIME type: {mime_type}")
-
     if prompt is None:
         config = load_config()
         vl_prompt_file = config.get("VL_PROMPT_FILE")
@@ -125,9 +63,9 @@ async def see_infer(image_path: str, prompt: str | None = None, model_override: 
                 prompt = "What's in this image? Describe it in detail."
 
     try:
-        logger.debug(f"Calling VL backend with prompt length: {len(prompt)} chars and image: {image_path_str}")
+        logger.debug(f"Calling VL backend with prompt length: {len(prompt)} chars and image: {image_path}")
         response = await generate_vl_response(
-            image_url=image_path_str,
+            image_url=str(image_path),
             user_prompt=prompt,
             model_override=model_override or None,
         )

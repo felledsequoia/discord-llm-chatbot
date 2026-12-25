@@ -9,6 +9,7 @@ import re
 import ssl
 import time
 from collections.abc import AsyncGenerator
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -44,6 +45,7 @@ from bot.retry_utils import (
 )
 from bot import openrouter_quota, reasoning_policy
 from bot.url_safety import public_connector
+from bot.utils import picture
 from bot.utils.logging import get_logger
 
 logger = get_logger(__name__)
@@ -1117,69 +1119,60 @@ Server Context: {server_context}"""
 
 
 async def get_base64_image(image_url: str) -> str:
-    """Process image from URL or file path and convert to base64 data URI.
-    CHANGE: Enhanced to handle both URLs and file paths.
+    """The picture at a path or address, as the data URL a vision model gets.
+
+    Every picture for a vision model passes here, so this is where it is made readable:
+    see ``picture.for_model``. Files, shrinking and encoding stay off the event loop. [PA][REH]
     """
-    logger.debug(f"📥 Processing image from: {image_url}")
-
-    # Handle file paths (file:// protocol or direct file path)
-    if image_url.startswith("file://") or os.path.exists(image_url):
-        try:
-            # Extract actual path from file:// URL if needed
-            file_path = image_url.removeprefix("file://")
-
-            # Verify file exists
-            if not os.path.exists(file_path):
-                error_msg = f"File not found: {file_path}"
-                logger.error(error_msg)
-                raise APIError(error_msg)
-
-            # Read file and encode to base64
-            with open(file_path, "rb") as f:
-                data = f.read()
-
-            # Determine content type from file extension
-            ext = os.path.splitext(file_path)[1].lower()
-            content_type = "image/jpeg" if ext in (".jpg", ".jpeg") else "image/png" if ext == ".png" else "image/webp" if ext == ".webp" else "image/gif" if ext == ".gif" else "image/png"  # Default to PNG
-
-            base64_data = base64.b64encode(data).decode("utf-8")
-            logger.debug(f"✅ Image loaded from file: size={len(data)} bytes, type={content_type}")
-            return f"data:{content_type};base64,{base64_data}"
-
-        except Exception as e:
-            error_msg = f"Failed to process image file: {e}"
-            logger.error(error_msg, exc_info=True)
-            raise APIError(error_msg) from e
-
-    # Handle HTTP/HTTPS URLs
-    elif image_url.startswith(("http://", "https://")):
-        try:
-            session = _get_image_session()
-            async with session.get(image_url) as response:
-                if response.status == 200:
-                    data = await response.read()
-                    base64_data = base64.b64encode(data).decode("utf-8")
-                    content_type = response.headers.get("Content-Type", "image/png")
-                    logger.debug(f"✅ Image downloaded: size={len(data)} bytes, type={content_type}")
-                    return f"data:{content_type};base64,{base64_data}"
-                error_msg = f"Failed to download image: status={response.status}"
-                logger.error(error_msg)
-                raise APIError(error_msg)
-        except Exception as e:
-            error_msg = f"Failed to download image from URL: {e}"
-            logger.error(error_msg, exc_info=True)
-            raise APIError(error_msg) from e
-
-    # Already a data URL
-    elif image_url.startswith("data:"):
-        logger.debug("✅ Image already in data URL format")
+    if image_url.startswith("data:"):
         return image_url
-
-    # Unsupported format
+    if image_url.startswith(("http://", "https://")):
+        data = await _download_picture(image_url)
     else:
-        error_msg = f"Unsupported image source format: {image_url[:30]}..."
-        logger.error(error_msg)
-        raise APIError(error_msg)
+        path = image_url.removeprefix("file://")
+        if not os.path.exists(path):
+            msg = f"File not found: {path}"
+            raise _unusable(msg)
+        data = await asyncio.to_thread(Path(path).read_bytes)
+    max_side = int(load_config().get("IMAGE_MAX_DIMENSION") or 2048)
+    try:
+        return await asyncio.to_thread(_picture_data_url, data, max_side)
+    except Exception as exc:
+        raise _unusable("Image format cannot be read") from exc
+
+
+def _unusable(reason: str) -> APIError:
+    """The picture itself is the problem: another try or another model gets no further. [REH]"""
+    err = APIError(reason)
+    err.retryable = False
+    return err
+
+
+def _picture_data_url(data: bytes, max_side: int) -> str:
+    ready, media_type = picture.for_model(data, max_side)
+    if ready is not data:
+        logger.info("vl.picture prepared bytes=%d->%d type=%s", len(data), len(ready), media_type)
+    return f"data:{media_type};base64,{base64.b64encode(ready).decode('ascii')}"
+
+
+async def _download_picture(url: str) -> bytes:
+    limit = int(load_config().get("MULTIMODAL_MAX_TOTAL_BYTES") or 20 * 1024 * 1024)
+    try:
+        async with _get_image_session().get(url) as response:
+            if response.status != 200:
+                msg = f"Failed to download image: status={response.status}"
+                raise APIError(msg)
+            data = bytearray()
+            async for chunk in response.content.iter_chunked(64 * 1024):
+                data += chunk
+                if len(data) > limit:
+                    raise _unusable("Image is too large")
+            return bytes(data)
+    except APIError:
+        raise
+    except Exception as exc:
+        msg = f"Failed to download image from URL: {exc}"
+        raise APIError(msg) from exc
 
 
 async def _generate_vl_response_with_retry(
@@ -1227,14 +1220,7 @@ async def _generate_vl_response_with_retry(
     system_prompt = vl_system_prompt
     user_message_text = user_prompt or "Analyze this image."
 
-    if isinstance(image_url, str) and image_url.startswith("data:"):
-        image_content = image_url
-    else:
-        try:
-            image_content = await get_base64_image(image_url)
-        except Exception as exc:
-            msg = f"Image processing failed: {exc}"
-            raise APIError(msg) from exc
+    image_content = await get_base64_image(image_url)
 
     messages = [
         {"role": "system", "content": system_prompt},
