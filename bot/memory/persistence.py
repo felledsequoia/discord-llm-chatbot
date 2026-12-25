@@ -16,7 +16,7 @@ import shutil
 import tempfile
 from contextlib import contextmanager, suppress
 from pathlib import Path
-from typing import Any, Never
+from typing import Any
 
 logger = logging.getLogger(__name__)
 
@@ -198,66 +198,11 @@ def _restore_from_backup(src: Path, dst: Path) -> bool:
 
 
 @contextmanager
-def _file_lock(path: Path, exclusive: bool = True, timeout: float | None = None):
-    """Context manager for advisory file locking using fcntl.
-
-    Args:
-        path: Path to lock (uses .lock file)
-        exclusive: If True, use exclusive lock; otherwise shared
-        timeout: Maximum time to wait for lock (None = blocking)
-
-    Yields:
-        Path to the lock file
-
-    [REH] Advisory locking for concurrent access safety
-    [PA] Non-blocking option available with timeout
-    [SFT] Lock file is separate from data file
-
-    """
-    path = Path(path)
-    lock_path = path.with_suffix(path.suffix + ".lock")
-
-    lock_file = None
-    try:
-        lock_file = open(lock_path, "w")
-
-        operation = fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH
-        if timeout is not None:
-            operation |= fcntl.LOCK_NB
-
-        try:
-            if timeout is not None and timeout > 0:
-                # Use alarm-based timeout for blocking lock
-                import signal
-
-                def _timeout_handler(signum, frame) -> Never:
-                    msg = f"Lock acquisition timed out for {path}"
-                    raise TimeoutError(msg)
-
-                old_handler = signal.signal(signal.SIGALRM, _timeout_handler)
-                signal.setitimer(signal.ITIMER_REAL, timeout)
-                try:
-                    fcntl.flock(lock_file.fileno(), operation)
-                finally:
-                    signal.setitimer(signal.ITIMER_REAL, 0)
-                    signal.signal(signal.SIGALRM, old_handler)
-            else:
-                fcntl.flock(lock_file.fileno(), operation)
-
-        except OSError as e:
-            if e.errno == 11:  # EWOULDBLOCK / EAGAIN
-                msg = f"Lock acquisition would block for {path}"
-                raise TimeoutError(msg) from e
-            raise
-
-        yield lock_path
-
-    finally:
-        if lock_file is not None:
-            with suppress(Exception):
-                fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
-            with suppress(Exception):
-                lock_file.close()
+def _file_lock(path: Path):
+    """Hold an exclusive advisory lock on *path*, through a .lock file beside it. [REH][SFT]"""
+    with path.with_suffix(path.suffix + ".lock").open("w") as lock_file:
+        fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+        yield  # closing the file lets go of the lock
 
 
 def atomic_save_json(
@@ -319,9 +264,6 @@ def atomic_save_json(
 
             return True
 
-    except TimeoutError as e:
-        logger.exception(f"Could not acquire lock for {target_path}: {e}")
-        return False
     except Exception as e:
         logger.exception(f"Unexpected error saving {target_path}: {e}")
         return False
