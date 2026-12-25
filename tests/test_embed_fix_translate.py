@@ -68,6 +68,59 @@ def test_needs_translation(lang, expected):
     assert translate.needs_translation(lang, "en") is expected
 
 
+def _oembed(lang: str, body: str) -> _Resp:
+    markup = f'<blockquote class="twitter-tweet" data-dnt="true"><p lang="{lang}" dir="ltr">{body}</p>&mdash; Someone (@a) <a href="https://x.com/a/status/1">October 10, 2026</a></blockquote>\n\n'
+    return _Resp(200, {"html": markup})
+
+
+PICTURE_LINK = '<a href="https://t.co/Fg2DqcT4IL">pic.twitter.com/Fg2DqcT4IL</a>'
+
+
+async def test_fetch_lang_asks_x_first_and_only_once():
+    session = MagicMock()
+    session.get = MagicMock(return_value=_oembed("tr", f"Dedem gözlüğümü şarja taktığımı gördü. {PICTURE_LINK}"))
+    assert await translate.fetch_lang(session, "123") == "tr"
+    session.get.assert_called_once()
+    assert session.get.call_args.args[0] == "https://publish.x.com/oembed"
+    assert session.get.call_args.kwargs["params"]["url"] == "https://x.com/i/status/123"
+    assert session.get.call_args.kwargs["timeout"].total == translate.OEMBED_TIMEOUT_S
+
+
+@pytest.mark.parametrize(
+    ("lang", "body", "foreign"),
+    [
+        ("und", "⚠️ Ilhan Omar <br>⚠️ Donald Lu<br>⚠️ खालिस्तानी समर्थक... <br><br>ये महज कुछ नाम नहीं हैं, बल्कि कट्टर भारत-विरोधियों का पूरा नेटवर्क है", True),
+        ("und", "&#1055;&#1091;&#1090;&#1080;&#1085; &#1079;&#1072;&#1103;&#1074;&#1080;&#1083; &#1089;&#1077;&#1075;&#1086;&#1076;&#1085;&#1103;", True),  # escaped Cyrillic
+        ("zxx", PICTURE_LINK, False),  # a picture without words
+        ("qme", f"lol {PICTURE_LINK}", False),
+        ("en", "plain english text", False),
+    ],
+)
+async def test_fetch_lang_reads_oembed_text_when_x_names_no_language(lang, body, foreign):
+    session = MagicMock()
+    session.get = MagicMock(return_value=_oembed(lang, body))
+    assert translate.needs_translation(await translate.fetch_lang(session, "123"), "en") is foreign
+    session.get.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    "refusal",
+    [_Resp(403, {}), _Resp(429, {}), _Resp(200, {"html": "<blockquote></blockquote>"}), _Resp(200, {"html": None}), _Resp(200, ["x"]), _Resp(200, TimeoutError())],
+)
+async def test_fetch_lang_falls_back_to_fxtwitter(refusal):
+    session = MagicMock()
+    session.get = MagicMock(side_effect=[refusal, _Resp(200, {"code": 200, "tweet": {"lang": "tr"}})])
+    assert await translate.fetch_lang(session, "123") == "tr"
+    assert session.get.call_args.args[0] == "https://api.fxtwitter.com/status/123"
+
+
+async def test_fetch_lang_believes_x_when_the_tweet_is_gone():
+    session = MagicMock()
+    session.get = MagicMock(return_value=_Resp(404, None))
+    assert await translate.fetch_lang(session, "123") is None
+    session.get.assert_called_once()
+
+
 async def test_fetch_lang_reads_fxtwitter_api():
     session = MagicMock()
     session.get = MagicMock(return_value=_Resp(200, {"code": 200, "tweet": {"lang": "tr"}}))
