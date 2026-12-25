@@ -160,6 +160,49 @@ def test_instagram_alias_unsupported_paths_and_random_hosts_rejected(
     assert VideoIngestionManager._canonicalize_instagram_url_for_ytdlp("https://www.kkinstagram.com/accounts/login/") == "https://www.kkinstagram.com/accounts/login/"
 
 
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://m.youtube.com/watch?v=abcdefghijk",
+        "https://m.youtube.com/shorts/abcdefghijk",
+        "https://vt.tiktok.com/ZSabc123/",
+        "https://m.soundcloud.com/artist/some-song",
+    ],
+)
+def test_links_copied_on_a_phone_are_supported(manager: VideoIngestionManager, url: str) -> None:
+    assert manager._is_supported_url(url)
+    assert VideoIngestionManager._original_url_for_ytdlp(url) == url
+
+
+@pytest.mark.parametrize(
+    ("mirror", "original"),
+    [
+        ("https://vt.kktiktok.com/ZSabc123/", "https://vt.tiktok.com/ZSabc123/"),
+        ("https://vt.tiktokfix.com/ZSabc123/?_t=1#x", "https://vt.tiktok.com/ZSabc123/?_t=1"),
+        ("https://www.kktiktok.com/t/ZPabc123/", "https://www.tiktok.com/t/ZPabc123/"),
+        ("https://tnktok.com/@somebody/video/7000000000000000001", "https://www.tiktok.com/@somebody/video/7000000000000000001"),
+        ("https://www.tiktokfix.com/video/7000000000000000002", "https://www.tiktok.com/@i/video/7000000000000000002"),
+    ],
+)
+def test_tiktok_mirrors_are_downloaded_from_tiktok(manager: VideoIngestionManager, mirror: str, original: str) -> None:
+    assert manager._is_supported_url(mirror)
+    assert VideoIngestionManager._original_url_for_ytdlp(mirror) == original
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://www.kktiktok.com/@somebody",
+        "https://www.kktiktok.com/",
+        "https://nottiktokfix.com/ZSabc123/",
+        "https://tnktok.com.evil.example/t/ZPabc123/",
+    ],
+)
+def test_other_links_are_not_taken_for_tiktok_mirrors(manager: VideoIngestionManager, url: str) -> None:
+    assert not manager._is_supported_url(url)
+    assert VideoIngestionManager._original_url_for_ytdlp(url) == url
+
+
 @pytest.mark.asyncio
 async def test_fetch_uses_canonical_instagram_url_for_ytdlp(manager: VideoIngestionManager, tmp_path: Path, monkeypatch) -> None:
     """fetch_and_prepare_url_audio should invoke yt-dlp probe/download with canonical kkinstagram URL."""

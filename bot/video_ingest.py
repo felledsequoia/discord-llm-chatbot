@@ -95,16 +95,24 @@ DIRECT_MEDIA_URL_RE = re.compile(
     re.IGNORECASE,
 )
 
+# TikTok mirrors people paste for nicer embeds. The paths match tiktok.com, but yt-dlp
+# only knows the original, and a mirror's own page is an ad or a link wall. [CMV][REH]
+_TIKTOK_MIRROR_RE = re.compile(
+    r"https?://((?:www|vm|vt)\.)?(?:kktiktok|tiktokfix|tiktokez|tnktok|fxtiktok|fixtiktok|vxtiktok)\.com"
+    r"(?=/(?:(?:@[\w.-]+/)?video/\d|t/\w|\w+/?(?:\?|$)))",
+)
+
 SUPPORTED_PATTERNS = [
     # ---------- YouTube (full set of common forms) ----------
-    r"https?://(?:www\.)?youtube\.com/watch\?(?:.*&)?v=[0-9A-Za-z_-]{6,}",
-    r"https?://(?:www\.)?youtube\.com/shorts/[0-9A-Za-z_-]{6,}",
-    r"https?://(?:www\.)?youtube\.com/(?:live|embed)/[0-9A-Za-z_-]{6,}",
+    r"https?://(?:www\.|m\.)?youtube\.com/watch\?(?:.*&)?v=[0-9A-Za-z_-]{6,}",
+    r"https?://(?:www\.|m\.)?youtube\.com/shorts/[0-9A-Za-z_-]{6,}",
+    r"https?://(?:www\.|m\.)?youtube\.com/(?:live|embed)/[0-9A-Za-z_-]{6,}",
     r"https?://youtu\.be/[0-9A-Za-z_-]{6,}",
     # ---------- TikTok ----------
     r"https?://(?:www\.)?tiktok\.com/@[\w\.-]+/video/\d+",
     r"https?://(?:www\.)?tiktok\.com/t/[\w-]+",  # share links
-    r"https?://(?:m|vm)\.tiktok\.com/[\w-]+",
+    r"https?://(?:m|vm|vt)\.tiktok\.com/[\w-]+",
+    _TIKTOK_MIRROR_RE.pattern,
     # ---------- Twitter / X (try yt-dlp first, fallback to screenshot if no video) ----------
     r"https?://(?:www\.)?(?:twitter|x|fxtwitter|vxtwitter|fixupx)\.com/\w{1,15}/status/\d+",  # All tweet status URLs - fallback logic will handle non-video tweets
     r"https?://(?:www\.)?(?:twitter|x|fxtwitter|vxtwitter|fixupx)\.com/i/broadcasts/\w+",  # Twitter Spaces/Live broadcasts
@@ -142,7 +150,7 @@ SUPPORTED_PATTERNS = [
     r"https?://(?:www\.)?veoh\.com/watch/[0-9A-Za-z_-]+",
     r"https?://(?:www\.)?metacafe\.com/watch/\d+/[\w-]+",
     # ---------- Sound / Music ----------
-    r"https?://(?:www\.)?soundcloud\.com/[\w-]+/[\w-]+",
+    r"https?://(?:www\.|m\.)?soundcloud\.com/[\w-]+/[\w-]+",
     r"https?://[\w-]+\.bandcamp\.com/(?:track|album)/[\w-]+",
     r"https?://(?:www\.)?mixcloud\.com/[\w-]+/[\w-]+",
     r"https?://(?:www\.)?audiomack\.com/(?:song|playlist)/[\w-]+/[\w-]+",
@@ -301,6 +309,7 @@ _DOMAIN_EXTRACTOR_MAP: dict[str, str] = {
     "tiktok.com": "tiktok",
     "www.tiktok.com": "tiktok",
     "vm.tiktok.com": "tiktok",
+    "vt.tiktok.com": "tiktok",
     "m.tiktok.com": "tiktok",
     "twitter.com": "twitter",
     "www.twitter.com": "twitter",
@@ -332,6 +341,7 @@ _DOMAIN_EXTRACTOR_MAP: dict[str, str] = {
     "www.bilibili.com": "bilibili",
     "b23.tv": "bilibili",
 }
+_TIKTOK_HOSTS = frozenset(host for host, extractor in _DOMAIN_EXTRACTOR_MAP.items() if extractor == "tiktok")
 
 
 @dataclass
@@ -508,6 +518,17 @@ class VideoIngestionManager:
             return url
 
     @staticmethod
+    def _original_url_for_ytdlp(url: str) -> str:
+        """Point a known mirror link back at the original site; yt-dlp does not know mirrors."""
+        mirror = _TIKTOK_MIRROR_RE.match(url or "")
+        if not mirror:
+            return VideoIngestionManager._canonicalize_instagram_url_for_ytdlp(url)
+        path = url[mirror.end() :].split("#", 1)[0]
+        # Some mirrors drop the username; TikTok accepts any name next to the right ID.
+        user = "/@i" if path.startswith("/video/") else ""
+        return f"https://{mirror[1] or 'www.'}tiktok.com{user}{path}"
+
+    @staticmethod
     def _is_vxinstagram_page_url(url: str) -> bool:
         try:
             parsed = urlparse(url)
@@ -674,12 +695,7 @@ class VideoIngestionManager:
             parsed = urlparse(url)
             # Normalize TikTok host variations
             host = parsed.netloc.lower()
-            if host in (
-                "vm.tiktok.com",
-                "m.tiktok.com",
-                "www.tiktok.com",
-                "tiktok.com",
-            ):
+            if host in _TIKTOK_HOSTS:
                 path = parsed.path.rstrip("/")
 
                 # Handle /player/v1/<video_id> embed URLs - extract video ID for identity
@@ -711,12 +727,7 @@ class VideoIngestionManager:
         try:
             parsed = urlparse(url)
             host = parsed.netloc.lower()
-            if host in (
-                "vm.tiktok.com",
-                "m.tiktok.com",
-                "www.tiktok.com",
-                "tiktok.com",
-            ):
+            if host in _TIKTOK_HOSTS:
                 path = parsed.path or ""
                 # /player/ or /player/v1/ URLs are embed URLs
                 if path.startswith("/player"):
@@ -1094,10 +1105,10 @@ class VideoIngestionManager:
                     timeout_s=download_timeout,
                 )
 
-            url_no_fragment = self._canonicalize_instagram_url_for_ytdlp(url)
+            url_no_fragment = self._original_url_for_ytdlp(url)
             if url_no_fragment != url.split("#", 1)[0]:
                 logger.info(
-                    "stt.instagram.canonicalized original_host=%s canonical_url=%s",
+                    "stt.mirror.canonicalized original_host=%s canonical_url=%s",
                     (urlparse(url).netloc or "").lower(),
                     url_no_fragment[:120],
                 )
@@ -1283,7 +1294,7 @@ class VideoIngestionManager:
                             duration_seconds=duration,
                             uploader=uploader,
                             upload_date=upload_date,
-                            source_type=self._get_source_type(url),
+                            source_type=self._get_source_type(url_no_fragment),
                             clipped_from_s=clipped_from,
                         ),
                         download_key=download_key,
@@ -1369,7 +1380,7 @@ class VideoIngestionManager:
                 duration_seconds=duration,
                 uploader=uploader,
                 upload_date=upload_date,
-                source_type=self._get_source_type(url),
+                source_type=self._get_source_type(url_no_fragment),
                 clipped_from_s=clipped_from,
             )
 

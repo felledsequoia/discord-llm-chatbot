@@ -341,6 +341,11 @@ async def _map_attachment_to_modality(attachment: discord.Attachment) -> InputMo
     return InputModality.UNKNOWN
 
 
+# YouTube pages that are not one video (channel, playlist, post, search). yt-dlp walks
+# the whole listing for these: 26-50 s, then no transcript to show for it. [PA][REH]
+_YT_HOSTS = frozenset({"youtube.com", "www.youtube.com", "m.youtube.com"})
+_YT_VIDEO_PATH = re.compile(r"/(?:watch\b|(?:shorts|live|embed|v|clip)/.)")
+
 # Domains that are overwhelmingly articles but appear in the yt-dlp catch-all
 # union; only these path segments should be treated as video. [CMV][REH]
 _ARTICLE_FIRST_VIDEO_DOMAINS = frozenset(
@@ -432,6 +437,11 @@ async def _map_url_to_modality(url: str) -> InputModality:
     # These URLs (e.g., /player/v1/<id>) cannot be processed by yt-dlp
     if host in {"tiktok.com", "www.tiktok.com", "m.tiktok.com", "vm.tiktok.com"} and path.startswith("/player"):
         logger.info(f"stt.tiktok.skip kind=player_embed url={url[:80]}")
+        return InputModality.GENERAL_URL
+
+    # YouTube: only single videos go to yt-dlp; read everything else as a page. [PA][REH]
+    if host in _YT_HOSTS and not _YT_VIDEO_PATH.match(path):
+        logger.info(f"modality.guard: youtube page → GENERAL_URL (path={path[:60]})")
         return InputModality.GENERAL_URL
 
     # X embed-artifact guard: jf.x.com media-preview/thumbnail proxies are

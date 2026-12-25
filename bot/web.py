@@ -1,6 +1,9 @@
 """Web content extraction and processing for the Discord bot."""
 
+import json
 import logging
+import re
+from html import unescape
 from typing import Any
 from urllib.parse import urljoin, urlparse
 
@@ -12,6 +15,7 @@ from trafilatura.settings import use_config
 
 # Import bot modules
 from .utils.external_api import _is_private_hostname
+from .youtube_transcript import extract_youtube_video_id
 
 # Configure trafilatura for better content extraction
 trafilatura_config = use_config()
@@ -19,6 +23,18 @@ trafilatura_config.set("DEFAULT", "EXTRACTION_TIMEOUT", "10")  # 10 second timeo
 
 # User agent for web requests
 USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36"
+
+# YouTube shows EU visitors a cookie-consent page (a menu of languages) instead of the
+# real one. SOCS=CAI is its "reject all" answer; only youtube.com ever receives it. [REH]
+_CONSENT_COOKIES = httpx.Cookies()
+_CONSENT_COOKIES.set("SOCS", "CAI", domain=".youtube.com")
+
+# YouTube draws its pages with JavaScript; the facts sit in meta tags and embedded JSON.
+_YT_META_RE = re.compile(r'<meta (?:property|name)="(og:title|og:description|description)" content="([^"]*)"')
+_YT_LISTED_TITLE_RE = re.compile(r'"lockupMetadataViewModel":\{"title":\{"content":("(?:[^"\\]|\\.)*")')
+MAX_YT_LISTED_TITLES = 25
+# YouTube's own filler for pages without a description; nobody on that page wrote it.
+_YT_STOCK_DESCRIPTION = "Share your videos with friends, family, and the world"
 
 # Domain-specific extraction rules
 DOMAIN_RULES = {
@@ -168,7 +184,7 @@ async def fetch_url_content(url: str, timeout: int = 15) -> tuple[bytes, str] | 
             logging.warning(f"SSRF blocked: {_ssrf_hostname}")
             return None
 
-        async with httpx.AsyncClient(headers=headers, follow_redirects=True, timeout=timeout) as client:
+        async with httpx.AsyncClient(headers=headers, cookies=_CONSENT_COOKIES, follow_redirects=True, timeout=timeout) as client:
             logging.debug(f"web.fetch request url={url[:200]} timeout_s={timeout} ua_present={bool(headers.get('User-Agent'))}")
             response = await client.get(url)
             # Validate redirect target for SSRF
@@ -300,8 +316,6 @@ def extract_main_content(html: str, url: str) -> dict[str, str]:
             return {"content": "", "text": ""}
 
         # Parse the JSON result
-        import json
-
         data = json.loads(result)
 
         # Extract relevant fields
@@ -324,6 +338,24 @@ def extract_main_content(html: str, url: str) -> dict[str, str]:
     except Exception as e:
         logging.exception(f"Error extracting text from HTML: {e}")
         return {"content": "", "text": ""}
+
+
+def _youtube_page_text(page: str, url: str) -> str:
+    """Return a YouTube page's title, description and listed video titles, or "".
+
+    Generic extraction only ever found the footer links here. [REH]
+    """
+    meta = {name: unescape(value).strip() for name, value in _YT_META_RE.findall(page)}
+    if not meta.get("og:title"):
+        return ""
+    description = meta.get("og:description") or meta.get("description")
+    lines = [meta["og:title"], description if description != _YT_STOCK_DESCRIPTION else None]
+    # A video's own page lists recommendations, which say nothing about that video.
+    if not extract_youtube_video_id(url):
+        titles = [json.loads(raw) for raw in dict.fromkeys(_YT_LISTED_TITLE_RE.findall(page))]
+        if titles:
+            lines += ["Listed on this page:", *(f"- {title}" for title in titles[:MAX_YT_LISTED_TITLES])]
+    return "\n".join(dict.fromkeys(line for line in lines if line))
 
 
 def should_extract_text(content_type: str) -> dict[str, bool]:
@@ -406,6 +438,9 @@ async def process_url(url: str) -> dict[str, Any]:
             content, content_type = httpx_content_data
             if "text/html" in (content_type or "").lower():
                 html_string = content.decode("utf-8", errors="ignore")
+                if domain_info.get("type") == "youtube" and (page_text := _youtube_page_text(html_string, url)):
+                    # "complete": short because the page is, not because a paywall cut it.
+                    return {"url": url, "text": page_text, "screenshot_path": None, "error": None, "complete": True}
                 raw_text = trafilatura.extract(html_string, url=url, config=trafilatura_config)
                 text_content = strip_boilerplate(raw_text or "")
 

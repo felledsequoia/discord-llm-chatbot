@@ -182,6 +182,7 @@ from .core.output import safe_edit, safe_reply, safe_send
 from .vl.postprocess import sanitize_model_output, sanitize_vl_reply_text
 from .web import process_url
 from .web_extraction_service import web_extractor
+from .youtube_transcript import extract_youtube_video_id
 from .x_api_client import XApiClient
 
 if TYPE_CHECKING:
@@ -6325,7 +6326,15 @@ class Router:
         """
         if not isinstance(url, str) or not url.lower().startswith(("http://", "https://")):
             return None
+        from bot.url_safety import wrap_untrusted_content
+
         try:
+            if extract_youtube_video_id(url):
+                # The tiers below take 7-17 s here and return YouTube's menus or cookie page. [PA]
+                page = await process_url(url)
+                if page.get("complete"):
+                    self.logger.info(f"stt.article_fallback.ok reason={reason} url={url[:80]}")
+                    return f"No transcript for this video. Its title and description:\n{wrap_untrusted_content(page['text'], source=url)}"
             extract_res = await web_extractor.extract(url)
         except Exception as exc:  # noqa: BLE001
             self.logger.info(f"stt.article_fallback.error reason={reason} err={exc}")
@@ -6333,7 +6342,6 @@ class Router:
         if not getattr(extract_res, "success", False):
             self.logger.info(f"stt.article_fallback.miss reason={reason} url={url[:80]}")
             return None
-        from bot.url_safety import wrap_untrusted_content
 
         self.logger.info(f"stt.article_fallback.ok reason={reason} url={url[:80]}")
         wrapped = wrap_untrusted_content(
@@ -7638,6 +7646,12 @@ class Router:
                 )
                 msg = f"Could not extract content from URL: {url}"
                 raise DispatchEmptyError(msg)
+
+            if url_result.get("complete"):
+                # Nothing was cut off, so skip the slow paywall recovery below. [PA]
+                from bot.url_safety import wrap_untrusted_content
+
+                return f"Web content from {url}:\n{wrap_untrusted_content(content, source=url)}"
 
             # Thin-content recovery: a paywalled page returns HTTP 200 with only
             # a short teaser (e.g. 122 chars). process_url treats that as success,
