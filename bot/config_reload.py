@@ -245,7 +245,7 @@ def _infer_subsystems(changes: dict[str, Any]) -> set[str]:
             impacted.add("text")
         if ku.startswith(("VL_", "VISION_")):
             impacted.add("vision")
-        if ku.startswith(("STT_", "WHISPER_")):
+        if ku.startswith("STT_"):
             impacted.add("stt")
         if ku.startswith("TTS_"):
             impacted.add("tts")

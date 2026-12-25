@@ -53,6 +53,14 @@ def _fail_a_hung_test_by_name():
     signal.signal(signal.SIGALRM, previous)
 
 
+@pytest.fixture(autouse=True)
+def _no_speech_process(monkeypatch):
+    """Every download of a video wakes it, and it would fetch 660 MB of models. [PA]"""
+    from bot.stt_pipeline.helper import speech
+
+    monkeypatch.setattr(speech, "wake", lambda: None)
+
+
 @pytest.fixture
 def upgrade_manager():
     from bot.commands.image_upgrade_commands import ImageUpgradeManager

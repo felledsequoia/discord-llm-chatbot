@@ -55,15 +55,8 @@ _background_tasks: dict[str, tasks.Loop] = {}
 _running_tasks: list[asyncio.Task] = []
 
 
-def _reclaim_memory(cfg: dict[str, Any]) -> float:
-    """Best-effort memory reclaim when the health check sees high RSS. [PA][REH]
-
-    Three steps, cheapest/safest first: collect Python-level cycles, evict
-    non-default STT whisper models (each pins tens-to-hundreds of MB of
-    weights -- see bot/stt.py's LRU cache), then ask glibc to release freed
-    arena pages back to the OS via malloc_trim(). Returns MB reclaimed
-    (0 if measurement or trimming isn't available); never raises.
-    """
+def _reclaim_memory() -> float:
+    """Collect Python's cycles and hand freed memory back to the system; returns the MB that saved. [PA][REH]"""
     import gc
 
     import psutil
@@ -71,19 +64,7 @@ def _reclaim_memory(cfg: dict[str, Any]) -> float:
     process = psutil.Process()
     before_mb = process.memory_info().rss / 1024 / 1024
     gc.collect()
-
-    if cfg.get("MEMORY_EVICT_STT_CACHE_ON_WARNING", True):
-        try:
-            from .stt import get_stt_manager_if_initialized
-
-            manager = get_stt_manager_if_initialized()
-            if manager is not None:
-                manager.evict_idle_models()
-        except Exception as exc:  # noqa: BLE001
-            logger.debug(f"STT cache eviction during memory reclaim skipped: {exc}")
-
     _malloc_trim()
-
     after_mb = process.memory_info().rss / 1024 / 1024
     return max(0.0, before_mb - after_mb)
 
@@ -99,26 +80,14 @@ def _malloc_trim() -> None:
 
 
 def _unload_idle_models(bot: commands.Bot, cfg: dict[str, Any]) -> None:
-    """Idle-TTL unload of STT/TTS model weights, run every health tick. [PA][REH]
+    """Let go of voice and embedding models that were not used for MODEL_IDLE_UNLOAD_SECONDS. [PA][REH]
 
-    Complements `_reclaim_memory` (which only fires above the RSS warning
-    threshold and spares the default whisper model): after
-    MODEL_IDLE_UNLOAD_SECONDS with no STT/TTS use, ALL whisper models and the
-    bot-managed Pocket TTS server are released — several hundred MB while the bot idles.
-    Both reload lazily on next use. Never raises.
+    They load again when needed. The speech process counts its own idle time (stt_pipeline/listen.py).
     """
     ttl = float(cfg.get("MODEL_IDLE_UNLOAD_SECONDS", 900))
     if ttl <= 0:
         return
     freed = False
-    try:
-        from .stt import get_stt_manager_if_initialized
-
-        manager = get_stt_manager_if_initialized()
-        if manager is not None:
-            freed = manager.evict_if_idle(ttl) > 0
-    except Exception as exc:  # noqa: BLE001
-        logger.debug(f"Idle STT unload skipped: {exc}")
     try:
         tts_manager = getattr(bot, "tts_manager", None)
         if tts_manager is not None and hasattr(tts_manager, "unload_if_idle"):
@@ -498,7 +467,7 @@ class TaskManager:
                 warning_threshold = current_cfg.get("MEMORY_WARNING_THRESHOLD", 1200)
                 if memory_mb > warning_threshold:
                     logger.warning(f"High memory usage: {memory_mb:.1f}MB")
-                    reclaimed_mb = _reclaim_memory(current_cfg)
+                    reclaimed_mb = _reclaim_memory()
                     if reclaimed_mb > 0:
                         logger.info(
                             "healthcheck.memory_reclaim | reclaimed_mb=%.1f",

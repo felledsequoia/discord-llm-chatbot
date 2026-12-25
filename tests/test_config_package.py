@@ -286,11 +286,9 @@ EXPECTED_CONFIG_KEYS = {
     # Vision
     "VISION_ENABLED",
     "VISION_T2I_ENABLED",
-    # TTS / STT
+    # TTS
     "TTS_BACKEND",
     "TTS_VOICE",
-    "STT_ENGINE",
-    "WHISPER_MODEL_SIZE",
     # Prompts
     "PROMPT_FILE",
     "VL_PROMPT_FILE",

@@ -140,19 +140,18 @@
 | `MEMORY_DISTILLER_MAX_MEMORIES_PER_WINDOW` | `—` | Configuration for memory distiller max memories per window. |
 | `MEMORY_DISTILLER_MIN_CONFIDENCE` | `—` | Configuration for memory distiller min confidence. |
 | `MEMORY_DISTILLER_WINDOW_MESSAGES` | `—` | Configuration for memory distiller window messages. |
-| `MEMORY_EVICT_STT_CACHE_ON_WARNING` | `true` | downgrade. Set false if you'd rather keep them warm at the cost of memory. |
 | `MEMORY_PROFILE_EXTRACT_ENABLED` | `true` | While true, the archive distiller (MEMORY_DISTILLER_ENABLED) stays idle. |
 | `MEMORY_PROFILE_EXTRACT_EVERY` | `10` | Configuration for memory profile extract every. |
 | `MEMORY_PROFILE_IDLE_S` | `900` | Configuration for memory profile idle s. |
 | `MEMORY_PROFILE_MAX_FACTS` | `40` | Configuration for memory profile max facts. |
 | `MEMORY_PROFILE_TIMEOUT_S` | `120` | Timeout for memory profile in seconds. |
 | `MEMORY_PROFILE_TTL_DAYS` | `0` | Days before a learned fact expires; 0 = never (default) |
-| `MEMORY_WARNING_THRESHOLD` | `1200` | text-only deployment, raise it if you run multiple large STT models. |
+| `MEMORY_WARNING_THRESHOLD` | `1200` | MB of memory above which the health check warns and frees what it can. Speech recognition does not count. |
 | `MEM_FETCH_TIMEOUT_S` | `—` | Timeout for mem fetch in seconds. |
 | `MEM_LOG_SUBSYS` | `mem.ctx` | Configuration for mem log subsys. |
 | `MEM_MAX_AGE_MIN` | `—` | Configuration for mem max age min. |
 | `MEM_MAX_CHARS` | `—` | Configuration for mem max chars. |
-| `MODEL_IDLE_UNLOAD_SECONDS` | `900` | while idle; next STT/TTS request reloads in a few seconds. 0 disables. |
+| `MODEL_IDLE_UNLOAD_SECONDS` | `900` | End the speech process and the Pocket TTS server after this many seconds without use. 0 disables. |
 | `MULTIMODAL_PER_ITEM_BUDGET` | `45.0` | Configuration for multimodal per item budget. |
 | `MULTIMODAL_TOTAL_BUDGET_S` | `—` | Configuration for multimodal total budget s. |
 | `NEWS_DIGEST_COOLDOWN_S` | `30.0` | Per-user throttle on the ambient trigger |
@@ -291,25 +290,9 @@
 | `STREAMING_ENABLE_TEXT` | `false` | true enables cards for pure text flows (default false) |
 | `STREAMING_MAX_STEPS` | `8` | Configuration for streaming max steps. |
 | `STREAMING_TICK_MS` | `750` | Configuration for streaming tick ms. |
-| `STT_CACHE_DIR` | `stt/cache` | Directory for stt cache. |
-| `STT_CLIP_LONG_MEDIA` | `true` | Configuration for stt clip long media. |
-| `STT_COMPUTE_TYPE` | `int8` | Configuration for stt compute type. |
-| `STT_DIRECT_DEMUX_ENABLED` | `true` | instead of downloading the whole video |
-| `STT_ENGINE` | `faster-whisper` | Configuration for stt engine. |
-| `STT_FFMPEG_STALL_S` | `30` | Kill ffmpeg after this many seconds with no new PCM (consumer backpressure does not count) |
-| `STT_FFPROBE_TIMEOUT_S` | `20` | ffprobe header probe bound (seconds); on timeout the download duration is used |
-| `STT_INIT_TIMEOUT` | `8` | Timeout for stt init in seconds. |
-| `STT_LOCAL_ONLY` | `0` | Configuration for stt local only. |
-| `STT_MAX_RAM_MB` | `—` | Configuration for stt max ram mb. |
-| `STT_MEMORY_ABORT_THRESHOLD_MB` | `900` | partial transcript rather than continuing to completion. (bot/hear.py) |
-| `STT_MEMORY_GROWTH_FLOOR_MB` | `256` | the threshold aborts every job spuriously. (bot/hear.py) |
-| `STT_MODEL_CACHE_MAX` | `2` | Each additional cached variant pins tens-to-hundreds of MB. (bot/stt.py) |
-| `STT_MULTIMODAL_FALLBACK_ENABLED` | `false` | Enable multimodal fallback when primary STT fails |
-| `STT_MULTIMODAL_FALLBACK_MAX_RETRIES` | `1` | Maximum retry attempts for multimodal fallback |
-| `STT_MULTIMODAL_FALLBACK_MIN_CONFIDENCE` | `0.5` | Minimum confidence threshold for fallback results (0.0-1.0) |
-| `STT_MULTIMODAL_FALLBACK_MODELS` | `allenai/molmo-2-8b:free,nvidia/nemotron-nano-12b-v2-vl:free` | Models must be different from vision models and capable of audio processing |
-| `STT_MULTIMODAL_FALLBACK_TIMEOUT_S` | `30.0` | Timeout for multimodal fallback API calls (seconds) |
-| `STT_WARM_LOAD` | `0` | Configuration for stt warm load. |
+| `STT_CACHE_DIR` | `stt/cache` | Where the speech models are (1.1 GB). |
+| `STT_CLIP_LONG_MEDIA` | `true` | Transcribe the first VIDEO_MAX_DURATION seconds of a longer video; false = refuse it. |
+| `STT_DIRECT_DEMUX_ENABLED` | `true` | Copy only the sound from plain video addresses instead of downloading the whole video. |
 | `SYND_DEBUG_MEDIA_PICK` | `0` | Configuration for synd debug media pick. |
 | `SYND_INCLUDE_QUOTED_MEDIA` | `true` | Configuration for synd include quoted media. |
 | `TEMPERATURE` | `0.2` | Configuration for temperature. |
@@ -362,7 +345,7 @@
 | `VIDEO_COOKIES_FROM_BROWSER` | `—` | Configuration for video cookies from browser. |
 | `VIDEO_COOKIES_SITES` | `tiktok` | Configuration for video cookies sites. |
 | `VIDEO_MAX_CONCURRENT` | `3` | Configuration for video max concurrent. |
-| `VIDEO_MAX_DURATION` | `600` | Configuration for video max duration. |
+| `VIDEO_MAX_DURATION` | `600` | Seconds of a video that are transcribed. |
 | `VIDEO_MAX_DURATION_YOUTUBE` | `3600` | Configuration for video max duration youtube. |
 | `VIDEO_STILL_VL_ENABLED` | `true` | and describe it via the VL flow, so replies use audio + visual context. [PA] |
 | `VISION_ALLOWED_PROVIDERS` | `cloudflare,hfspace,together,novita,notsobot` | Comma-separated list of allowed providers |
@@ -450,7 +433,6 @@
 | `WEBEX_TIER_D_TIMEOUT_S` | `90` | Timeout for webex tier d in seconds. |
 | `WEBEX_WAYBACK_TIMEOUT_S` | `10.0` | Timeout for webex wayback in seconds. |
 | `WEB_EXTRACT_TIMEOUT_S` | `30.0` | Timeout for web extract in seconds. |
-| `WHISPER_MODEL_SIZE` | `base` | Configuration for whisper model size. |
 | `X_API_ALLOW_FALLBACK_ON_5XX` | `true` | Allow generic extraction fallback on 5xx/429 |
 | `X_API_BEARER_TOKEN` | `—` | API setting for x bearer token. |
 | `X_API_ENABLED` | `false` | Enable X API integration (requires bearer token) |

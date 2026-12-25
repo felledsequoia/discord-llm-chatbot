@@ -29,8 +29,6 @@ async def test_watch_reads_the_cache_unless_forced(monkeypatch, options: str, fo
         "source": "youtube",
         "uploader": "Somebody",
         "original_duration_s": 10.0,
-        "processed_duration_s": 8.0,
-        "speedup_factor": 1.25,
         "cache_hit": False,
         "timestamp": "2026-12-25T00:00:00+00:00",
     }

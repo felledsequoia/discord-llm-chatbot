@@ -6,9 +6,8 @@ no audio-only rendition, so the old path downloaded the whole file: 95 MB of
 index over HTTP range requests and copies just the audio packets. Measured on
 the NAS for that clip: 5.5 s and 3.6 MB, against 27 s and 95 MB before.
 
-ffmpeg prints the container duration as soon as it has read the index, so
-``on_duration`` fires within a second or two of the start. The caller uses it
-to load the right whisper model while the audio is still downloading.
+ffmpeg prints the container duration as soon as it has read the index, so a video
+that is too long is refused within a second or two.
 """
 
 from __future__ import annotations
@@ -21,12 +20,8 @@ import shutil
 from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING
 
 from .ffmpeg_runtime import ffmpeg_candidates_from_env
-
-if TYPE_CHECKING:
-    from collections.abc import Callable
 
 # source extension -> (output extension, ffmpeg muxer). AAC copies cleanly into
 # mp4; webm carries opus/vorbis, which matroska takes without re-encoding.
@@ -135,12 +130,11 @@ def parse_duration(line: str) -> float | None:
 
 
 class _StderrWatch:
-    """Reads ffmpeg stderr by line: keeps a tail, reports the duration once."""
+    """Reads ffmpeg stderr by line: keeps a tail, notes the duration."""
 
-    def __init__(self, on_duration: Callable[[float], None] | None, max_duration_s: float | None) -> None:
+    def __init__(self, max_duration_s: float | None) -> None:
         self.duration_s = 0.0
         self.tail: deque[str] = deque(maxlen=_STDERR_TAIL_LINES)
-        self._on_duration = on_duration
         self._max = max_duration_s
 
     def feed(self, line: str) -> None:
@@ -153,9 +147,6 @@ class _StderrWatch:
         self.duration_s = duration
         if self._max and duration > self._max:
             raise MediaTooLongError(duration, self._max)
-        if self._on_duration is not None:
-            with contextlib.suppress(Exception):
-                self._on_duration(duration)
 
     async def run(self, stream: asyncio.StreamReader) -> None:
         async for raw in stream:
@@ -183,7 +174,6 @@ async def demux_audio(
     *,
     ext: str,
     timeout_s: float,
-    on_duration: Callable[[float], None] | None = None,
     max_duration_s: float | None = None,
     clip_s: float | None = None,
 ) -> DemuxResult:
@@ -200,7 +190,7 @@ async def demux_audio(
     if clip_s:
         cmd = with_clip(cmd, clip_s)
     proc = await asyncio.create_subprocess_exec(*cmd, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE)
-    watch = _StderrWatch(on_duration, max_duration_s)
+    watch = _StderrWatch(max_duration_s)
     try:
         await asyncio.wait_for(asyncio.gather(watch.run(proc.stderr), proc.wait()), timeout=timeout_s)
     except TimeoutError as exc:

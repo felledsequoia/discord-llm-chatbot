@@ -14,9 +14,8 @@
 | `PROMPT_FILE` | Yes | — | `prompts/prompt.txt` | Path to system prompt file | Sensitive |
 | `VL_PROMPT_FILE` | Yes | — | `prompts/vl-prompt.txt` | Vision prompt file | Sensitive |
 | `LOG_LEVEL` | No | `INFO` | `DEBUG` | Logging verbosity | Non-sensitive |
-| `VIDEO_MAX_DURATION` | No | `600` | `900` | Max video length in seconds | Non-sensitive |
+| `VIDEO_MAX_DURATION` | No | `600` | `900` | Seconds of a video that are transcribed; the rest is left out | Non-sensitive |
 | `VIDEO_MAX_CONCURRENT` | No | `3` | `5` | Max concurrent URL downloads | Non-sensitive |
-| `VIDEO_SPEEDUP` | No | `1.5` | `1.25` | Audio atempo applied during processing | Non-sensitive |
 | `VIDEO_CACHE_DIR` | No | `cache/video_audio` | `/mnt/cache/video_audio` | Cache directory for processed audio | Non-sensitive |
 | `VIDEO_CACHE_EXPIRY_DAYS` | No | `7` | `3` | Days before cached entries expire | Non-sensitive |
 | `VIDEO_COOKIES_FROM_BROWSER` | No | — | `firefox:default-release` | Pass browser cookies to yt-dlp (preferred). Enables access to TikTok age/region gated posts. | Sensitive |

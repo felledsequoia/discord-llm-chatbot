@@ -35,7 +35,6 @@ bot/main.py:run_bot()                       # Entry point (line 124)
 ### Key: LLMBot.setup_hook() (runs BEFORE on_ready, after Discord connects)
 ```
 bot/core/bot.py:setup_hook()  (line 447)
-  ├─ torch_compat shim (deferred)
   ├─ _install_public_output_safety_hooks()   # Patches discord.abc.Messageable.send, Message.reply/edit, etc.
   ├─ self.message_processor = MessageProcessor(self)
   ├─ PrometheusMetrics init (lines 476-493)

@@ -89,7 +89,7 @@ async def test_status_reports_what_is_really_running(operator_cog, mock_ctx, mon
     assert "cloudflare" in fields["Vision"]
     assert "1 memories" in fields["Memory"]
     assert "disabled" in fields["RAG"]
-    assert "model=" in fields["STT"] and "unknown" not in fields["STT"]
+    assert "loads when needed" in fields["STT"]
     assert "engine=edge" in fields["TTS"]
     assert fields["Running jobs"] == "1"
     assert "memory DB: " in fields["Storage"]

@@ -13,9 +13,7 @@ import shutil
 import tempfile
 import time
 import urllib.request
-from collections.abc import Callable
-from contextvars import ContextVar
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -26,6 +24,7 @@ from . import ytdlp_probe_cache
 from .config import load_config
 from .exceptions import InferenceError
 from .stt_pipeline.direct_demux import DemuxError, MediaTooLongError, NoAudioTrackError, demux_audio, demux_target, find_ffmpeg_bin
+from .stt_pipeline.helper import speech
 from .time_budget import remaining_seconds
 from .utils.external_api import _is_private_hostname
 from .utils.logging import get_logger
@@ -35,9 +34,8 @@ logger = get_logger(__name__)
 
 # Configuration from environment
 MAX_DURATION_SECONDS = int(os.getenv("VIDEO_MAX_DURATION", "600"))  # 10 minutes default
-# YouTube is streamable/low-risk and has transcript-first paths (summarize CLI,
-# caption resolver) that handle arbitrary lengths without touching the audio
-# download path. A long YouTube that falls through to audio decode should not be
+# YouTube is streamable/low-risk, and its captions are taken at any length without
+# touching the audio download path. A long YouTube that falls through to audio decode should not be
 # rejected by the 10m audio cap. Raise/disable with VIDEO_MAX_DURATION_YOUTUBE
 # (0 disables the ceiling entirely for YouTube). [REH][IV]
 MAX_DURATION_SECONDS_YOUTUBE = int(os.getenv("VIDEO_MAX_DURATION_YOUTUBE", "3600"))  # 1h default
@@ -51,20 +49,6 @@ CACHE_EXPIRY_DAYS = int(os.getenv("VIDEO_CACHE_EXPIRY_DAYS", "7"))
 # Direct video URLs (video.twimg.com/...mp4): copy only the audio track with
 # ffmpeg instead of downloading the whole video. [PA]
 DIRECT_DEMUX_ENABLED = os.getenv("STT_DIRECT_DEMUX_ENABLED", "true").strip().lower() not in ("0", "false", "no", "off")
-
-# Set by the STT entrypoint for the length of one job: called with the media
-# duration as soon as ingest knows it, so the whisper model can load while the
-# audio is still downloading. [PA]
-DURATION_HINT: ContextVar[Callable[[float], None] | None] = ContextVar("stt_duration_hint", default=None)
-
-
-def _emit_duration_hint(duration_s: float | None) -> None:
-    callback = DURATION_HINT.get()
-    if callback is None or not duration_s or duration_s <= 0:
-        return
-    with contextlib.suppress(Exception):
-        callback(float(duration_s))
-
 
 # Optional cookies support for yt-dlp to access age/region gated content (e.g., TikTok)
 # Provide one of:
@@ -378,27 +362,6 @@ class DownloadedAudio:
     # Remote video URL for the VL still frame when raw_path is audio only
     # (direct demux). None when raw_path itself is the video. [PA]
     still_source: str | None = None
-
-
-@dataclass
-class ProcessedAudio:
-    """Backward-compatible audio artifact shape for legacy tests/callers. [CA][REH].
-
-    NOTE: The current STT pipeline consumes DownloadedAudio + preprocess stage.
-    This shim exists to keep older imports from breaking.
-    """
-
-    audio_path: Path
-    metadata: VideoMetadata
-    processed_duration_seconds: float = 0.0
-    speedup_factor: float = 1.0
-    cache_hit: bool = False
-    timestamp: datetime = field(default_factory=lambda: datetime.now(UTC))
-    demux_fallback: bool = False
-
-    @property
-    def raw_path(self) -> Path:
-        return self.audio_path
 
 
 def _put_in_cache(download: Path, target: Path) -> None:
@@ -1264,9 +1227,8 @@ class VideoIngestionManager:
             fmt_id = str(selected.get("format_id") or selected.get("format"))
             ext = (selected.get("ext") or "m4a").lower()
             duration = float(metadata.get("duration") or 0.0)
-            # YouTube transcript-first paths (summarize CLI, caption resolver in
-            # hear.py) already handle arbitrary lengths before this gate runs.
-            # Even when they miss and we fall through to audio decode, YouTube is
+            # Captions (hear.py) were asked for before this gate runs, at any length.
+            # Even when there are none and we fall through to audio decode, YouTube is
             # streamable and low-risk, so it gets a much higher ceiling than the
             # 10m audio cap that applies to TikTok / direct-media URLs. [REH][IV]
             is_youtube = expected_extractor == "youtube"
@@ -1278,7 +1240,7 @@ class VideoIngestionManager:
                     raise VideoIngestError(msg)
                 clipped_from, duration = duration, float(duration_ceiling)
                 logger.info("stt.clip full_s=%.1f clip_s=%.0f url=%s", clipped_from, duration, url_no_fragment[:80])
-            _emit_duration_hint(duration)
+            speech.wake()  # only now: 26 of 47 links live had no video, and the model takes 1 GB
             title = metadata.get("title", "Unknown Title")
             uploader = metadata.get("uploader", "Unknown")
             upload_date = metadata.get("upload_date", "")
@@ -1459,6 +1421,7 @@ class VideoIngestionManager:
         force_refresh: bool,
         timeout_s: float,
     ) -> DownloadedAudio:
+        speech.wake()
         ext = Path(parsed.path).suffix.lstrip(".") or "mp4"
         if self._direct_demux_applies(parsed):
             demuxed = await self._direct_demux(original_url, media_url, parsed, force_refresh, timeout_s)
@@ -1472,7 +1435,6 @@ class VideoIngestionManager:
             if cache_entry:
                 entry, raw_path = cache_entry
                 stat_size = raw_path.stat().st_size
-                _emit_duration_hint(entry.get("duration_seconds"))
                 logger.info(
                     "cache.hit stage=download key=%s ext=%s size=%s",
                     download_key[:12],
@@ -1584,7 +1546,6 @@ class VideoIngestionManager:
         cached = None if force_refresh else self._get_cache_entry(download_key)
         if cached:
             entry, raw_path = cached
-            _emit_duration_hint(entry.get("duration_seconds"))
             logger.info("cache.hit stage=download key=%s ext=%s size=%s", download_key[:12], out_ext, raw_path.stat().st_size)
             return self._demuxed_audio(original_url=original_url, media_url=media_url, parsed=parsed, entry={**entry, "download_key": download_key}, raw_path=raw_path, cache_hit=True)
         raw_path = self.cache_dir / f"{download_key}.{out_ext}"
@@ -1593,7 +1554,7 @@ class VideoIngestionManager:
         clip_s = float(MAX_DURATION_SECONDS) if (CLIP_LONG_MEDIA and MAX_DURATION_SECONDS) else None
         limits: dict[str, Any] = {"clip_s": clip_s} if clip_s else {"max_duration_s": MAX_DURATION_SECONDS or None}
         try:
-            result = await demux_audio(media_url, raw_path, ext=Path(parsed.path).suffix, timeout_s=timeout_s, on_duration=lambda d: _emit_duration_hint(min(d, clip_s or d)), **limits)
+            result = await demux_audio(media_url, raw_path, ext=Path(parsed.path).suffix, timeout_s=timeout_s, **limits)
         except MediaTooLongError as exc:
             raw_path.unlink(missing_ok=True)
             msg = f"Video too long: {exc.duration_s:.1f}s (max {MAX_DURATION_SECONDS}s)"

@@ -74,7 +74,6 @@ class ConfigCommands(commands.Cog):
                 "OPENAI_TEXT_MODEL",
                 "OLLAMA_MODEL",
                 "TTS_BACKEND",
-                "STT_ENGINE",
                 "LOG_LEVEL",
                 "MAX_SERVER_MEMORY",
                 "HISTORY_WINDOW",

@@ -24,7 +24,7 @@ This document summarizes the surgical router changes for X/Twitter items. No pub
 
 ## Budgets and Timeouts
 - Detection step time‑boxed by `X_SYNDICATION_TIMEOUT_S` (default 3s).
-- STT bounded by `X_STT_TIMEOUT_S` (default 60s). On timeout → degrade to text.
+- STT bounded by the video's length (plus 45 s, at least 120 s), or by `X_STT_TIMEOUT_S` when that is set. On timeout → the words heard so far; without any → degrade to text.
 - Multimodal total budget is unchanged and still enforced with `MULTIMODAL_TOTAL_BUDGET_S` (default 240s).
 
 ## Listener Gating and Dedupe
@@ -58,6 +58,6 @@ Per `msg_id`, the router emits at most one of each of these markers:
 
 ## Config Keys
 - `X_SYNDICATION_TIMEOUT_S` — detection step timeout (default 3.0s)
-- `X_STT_TIMEOUT_S` — STT timeout (default 60.0s)
+- `X_STT_TIMEOUT_S` — fixed STT timeout (not set: by the video's length)
 - `MULTIMODAL_TOTAL_BUDGET_S` — overall router budget (default 240.0s)
 

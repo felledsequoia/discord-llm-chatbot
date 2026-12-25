@@ -377,11 +377,6 @@ class Janitor:
             # STT_CACHE_DIR is not here on purpose: it holds the speech models, not a cache.
             # A 24 h limit deleted them a day after each download, so 7 of 16 loads in 3
             # weeks waited 6 to 10 s for a new copy instead of 1 s. [PA]
-            "stt_pcm": DirectoryPolicy(
-                path=Path("cache/stt_pcm"),
-                age_ttl_hours=12,
-                size_cap_mb=768,
-            ),
             "stt_transcripts": DirectoryPolicy(
                 path=Path("cache/stt_transcripts"),
                 age_ttl_hours=48,

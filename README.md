@@ -5,7 +5,7 @@
 
 **Production-ready Discord bot** that blends chat, search/RAG, and multimodal (vision, OCR, TTS/STT). Built on `discord.py 2.x` with robust routing, retries, structured logs, and optional Prometheus metrics.
 
-> Text via OpenAI/OpenRouter, **NVIDIA NIM**, or local Ollama. RAG via ChromaDB. Vision generation via Together/Novita (NVIDIA text-to-image only). STT via faster-whisper/whispercpp. TTS via Kyutai Pocket TTS. OCR via PyMuPDF + Tesseract. Server Archive via SQLite. Admin alerts, config hot-reload, voice publishing, and syndication-based X/Twitter text extraction. Free-tier vision-*understanding* and text fallback ladders self-heal via OpenRouter model auto-discovery (liveness-probed, quarantined, ranked by parameter size) — this is separate from image *generation/editing*, which OpenRouter cannot currently do for free (see note below).
+> Text via OpenAI/OpenRouter, **NVIDIA NIM**, or local Ollama. RAG via ChromaDB. Vision generation via Together/Novita (NVIDIA text-to-image only). STT via NVIDIA Parakeet on your own machine, with Whisper for the languages it does not know. TTS via Kyutai Pocket TTS. OCR via PyMuPDF + Tesseract. Server Archive via SQLite. Admin alerts, config hot-reload, voice publishing, and syndication-based X/Twitter text extraction. Free-tier vision-*understanding* and text fallback ladders self-heal via OpenRouter model auto-discovery (liveness-probed, quarantined, ranked by parameter size) — this is separate from image *generation/editing*, which OpenRouter cannot currently do for free (see note below).
 
 ---
 
@@ -20,7 +20,7 @@
 * **Multimodal Input**
   * Sequential multimodal processing: extracts ALL attachments, URLs, and embeds in message order.
   * **Images** → Vision/VL models (see.py) for evidence extraction.
-  * **Video/Audio** → STT pipeline (yt-dlp + ffmpeg + faster-whisper/whispercpp, or YouTube transcript-first).
+  * **Video/Audio** → STT pipeline (YouTube's own captions, or yt-dlp + ffmpeg + Parakeet).
   * **PDFs** → PyMuPDF text extraction + Tesseract OCR fallback.
   * **Documents** → docx/txt ingestion.
   * **URLs** → Web extraction, X/Twitter syndication (fxtwitter/vxtwitter), screenshot fallback.
@@ -36,7 +36,7 @@
   * Conversational editing: mention the bot with `edit: <prompt>` (or reply to an image) — orchestrator/safety/budget path (Together/Novita only), with the `-seed`/`-steps`/`-strength`/`-guidance`/`-negative`/`-provider`/`-use` flags.
 * **Voice & Speech**
   * **TTS** via [Kyutai Pocket TTS](docs/TTS_SETUP.md): local, on the CPU, as a server in its own environment.
-  * **STT** orchestrator with multi-provider support (local whisper cascade, caching, confidence thresholds).
+  * **STT** in a process of its own: it starts when there is something to hear, and ends when idle. A long video that runs out of time gives the words heard so far. See [docs/VIDEO_INGESTION.md](docs/VIDEO_INGESTION.md).
   * **Native voice publishing** for Discord voice channels.
 * **Memory & Archival**
   * Persistent user/server profiles with auto-save.
@@ -137,7 +137,7 @@ flowchart TD
     II_URL --> URL_CLASS["url_classifier → classified: twitter/video/general"]
     URL_CLASS --> X_ROUTE["x_routing: syndication probe → oembed → raw fetch"]
     X_ROUTE --> X_UNROLL["x_thread: the thread around the post"]
-    URL_CLASS --> VIDEO_ROUTE["video_ingest → yt-dlp → ffmpeg → whisper"]
+    URL_CLASS --> VIDEO_ROUTE["video_ingest → yt-dlp → speech process"]
     URL_CLASS --> WEB_ROUTE["web_extractor (Playwright/curl)"]
     URL_CLASS --> SS_ROUTE["screenshot → playwright_remote (PW_SERVER_URL)"]
 
@@ -150,14 +150,13 @@ flowchart TD
     SS_ROUTE --> EVID
     HANDLE_DOC --> EVID
 
-    subgraph STTPipeline["STT Pipeline (multi-provider)"]
+    subgraph STTPipeline["STT Pipeline"]
         YTF["YouTube transcript-first (fast path)"]
         YTDLP["yt-dlp download"]
-        FFMPEG["ffmpeg preprocess (speedup, trim)"]
-        LWHISPER["LocalWhisper (faster-whisper)"]
-        CACHED_STT["single-flight cache (TTL)"]
+        SPEECH["speech process: ffmpeg → Parakeet, or Whisper"]
+        CACHED_STT["single-flight cache (2 days)"]
         YTF -->|hit| CACHED_STT
-        YTF -->|miss| YTDLP --> FFMPEG --> LWHISPER --> CACHED_STT
+        YTF -->|miss| YTDLP --> SPEECH --> CACHED_STT
         CACHED_STT --> EVID
     end
 
@@ -329,8 +328,7 @@ flowchart TD
     TF --> CTXSTORE
     YTF --> CACHE_STT_FILES
     YTDLP --> CACHE_STT_FILES
-    FFMPEG --> CACHE_STT_FILES
-    STT_ORCH --> CACHE_STT_FILES
+    CACHED_STT --> CACHE_STT_FILES
     BOT --> PROF
     VO --> VDATA
     RICH --> JSONL
@@ -444,7 +442,7 @@ uv run python -m bot.main
 
 * **OCR/PDF**: Tesseract (`tesseract`, language packs), PyMuPDF.
 * **Tier-B Web**: Playwright Chromium (auto-installed on first run or `uv run playwright install chromium`).
-* **STT**: `ffmpeg` recommended for robust media handling.
+* **STT**: `ffmpeg`, 1.1 GB of disk space for the models and 1 to 2 GB of memory while it listens.
 * **TTS**: Pocket TTS in its own environment, see [docs/TTS_SETUP.md](docs/TTS_SETUP.md).
 * **Voice**: Discord voice channel permissions for native voice publishing.
 

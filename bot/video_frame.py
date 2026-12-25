@@ -36,10 +36,9 @@ STILL_VL_PROMPT = "This is a single still frame captured from a video. Describe 
 
 
 def _ffmpeg_bin() -> str:
-    """Reuse the STT pipeline's probed ffmpeg binary (AAC-capable). [REH]"""
-    from bot.hear import _resolve_ffmpeg_bin
+    from bot.stt_pipeline.ffmpeg_runtime import resolve_ffmpeg_bin
 
-    return _resolve_ffmpeg_bin()
+    return resolve_ffmpeg_bin()
 
 
 VideoSource = Path | str

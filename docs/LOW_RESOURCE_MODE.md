@@ -27,7 +27,6 @@ can be overridden by its own explicit environment variable.
 | `VL_MAX_IMAGES` | 5 | 2 |
 | `VL_MAX_IMAGE_DIMENSION` | 2048 | 1024 |
 | `VISION_LOW_RESOURCE_RETRIES` | 3 | 2 |
-| `STT_MAX_AUDIO_DURATION_S` | 300 | 60 |
 
 ## Thread caps
 

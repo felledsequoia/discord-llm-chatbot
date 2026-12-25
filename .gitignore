@@ -166,7 +166,6 @@ chroma_db/**/*.sqlite3
 *.sqlite3
 *.sqlite3-wal
 *.sqlite3-shm
-cache/stt_pcm/*
 cache/stt_transcripts/*
 .kokoro_espeak_tmp/*
 CLAUDE.md

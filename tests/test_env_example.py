@@ -76,7 +76,7 @@ def test_the_loader_knows_every_setting_the_code_asks_for() -> None:
 def test_a_setting_counts_only_as_what_it_is(text, values) -> None:
     """Zero hours between two clean-ups is a loop that never rests; "off" for them is a slip of the pen."""
     config = _loaded(text)
-    assert [config[name] for name in ("CLEANUP_INTERVAL_HOURS", "VIDEO_SPEEDUP", "TTS_ENABLE") if name in config] == values
+    assert [config[name] for name in ("CLEANUP_INTERVAL_HOURS", "DISCORD_LINK_TIMEOUT_S", "TTS_ENABLE") if name in config] == values
 
 
 def test_the_owners_limits_for_linked_messages_count() -> None:

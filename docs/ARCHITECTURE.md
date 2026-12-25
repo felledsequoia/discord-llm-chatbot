@@ -23,7 +23,7 @@ Discord events (messages, interactions) flow through the following layers:
 | `bot/router.py` | Router | Event routing to handlers (URL, media, vision, text) |
 | `bot/commands/` | Command cogs | Admin, archive, config, memory, TTS, RAG, context operators |
 | `bot/openai_backend.py` | Text backend | OpenRouter/OpenAI-compatible text generation, fallback ladder |
-| `bot/hear.py` | STT | Speech-to-text with Whisper, chunk ordering, RAM guard |
+| `bot/hear.py`, `bot/stt_pipeline/` | STT | Speech-to-text in a process of its own, see [VIDEO_INGESTION.md](VIDEO_INGESTION.md) |
 | `bot/tts/` | TTS | Text-to-speech through a local Pocket TTS server |
 | `bot/vision/` | Vision | Image/video analysis via Together.ai, Novita.ai, OpenRouter |
 | `bot/memory/` | Memory | User/server memory, context management, persistence |
@@ -59,7 +59,7 @@ Discord events (messages, interactions) flow through the following layers:
 ### Provider Fallback Ladders
 - **Text (via `bot/openai_backend.py`)**: OpenRouter model ladder (configurable via `TEXT_FALLBACK_MODELS` and `TEXT_FALLBACK_TIMEOUTS`) → retry with backoff
 - **Vision (via `bot/vision/unified_adapter.py`)**: Together.ai → Novita.ai → OpenRouter → fallback providers
-- **STT (via `bot/hear.py`)**: Whisper models (configurable by duration) → RAM guard protection
+- **STT (via `bot/hear.py`)**: YouTube captions → Parakeet → Whisper for languages Parakeet does not know
 - **TTS (via `bot/tts/`)**: Pocket TTS server, started on first use
 
 ## Degraded Mode Behavior
@@ -131,7 +131,6 @@ Centralized permission checks in `bot/core/permissions.py`:
 | `VISION_API_KEY` | Vision provider API key (Together/Novita) |
 | `VISION_ALLOWED_PROVIDERS` | Comma-separated: `together,novita,openrouter` |
 | `VISION_FALLBACK_MODELS` | Fallback model ladder for vision |
-| `STT_ENGINE` | STT engine selection (`whisper`, `faster_whisper`) |
 | `TTS_ENGINE` | TTS engine selection (`pocket`, `stub`) |
 | `ENABLE_RAG` | Enable/disable RAG system |
 | `RAG_DB_PATH` | Folder of the ChromaDB index |
@@ -227,7 +226,7 @@ X/Twitter (twitter.com, x.com, fxtwitter.com, vxtwitter.com) URL routing has its
 
 - **Syndication cache** (`_syn_cache` + `_syn_locks`) to avoid redundant API calls for the same tweet.
 - **X API client** (`bot/x_api_client.py`) for direct tweet data retrieval.
-- **STT pipeline for X video**: X video content goes through Whisper transcribe with its own timeout budget (`X_STT_MIN_TIMEOUT_S` = 120s through `X_STT_MAX_TIMEOUT_S` = 900s, RTF-based calculation).
+- **STT pipeline for X video**: X video content is transcribed with its own time limit (its length plus 45 s, between `X_STT_MIN_TIMEOUT_S` = 120 s and `X_STT_MAX_TIMEOUT_S` = 900 s). When that is over, the words heard so far count.
 - **Frontend URL canonicalization**: fx/vx/vx variants are normalized to canonical x.com/twitcher.com status URLs before processing.
 - **Dedicated helper module**: `bot/router_components/` contains 40+ X-specific functions for URL extraction, oEmbed fallbacks, media resolution, tweet text formatting, and syndication payload building.
 

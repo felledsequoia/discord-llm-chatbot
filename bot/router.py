@@ -200,8 +200,6 @@ if TYPE_CHECKING:
 logger = get_logger(__name__)
 X_STT_PROBE_TIMEOUT_DEFAULT_S = 150.0
 
-_DEFAULT_VIDEO_SPEEDUP = 1.5
-
 X_STT_MIN_TIMEOUT_S = 120.0
 X_TEXT_TIMEOUT_S = 8.0  # tweet text fetch for the video route
 X_POST_TIMEOUT_S = 5.0  # fxtwitter needs about 3.2 s for an X Article it has not cached
@@ -210,7 +208,7 @@ X_STT_MAX_TIMEOUT_S = 900.0
 # Backstop allowance for the download stages, which bound themselves (yt-dlp
 # stage budget ~170 s). [CMV]
 X_STT_DOWNLOAD_ALLOWANCE_S = 180.0
-X_STT_RTF_DEFAULT = 1.6
+X_STT_RTF_DEFAULT = 1.0  # seconds per second of sound; the NAS needs 0.2, and 1 to 2 for languages only Whisper knows
 
 # Multimodal parallelization: bound concurrent per-item processing to avoid
 # unbounded fan-out while collapsing serial per-item latency. Tunable via the
@@ -4322,8 +4320,8 @@ class Router:
                                         reason = "no_formats"
                                     elif "timeout" in es:
                                         reason = "timeout"
-                                    elif "whisper" in es:
-                                        reason = "whisper_error"
+                                    elif "speech recognition" in es:
+                                        reason = "stt_error"
                                 except Exception as exc:  # noqa: BLE001
                                     self.logger.debug(f"error classification failed: {exc}")
                                 if _is_no_audio:
@@ -4776,7 +4774,7 @@ class Router:
         # multimodal results, none of the referenced-message harvest blocks
         # below run -- re-expanding the parent's URLs/embeds/attachments into
         # items is exactly what caused full reprocessing (syndication +
-        # yt-dlp + Whisper + Playwright) of already-transcribed media.
+        # yt-dlp + speech recognition + Playwright) of already-transcribed media.
         # The trigger's own content/attachments are always still collected.
         # [REH]
         skip_ref_harvest = self._reply_reuse_hit(message)
@@ -5898,12 +5896,7 @@ class Router:
             )
             metadata = {}
             if isinstance(result, dict):
-                try:
-                    metadata = result.get("metadata") or {}
-                    if metadata.get("demux_fallback"):
-                        self.logger.info("x.media.demux_fallback used=true")
-                except Exception:  # noqa: BLE001
-                    metadata = {}
+                metadata = result.get("metadata") or {}
 
             transcription: str | None = None
             if isinstance(result, dict):
@@ -5921,14 +5914,7 @@ class Router:
             if transcription:
                 # Add STT context to prevent model saying "I can't process audio"
                 # This tells the model the audio was already transcribed and to use the transcript
-                stt_context = (
-                    f"[STT TRANSCRIPT | source={url} | "
-                    f"language={metadata.get('language', 'auto-detected')}]\n\n"
-                    f"The following is a transcript of audio/video content. "
-                    f"Use this transcript as the source material. \n\n"
-                    f"TRANSCRIPT:\n{transcription}\n\n"
-                    f"[END TRANSCRIPT]"
-                )
+                stt_context = f"[STT TRANSCRIPT | source={url}]\n\nThe following is a transcript of audio/video content. Use this transcript as the source material. \n\nTRANSCRIPT:\n{transcription}\n\n[END TRANSCRIPT]"
                 if is_twitter:
                     return await self._format_x_with_resolved_base_text(
                         url=url,
@@ -6510,8 +6496,8 @@ class Router:
             # Per-operation time budgets and bounded-wait helper [PA][REH][RAT]
             cfg = self.config
             try:
-                # 150s: a 10-min clip takes ~83s on the NAS (yt-dlp ~5s + whisper ~78s);
-                # 60s timed out every video over ~7 min. Leaves ~85s of the 240s reply budget. [REH]
+                # 150s: a 10-min clip takes ~117s on the NAS (yt-dlp ~5s + listening ~112s), and what
+                # was heard by then counts. Leaves ~85s of the 240s reply budget. [REH]
                 x_stt_probe_timeout = float(cfg.get("X_STT_PROBE_TIMEOUT_S", X_STT_PROBE_TIMEOUT_DEFAULT_S))
             except Exception:  # noqa: BLE001
                 x_stt_probe_timeout = X_STT_PROBE_TIMEOUT_DEFAULT_S
@@ -6544,7 +6530,11 @@ class Router:
                 """Await coro with a timeout and emit start/ok/timeout/fail breadcrumbs. [REH][PA]."""
                 import time as _t
 
+                from bot.time_budget import clear_deadline, narrow_deadline
+
                 t0 = _t.time()
+                # So that listening to a long video ends before this does, with what it heard. [REH]
+                token = narrow_deadline(timeout_s)
                 with suppress(Exception):
                     self.logger.debug(
                         f"{tag}.start",
@@ -6603,6 +6593,8 @@ class Router:
                     except Exception as exc:  # noqa: BLE001
                         self.logger.debug(f"{tag}.fail logging failed: {exc}")
                     return None, "error"
+                finally:
+                    clear_deadline(token)
 
             # Syndication-first for Twitter/X posts (API as last resort) [CA][SFT]
             if self._is_twitter_url(url):
@@ -8082,8 +8074,8 @@ class Router:
     def _x_stt_timeout_for(self, dur: Any) -> float:
         """X video transcribe budget for a media duration (seconds; 0/None = unknown). [REH]
 
-        X_STT_TIMEOUT_S overrides; else duration / VIDEO_SPEEDUP x X_STT_TIMEOUT_RTF
-        + padding, clamped to [X_STT_MIN_TIMEOUT_S, X_STT_MAX_TIMEOUT_S].
+        X_STT_TIMEOUT_S overrides; else duration x X_STT_TIMEOUT_RTF + padding,
+        clamped to [X_STT_MIN_TIMEOUT_S, X_STT_MAX_TIMEOUT_S].
         """
         override = None
         with suppress(Exception):
@@ -8096,13 +8088,8 @@ class Router:
             stt_rtf = float(self.config.get("X_STT_TIMEOUT_RTF", X_STT_RTF_DEFAULT))
         except Exception:  # noqa: BLE001
             stt_rtf = X_STT_RTF_DEFAULT
-        try:
-            speedup_cfg = float(self.config.get("VIDEO_SPEEDUP", _DEFAULT_VIDEO_SPEEDUP))
-        except Exception:  # noqa: BLE001
-            speedup_cfg = _DEFAULT_VIDEO_SPEEDUP
-        safe_speedup = speedup_cfg if speedup_cfg > 0 else _DEFAULT_VIDEO_SPEEDUP
-        effective_duration = max(float(dur), 0.0) / max(safe_speedup, 0.1) if isinstance(dur, (int, float)) else 0.0
-        computed = max(X_STT_MIN_TIMEOUT_S, effective_duration * stt_rtf + X_STT_PADDING_S)
+        duration = max(float(dur), 0.0) if isinstance(dur, (int, float)) else 0.0
+        computed = max(X_STT_MIN_TIMEOUT_S, duration * stt_rtf + X_STT_PADDING_S)
         return min(computed, X_STT_MAX_TIMEOUT_S)
 
     async def _maybe_video_still_notes(self, stt_res: Any, message: Message) -> str | None:

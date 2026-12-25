@@ -3,7 +3,6 @@
 import asyncio
 from datetime import UTC, datetime
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Never
 from unittest.mock import patch
 
@@ -11,13 +10,9 @@ import pytest
 
 from bot import video_ingest
 
-from bot.exceptions import InferenceError
-from bot.hear import hear_infer_from_url
 from bot.video_ingest import (
-    DownloadedAudio,
     VideoIngestError,
     VideoIngestionManager,
-    VideoMetadata,
 )
 
 # ---------------------------------------------------------------------------
@@ -545,160 +540,6 @@ async def test_vxinstagram_offload_mp4_uses_direct_media_fallback(manager: Video
     assert result.format_id == "direct"
     assert result.ext == "mp4"
     assert result.demux_fallback is True
-
-
-# ---------------------------------------------------------------------------
-# hear_infer_from_url helpers
-# ---------------------------------------------------------------------------
-
-
-@pytest.fixture
-def stub_hear(monkeypatch, tmp_path: Path) -> tuple[SimpleNamespace, DownloadedAudio]:
-    """Stub expensive helpers in bot.hear to make hear_infer_from_url deterministic.
-    Returns the module reference and the DownloadedAudio instance used by fetch stub.
-    """
-    from bot import hear
-
-    audio_path = tmp_path / "audio.wav"
-    audio_path.write_bytes(b"data")
-
-    metadata = VideoMetadata(
-        url="https://youtube.com/watch?v=test",
-        title="Test Video",
-        duration_seconds=120.0,
-        uploader="Test User",
-        upload_date="20240101",
-        source_type="youtube",
-    )
-    download = DownloadedAudio(
-        raw_path=audio_path,
-        metadata=metadata,
-        download_key="key",
-        format_id="140",
-        resolved_url="https://example.com/audio.m4a",
-        content_length=4,
-        cache_hit=False,
-        ext="m4a",
-        timestamp=datetime.now(UTC),
-        demux_fallback=False,
-    )
-
-    # Lightweight RAM guard and job implementations
-    class DummyGuard:
-        def __init__(self, *_args, **_kwargs) -> None:
-            pass
-
-        def check(self, *_args, **_kwargs) -> None:
-            return None
-
-    class DummyJob:
-        def __init__(self, *_args, **_kwargs) -> None:
-            self.download = None
-            self.pre = None
-
-        def register_download(self, download_obj) -> None:
-            self.download = download_obj
-
-        def register_pre(self, pre) -> None:
-            self.pre = pre
-
-        async def finish_success(self, payload):
-            return payload
-
-        async def finish_failure(self, exc) -> Never:
-            raise exc
-
-        async def close(self) -> None:
-            return None
-
-    monkeypatch.setattr(hear, "STTRAMGuard", DummyGuard)
-    monkeypatch.setattr(hear, "STTJob", DummyJob)
-
-    spec = SimpleNamespace(size="base", compute_type="int8")
-    monkeypatch.setattr(
-        hear,
-        "stt_manager",
-        SimpleNamespace(
-            is_available=lambda: True,
-            default_spec=spec,
-            downgrade_spec=lambda _spec: None,
-            cpu_threads=2,
-        ),
-    )
-
-    async def fake_preprocess(source_path, spans, download=None, voice_note=False, ram_guard=None):
-        return SimpleNamespace(
-            source_path=source_path,
-            duration_in=120.0,
-            duration_out=80.0,
-            atempo_applied=True,
-            cache_hit=False,
-            stream=None,
-        )
-
-    async def fake_run_whisper(pre, spans, spec_obj, ram_guard, job=None, language=None):
-        return SimpleNamespace(
-            text="This is the transcribed text",
-            aborted=False,
-            abort_reason="",
-            cache_hit=False,
-            model_spec=spec,
-            chunks=[],
-            confidence=None,
-            confidence_status="unknown",
-            language_detected=None,
-            language_confidence=None,
-        )
-
-    async def fake_fetch(url: str, force_refresh: bool = False):
-        return download
-
-    monkeypatch.setattr(hear, "_preprocess_audio", fake_preprocess)
-    monkeypatch.setattr(hear, "_run_whisper", fake_run_whisper)
-    monkeypatch.setattr(hear, "fetch_and_prepare_url_audio", fake_fetch)
-
-    return hear, download
-
-
-@pytest.mark.asyncio
-async def test_hear_infer_from_url_success(stub_hear) -> None:
-    """hear_infer_from_url should return transcription and metadata when dependencies succeed."""
-    _, download = stub_hear
-    result = await hear_infer_from_url(download.metadata.url)
-
-    assert result["transcription"] == "This is the transcribed text"
-    assert result["metadata"]["source"] == "youtube"
-    assert result["metadata"]["title"] == "Test Video"
-    assert result["metadata"]["cache_hit"] is False
-
-
-@pytest.mark.asyncio
-async def test_hear_infer_from_url_stt_unavailable(monkeypatch, stub_hear) -> None:
-    """If STT is unavailable, the helper should raise a user-facing error."""
-    hear, _ = stub_hear
-    monkeypatch.setattr(
-        hear,
-        "stt_manager",
-        SimpleNamespace(is_available=lambda: False, cpu_threads=2),
-    )
-
-    with pytest.raises(InferenceError, match="STT engine not available"):
-        await hear_infer_from_url("https://youtube.com/watch?v=test")
-
-
-@pytest.mark.asyncio
-async def test_hear_infer_from_url_video_ingest_error(monkeypatch, stub_hear) -> None:
-    """Video ingestion errors should surface as InferenceError for callers."""
-    hear, _ = stub_hear
-
-    async def failing_fetch(url: str, force_refresh: bool = False) -> Never:
-        msg = "download failed"
-        raise VideoIngestError(msg)
-
-    monkeypatch.setattr(hear, "fetch_and_prepare_url_audio", failing_fetch)
-
-    with pytest.raises(InferenceError, match="download failed"):
-        await hear_infer_from_url("https://youtube.com/watch?v=test")
 
 
 if __name__ == "__main__":  # pragma: no cover - convenience for local runs

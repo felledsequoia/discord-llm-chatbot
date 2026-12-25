@@ -474,17 +474,6 @@ class LLMBot(commands.Bot):
 
     async def setup_hook(self) -> None:
         """Asynchronous setup phase for the bot."""
-        # Defer torch_compat shims here so torch is NOT loaded at import time.
-        # Previously this ran in bot/__init__.py, pulling in ~600 modules / ~300 MB RSS
-        # during every import (including tests, config load, etc.). [IV][REH]
-        try:
-            from bot.utils.torch_compat import ensure_reduce_op_alias
-
-            ensure_reduce_op_alias()
-            self.logger.debug("torch compat shim applied")
-        except (ImportError, AttributeError, RuntimeError) as e:
-            self.logger.debug(f"torch compat shim not available (fail-open): {e}")
-
         # Load openai's lazy resource modules off the event loop now, before the
         # gateway connects, so the first LLM call can't stall the heartbeat. [PA]
         try:

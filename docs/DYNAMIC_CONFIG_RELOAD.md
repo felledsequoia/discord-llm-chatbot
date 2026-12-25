@@ -98,7 +98,7 @@ The file watcher monitors `.env` for changes with:
 Most settings take effect immediately upon reload:
 - Model settings (`TEXT_MODEL`, `OPENAI_TEXT_MODEL`, etc.)
 - Memory limits (`MAX_SERVER_MEMORY`, `MEMORY_PROFILE_MAX_FACTS`, etc.)
-- TTS/STT engine settings
+- TTS engine settings
 - Log levels and debug flags
 - API endpoints and configurations
 

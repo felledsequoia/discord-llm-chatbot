@@ -12,7 +12,7 @@
 | `GatewayTimeoutError` | Network issue | Check connectivity and retry |
 | `SSL error` | TLS handshake failed | Ensure system clock is correct and CA certs installed |
 | Docker container can't reach Discord | Host firewall/DNS issue | Verify network access and DNS resolution |
-| STT/TTS errors | Missing system deps (ffmpeg, whisper) | Install required system packages |
+| STT/TTS errors | `ffmpeg` missing, or no room for the speech models (1.1 GB in `stt/cache`) | Install `ffmpeg`, make room; look for `stt.` lines in the log |
 | OCR fails | Tesseract not installed | Install `tesseract` and language packs |
 | `ModuleNotFoundError` | Missing Python dependency | Reinstall requirements |
 | `PlaywrightError` | Browser not installed | `python -m playwright install chromium` |

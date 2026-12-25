@@ -229,7 +229,6 @@ _ONLY_WHEN_SET: dict[str, Callable[[str], Any]] = {
             "PROFILE_AUTOSAVE_INTERVAL",
             "TEXTGEN_TIMEOUT_SECONDS",
             "TEXT_REQUEST_TIMEOUT",
-            "VIDEO_SPEEDUP",
             "VISION_JOB_RETENTION_DAYS",
             "X_API_TIMEOUT_S",
             "X_STT_PROBE_TIMEOUT_S",
@@ -353,9 +352,8 @@ def _build_config(env_getter: Callable[[str, str | None], str | None]) -> dict[s
         "MAX_ATTACHMENT_SIZE_MB": _safe_int(env_getter("MAX_ATTACHMENT_SIZE_MB", None), "25", "MAX_ATTACHMENT_SIZE_MB"),
         # RESOURCE / MEMORY MANAGEMENT — health-check RSS warning + reclaim
         "MEMORY_WARNING_THRESHOLD": _safe_int(env_getter("MEMORY_WARNING_THRESHOLD", None), "1200", "MEMORY_WARNING_THRESHOLD"),
-        "MEMORY_EVICT_STT_CACHE_ON_WARNING": _parse_bool_str(_clean_env_value(env_getter("MEMORY_EVICT_STT_CACHE_ON_WARNING", None)), True),
-        # Unload STT/TTS model weights after this many seconds of no use (0 disables).
-        # Reload on next use costs a few seconds; idle RSS drops by hundreds of MB. [PA]
+        # End the speech process and the TTS server after this many seconds of no use (0 disables).
+        # The next use waits a few seconds more; 1 to 2 GB are free meanwhile. [PA]
         "MODEL_IDLE_UNLOAD_SECONDS": _safe_int(env_getter("MODEL_IDLE_UNLOAD_SECONDS", None), "900", "MODEL_IDLE_UNLOAD_SECONDS"),
         # SILENCE GATE - SPEAK ONLY WHEN SPOKEN TO
         "BOT_SPEAKS_ONLY_WHEN_SPOKEN_TO": _parse_bool_str(_clean_env_value(env_getter("BOT_SPEAKS_ONLY_WHEN_SPOKEN_TO", None)), True),
@@ -410,9 +408,6 @@ def _build_config(env_getter: Callable[[str, str | None], str | None]) -> dict[s
         # PROMPT FILES - CRITICAL FOR MULTIMODAL FUNCTIONALITY
         "PROMPT_FILE": _clean_env_value(env_getter("PROMPT_FILE", None)),
         "VL_PROMPT_FILE": _clean_env_value(env_getter("VL_PROMPT_FILE", None)),
-        # STT SETTINGS
-        "STT_ENGINE": env_getter("STT_ENGINE", "faster-whisper"),
-        "WHISPER_MODEL_SIZE": env_getter("WHISPER_MODEL_SIZE", "medium-int8"),
         # MEMORY SETTINGS
         "MAX_SERVER_MEMORY": _safe_int(env_getter("MAX_SERVER_MEMORY", None), "100", "MAX_SERVER_MEMORY"),
         "PERSISTENT_MEMORY_ENABLE": _parse_bool_str(env_getter("PERSISTENT_MEMORY_ENABLE", None), True),
@@ -858,31 +853,9 @@ def _build_config(env_getter: Callable[[str, str | None], str | None]) -> dict[s
         "IMAGE_MAX_DIMENSION": _low_resource_int("IMAGE_MAX_DIMENSION", 2048, 1024),
         "VL_MAX_IMAGES": _low_resource_int("VL_MAX_IMAGES", 5, 2),
         "VL_MAX_IMAGE_DIMENSION": _low_resource_int("VL_MAX_IMAGE_DIMENSION", 2048, 1024),
-        "STT_MAX_AUDIO_DURATION_S": _low_resource_float("STT_MAX_AUDIO_DURATION_S", 300.0, 60.0),
         "CONFIG_WATCH_DEBOUNCE_S": _low_resource_float("CONFIG_WATCH_DEBOUNCE_S", 1.0, 2.0),
         # About 2 KB each. A reply chain that reaches further back costs a request per message. [PA]
         "DISCORD_MESSAGE_CACHE_MAX": _low_resource_int("DISCORD_MESSAGE_CACHE_MAX", 5000, 64),
-        # MULTIMODAL STT FALLBACK CONFIGURATION [CA][REH]
-        "STT_MULTIMODAL_FALLBACK_ENABLED": _parse_bool_str(_clean_env_value(env_getter("STT_MULTIMODAL_FALLBACK_ENABLED", None)), False),
-        "STT_MULTIMODAL_FALLBACK_MODELS": env_getter(
-            "STT_MULTIMODAL_FALLBACK_MODELS",
-            "openrouter/openai-whisper-large-v3,openrouter/meta-llama-3-8b-instruct:free",
-        ),
-        "STT_MULTIMODAL_FALLBACK_TIMEOUT_S": _safe_float(
-            env_getter("STT_MULTIMODAL_FALLBACK_TIMEOUT_S", None),
-            "30.0",
-            "STT_MULTIMODAL_FALLBACK_TIMEOUT_S",
-        ),
-        "STT_MULTIMODAL_FALLBACK_MIN_CONFIDENCE": _safe_float(
-            env_getter("STT_MULTIMODAL_FALLBACK_MIN_CONFIDENCE", None),
-            "0.5",
-            "STT_MULTIMODAL_FALLBACK_MIN_CONFIDENCE",
-        ),
-        "STT_MULTIMODAL_FALLBACK_MAX_RETRIES": _safe_int(
-            env_getter("STT_MULTIMODAL_FALLBACK_MAX_RETRIES", None),
-            "1",
-            "STT_MULTIMODAL_FALLBACK_MAX_RETRIES",
-        ),
         # DASHBOARD SETTINGS [PA]
         "DASHBOARD_ENABLED": _parse_bool_str(_clean_env_value(env_getter("DASHBOARD_ENABLED", None)), False),
         "DASHBOARD_HOST": _clean_env_value(env_getter("DASHBOARD_HOST", "127.0.0.1")),

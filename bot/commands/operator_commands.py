@@ -10,7 +10,7 @@ from bot.capability_card import build_help_embed
 from bot.maintenance.diagnostics import get_storage_status
 from bot.memory.service import get_memory_service
 from bot.server_features import FEATURE_DEFAULTS, feature_status_emoji, feature_status_label, get_server_feature_toggles, normalize_feature_name, set_server_feature_toggle
-from bot.stt import stt_manager
+from bot.stt_pipeline.helper import speech
 from bot.utils.logging import get_logger
 from bot.utils.playwright_helpers import _pw_server_url, get_playwright_health
 from bot.utils.uptime import format_uptime, uptime_seconds
@@ -127,8 +127,7 @@ class OperatorCommands(commands.Cog):
         line("Vision", toggles.get("vision", True), self._vision_detail())
         line("Memory", toggles.get("memory", True), await self._memory_detail())
         line("RAG", toggles.get("rag", True) and os.getenv("ENABLE_RAG", "true").lower() == "true", f"embedding model {os.getenv('RAG_EMBEDDING_MODEL_NAME', 'default')}")
-        stt = stt_manager.get_status()
-        line("STT", toggles.get("stt", True), f"model={stt['model']}; available={stt['available']}; in memory={stt['in_memory']}")
+        line("STT", toggles.get("stt", True), f"Parakeet, and Whisper for other languages; {'loaded' if speech.running else 'loads when needed'}")
         line("TTS", toggles.get("tts", True), self._tts_detail())
         line("Web pages", toggles.get("web_extraction", True), self._browser_detail())
         embed.add_field(name="Running jobs", value=str(len(self.bot._active_long_running_tasks)), inline=False)

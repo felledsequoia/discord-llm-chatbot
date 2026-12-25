@@ -96,11 +96,7 @@ class VideoCommands(commands.Cog):
                 # Add metadata fields
                 embed.add_field(
                     name="📊 Details",
-                    value=f"**Source:** {metadata['source'].title()}\n"
-                    f"**Uploader:** {metadata['uploader']}\n"
-                    f"**Duration:** {metadata['original_duration_s']:.1f}s → {metadata['processed_duration_s']:.1f}s\n"
-                    f"**Speed:** {metadata['speedup_factor']}x\n"
-                    f"**Cache:** {'Hit' if metadata['cache_hit'] else 'Miss'}",
+                    value=f"**Source:** {metadata['source'].title()}\n**Uploader:** {metadata['uploader']}\n**Duration:** {metadata['original_duration_s']:.1f}s\n**Cache:** {'Hit' if metadata['cache_hit'] else 'Miss'}",
                     inline=True,
                 )
 
@@ -199,7 +195,7 @@ class VideoCommands(commands.Cog):
 
         embed.add_field(
             name="⚠️ Limitations",
-            value="• Maximum video length: 10 minutes\n• Rate limited to prevent abuse\n• Cached results expire after 7 days",
+            value="• Of a video longer than 10 minutes, the first 10 are transcribed (YouTube: up to an hour, and captions at any length)\n• Rate limited to prevent abuse\n• Results are kept for 2 days",
             inline=False,
         )
 

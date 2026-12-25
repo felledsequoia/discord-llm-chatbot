@@ -222,9 +222,5 @@ re-running the media pipeline:
   `video.twimg.com`/`pbs.twimg.com` CDN artifacts pruned once a status
   entity is present. `jf.x.com` also maps to `SINGLE_IMAGE` in modality
   classification so it can never enter tiered web extraction.
-- STT lifecycle (`bot/hear.py`): the memory guard aborts only on
-  job-attributable RSS *growth* past `STT_MEMORY_ABORT_THRESHOLD_MB`
-  (`STT_MEMORY_GROWTH_FLOOR_MB`, default 256) instead of absolute process
-  RSS; the PCM retry cache is preserved whenever ffmpeg reached EOF without
-  error, even on consumer abort, so model-downgrade retries read from disk
-  instead of paying re-download + re-preprocess.
+- Speech recognition runs in a process of its own (`bot/stt_pipeline/`), so its
+  1 to 2 GB never count as the bot's memory and are free again when it ends.

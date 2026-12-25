@@ -39,11 +39,10 @@ du -sh vision_data/
 ```
 
 Key directories:
-- `cache/stt_pcm/` — Raw PCM audio (janitor: 12h TTL)
-- `cache/stt_transcripts/` — STT JSON transcripts (janitor: 24h TTL)
+- `cache/stt_transcripts/` — STT transcripts (janitor: 48h TTL)
 - `cache/video_audio/` — Video audio extracts (janitor: 3d TTL)
 - `cache/tts/` — Generated TTS audio (size-capped by TTS_CACHE_MAX_MB)
-- `stt/cache/` — faster-whisper models (the janitor leaves them alone)
+- `stt/cache/` — speech models, 1.1 GB (the janitor leaves them alone)
 - `chroma_db/` — ChromaDB vector store
 - `logs/` — JSONL structured logs (rotated, 7d retention)
 
@@ -56,7 +55,7 @@ To check if TTS/STT/RAG models are loaded without triggering a load:
 ```
 
 Look for:
-- `STT`: which whisper model, and whether it is in memory
+- `STT`: whether the speech process is running
 - `TTS`: the engine, whether it is available, and whether it is warmed up
 - `RAG`: which embedding model is set
 
@@ -67,14 +66,13 @@ These are read-only checks that do NOT trigger lazy loading.
 You can safely delete these directories (they will be recreated on next use):
 
 ```bash
-rm -rf cache/stt_pcm/*
 rm -rf cache/stt_transcripts/*
 rm -rf cache/video_audio/*
 ```
 
 Do NOT delete:
 - `chroma_db/` — contains RAG vector data
-- `stt/cache/` — downloaded Whisper models (slow to re-download)
+- `stt/cache/` — downloaded speech models (1.1 GB to fetch again)
 - `memory.db` — persistent memory store
 - `server_archive.db` — server message archive
 
