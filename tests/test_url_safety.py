@@ -186,13 +186,14 @@ async def test_resolve_hostname_rejects_internal_names() -> None:
         "::ffff:10.0.0.1",  # IPv4 written as IPv6
         "64:ff9b::a00:1",  # 10.0.0.1 through NAT64
         "2002:c0a8:101::1",  # 192.168.1.1 through 6to4
+        "2002:808:808::1",  # any 6to4
     ],
 )
 def test_internal_addresses_are_forbidden(ip: str) -> None:
     assert is_forbidden_ip(ip)
 
 
-@pytest.mark.parametrize("ip", ["8.8.8.8", "1.1.1.1", "2606:4700:4700::1111", "2002:808:808::1"])
+@pytest.mark.parametrize("ip", ["8.8.8.8", "1.1.1.1", "2606:4700:4700::1111"])
 def test_public_addresses_are_allowed(ip: str) -> None:
     assert not is_forbidden_ip(ip)
 

@@ -100,7 +100,8 @@ def _own_networks() -> frozenset[IPv4Network | IPv6Network]:
 def _is_forbidden_ip_addr(ip: ipaddress.IPv4Address | ipaddress.IPv6Address, port: int | None) -> bool:
     """True unless *ip* is public. On our own network only the ports of our public sites are allowed. [SFT]"""
     if isinstance(ip, ipaddress.IPv6Address):
-        if ip not in _PUBLIC_IPV6 or (ip.sixtofour is not None and _is_forbidden_ip_addr(ip.sixtofour, port)):
+        # 6to4 is long out of use, and can spell a LAN address. Python versions disagree on whether it is public.
+        if ip not in _PUBLIC_IPV6 or ip.sixtofour is not None:
             return True
     elif ip.is_multicast:
         return True
