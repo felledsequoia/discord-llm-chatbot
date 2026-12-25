@@ -57,9 +57,25 @@ def test_silence(tmp_path: Path, samples: list[int]) -> None:
     assert set(_bars(_wav(tmp_path / "a.wav", samples))) == {0}
 
 
-def test_a_file_that_is_no_sound_still_gives_bars(tmp_path: Path) -> None:
+def _program(path: Path, script: str) -> str:
+    path.write_text(f"#!/bin/sh\n{script}\n")
+    path.chmod(0o755)
+    return str(path)
+
+
+@pytest.mark.parametrize(
+    ("script", "bar"),
+    [("exit 1", 128), (None, 128), ("exit 0", 0)],  # broken file, no ffmpeg at all, no sound in it
+)
+def test_sound_that_cannot_be_read_still_gives_bars(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, script: str | None, bar: int) -> None:
+    def resolve() -> str:
+        if script is None:
+            raise RuntimeError("ffmpeg executable not found")
+        return _program(tmp_path / "ffmpeg", script)
+
+    monkeypatch.setattr("bot.stt_pipeline.ffmpeg_runtime.resolve_ffmpeg_bin", resolve)
     (tmp_path / "a.ogg").write_bytes(b"OggS but nothing after it")
-    assert set(_bars(tmp_path / "a.ogg")) == {128}
+    assert set(_bars(tmp_path / "a.ogg")) == {bar}
 
 
 @pytest.mark.skipif(not shutil.which("ffmpeg"), reason="needs ffmpeg")
@@ -74,10 +90,8 @@ async def test_other_files_are_decoded_first(tmp_path: Path) -> None:
 
 
 async def test_an_encoder_that_hangs_is_stopped(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    program = tmp_path / "ffmpeg"
-    program.write_text("#!/bin/sh\nsleep 30\n")
-    program.chmod(0o755)
-    monkeypatch.setattr("bot.stt_pipeline.ffmpeg_runtime.resolve_ffmpeg_bin", lambda: str(program))
+    program = _program(tmp_path / "ffmpeg", "sleep 30")
+    monkeypatch.setattr("bot.stt_pipeline.ffmpeg_runtime.resolve_ffmpeg_bin", lambda: program)
     monkeypatch.setattr("utils.opus._TIMEOUT_S", 0.3)
     with pytest.raises(RuntimeError, match="took longer"):
         await transcode_to_ogg_opus(_wav(tmp_path / "a.wav", _tone(0.1)))

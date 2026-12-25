@@ -43,7 +43,7 @@ def compute_waveform_b64(audio_path: str | Path) -> str:
         raise FileNotFoundError(f"Audio file not found: {path}")
     try:
         samples, rate = _decode(path)
-    except (OSError, subprocess.SubprocessError):
+    except (OSError, RuntimeError, subprocess.SubprocessError):  # RuntimeError: there is no ffmpeg
         return base64.b64encode(bytes([128] * _MAX_BARS)).decode("ascii")  # flat bars, but still a voice message [REH]
 
     count = min(_MAX_BARS, max(1, math.ceil(len(samples) / rate / _SECONDS_PER_BAR)))
