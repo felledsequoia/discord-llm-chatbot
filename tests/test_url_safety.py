@@ -1,9 +1,10 @@
 """Tests for bot/url_safety.py SSRF and prompt-safety module."""
 
 import asyncio
+import gzip
 import socket
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import aiohttp
 import httpx
@@ -11,7 +12,7 @@ import pytest
 
 from bot import url_safety
 from bot.exceptions import UrlSafetyError
-from bot.url_safety import guard_request, is_forbidden_ip, public_connector, validate_url_with_dns
+from bot.url_safety import GUARD_HOOKS, is_forbidden_ip, public_connector, validate_url_with_dns
 
 # ------------------------------------------------------------------ #
 #  validate_url (synchronous)
@@ -239,13 +240,50 @@ async def test_guarded_httpx_client_never_follows_a_redirect_inside(target: str)
         contacted.append(request.url.host)
         return httpx.Response(302, headers={"location": target})
 
-    client = httpx.AsyncClient(transport=httpx.MockTransport(answer), follow_redirects=True, event_hooks={"request": [guard_request]})
+    client = httpx.AsyncClient(transport=httpx.MockTransport(answer), follow_redirects=True, event_hooks=GUARD_HOOKS)
     with patch("socket.getaddrinfo", return_value=[(2, 1, 6, "", ("8.8.8.8", 0))]):
         async with client:
             with pytest.raises(UrlSafetyError):
                 await client.get("https://example.com/")
 
     assert contacted == ["example.com"]
+
+
+@pytest.mark.parametrize(("packed", "fine"), [("gzip", True), ("identity", True), ("br", False), ("zstd", False), ("gzip, gzip", False)])
+async def test_an_answer_that_can_unpack_to_gigabytes_is_refused(packed: str, fine: bool) -> None:
+    """7 KB of brotli become 3 GB before anybody can look at the size."""
+    asked: list[str] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        asked.append(request.headers["accept-encoding"])
+        body = gzip.compress(b"hello") if packed == "gzip" else b"hello"
+        return httpx.Response(200, headers={"content-encoding": packed}, stream=httpx.ByteStream(body))
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(answer), headers={"Accept-Encoding": "br"}, event_hooks=GUARD_HOOKS)
+    with patch("socket.getaddrinfo", return_value=[(2, 1, 6, "", ("8.8.8.8", 0))]):
+        async with client:
+            if fine:
+                assert (await client.get("https://example.com/")).text == "hello"
+            else:
+                with pytest.raises(UrlSafetyError, match="packed"):
+                    await client.get("https://example.com/")
+    assert asked == ["gzip, deflate"]
+
+
+@pytest.mark.parametrize(
+    ("url", "asked"),
+    [("https://video.twimg.com/a.mp4", 1), ("http://192.168.1.1/a.mp4", 0), ("https://eviltwimg.com/a.mp4", 0), ("https://twimg.com.evil.example/a.mp4", 0)],
+)
+async def test_a_video_card_cannot_send_us_to_our_own_network(url: str, asked: int) -> None:
+    """A post's card can name any address, and the client that looks at it checks none."""
+    from bot.router import Router
+
+    client = SimpleNamespace(head=AsyncMock(return_value=httpx.Response(200, headers={"content-type": "video/mp4"})), get=AsyncMock())
+    bot = SimpleNamespace(config={"VISION_ENABLED": False}, tts_manager=None, user=SimpleNamespace(id=1), loop=None, vision_orchestrator=None)
+    with patch("bot.router.get_http_client", AsyncMock(return_value=client)):
+        kind, _ = await Router(bot)._verify_media_kind(url)
+    assert kind == "video"
+    assert client.head.await_count + client.get.await_count == asked
 
 
 @pytest.mark.parametrize("host", ["127.0.0.1", "localhost"])

@@ -3,7 +3,8 @@
 Provides:
 - ``validate_url(url)`` — scheme, host name and literal address, without DNS
 - ``validate_url_with_dns(url)`` — the same, plus every address the name resolves to
-- ``guard_request`` — httpx request hook: that check before every hop, redirects included
+- ``GUARD_HOOKS`` — httpx hooks: that check before every hop, redirects included, and no answer
+  that unpacks to gigabytes
 - ``public_connector()`` — aiohttp connector that opens no socket to an internal address
 - ``is_forbidden_ip(ip_str)`` — is this address anything but a public one of somebody else's
 
@@ -227,13 +228,28 @@ async def validate_url_with_dns(url: str) -> tuple[str, str]:
 # ------------------------------------------------------------------ #
 
 
-async def guard_request(request: httpx.Request) -> None:
-    """httpx request hook: raise ``UrlSafetyError`` before an internal address is contacted. [SFT]
+# One layer of these unpacks at most a thousandfold, 64 KB at a time. Brotli makes 3 GB out of 7 KB
+# before anybody can look at the size, and a server may stack layers ("gzip, gzip"). [RM][SFT]
+_ACCEPTED_ENCODINGS = "gzip, deflate"
+_SAFE_ENCODINGS = frozenset({"", "identity", "gzip", "deflate"})
 
-    httpx runs it for every redirect hop too, so a public page cannot send us inside:
-    ``httpx.AsyncClient(event_hooks={"request": [guard_request]})``.
-    """
+
+async def _guard_request(request: httpx.Request) -> None:
+    """Raise ``UrlSafetyError`` before an internal address is contacted. [SFT]"""
     await validate_url_with_dns(str(request.url))
+    request.headers["Accept-Encoding"] = _ACCEPTED_ENCODINGS
+
+
+async def _guard_response(response: httpx.Response) -> None:
+    """Raise ``UrlSafetyError`` before a body is unpacked that was packed another way. [RM][SFT]"""
+    encoding = response.headers.get("Content-Encoding", "").strip().lower()
+    if encoding not in _SAFE_ENCODINGS and response.request.method != "HEAD":
+        raise UrlSafetyError(f"refused an answer packed as {encoding[:40]!r}")
+
+
+# httpx runs them for every redirect hop too, so a public page cannot send us inside:
+# ``httpx.AsyncClient(event_hooks=GUARD_HOOKS)``.
+GUARD_HOOKS: dict[str, list[Any]] = {"request": [_guard_request], "response": [_guard_response]}
 
 
 def _open_public_socket(addr_info: tuple[Any, ...]) -> socket.socket:

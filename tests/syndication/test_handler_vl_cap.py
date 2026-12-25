@@ -1,34 +1,16 @@
+import asyncio
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
+from bot.syndication import handler
 from bot.syndication.handler import handle_twitter_syndication_to_vl
 
 
-class _FakeResp:
-    def __init__(self, status=200, payload=b"img") -> None:
-        self.status = status
-        self._payload = payload
-
-    async def __aenter__(self):
-        return self
-
-    async def __aexit__(self, exc_type, exc, tb):
-        return False
-
-    async def read(self):
-        return self._payload
-
-
-class _FakeSession:
-    async def __aenter__(self):
-        return self
-
-    async def __aexit__(self, exc_type, exc, tb):
-        return False
-
-    def get(self, _url):
-        return _FakeResp(status=200)
+async def _download(_image, path: str) -> bool:
+    Path(path).write_bytes(b"img")
+    return True
 
 
 @pytest.mark.asyncio
@@ -36,7 +18,7 @@ async def test_syndication_vl_caps_to_one_image_by_default(monkeypatch) -> None:
     # Keep global cap high to prove X-specific cap defaults to 1.
     monkeypatch.setenv("VL_MAX_IMAGES", "4")
     monkeypatch.delenv("X_SYNDICATION_VL_MAX_IMAGES", raising=False)
-    monkeypatch.setattr("aiohttp.ClientSession", _FakeSession)
+    monkeypatch.setattr(handler, "download_robust_image", _download)
 
     captured = {}
 
@@ -71,7 +53,7 @@ async def test_syndication_vl_caps_to_one_image_by_default(monkeypatch) -> None:
 async def test_syndication_vl_cap_respects_x_env_override(monkeypatch) -> None:
     monkeypatch.setenv("VL_MAX_IMAGES", "4")
     monkeypatch.setenv("X_SYNDICATION_VL_MAX_IMAGES", "2")
-    monkeypatch.setattr("aiohttp.ClientSession", _FakeSession)
+    monkeypatch.setattr(handler, "download_robust_image", _download)
 
     captured = {}
 
@@ -96,3 +78,27 @@ async def test_syndication_vl_cap_respects_x_env_override(monkeypatch) -> None:
 
     assert result == "OK"
     assert captured["count"] == 2
+
+
+async def test_no_picture_is_left_behind(monkeypatch) -> None:
+    """Being called off during a download left the file in the temp folder for good."""
+    monkeypatch.setattr(handler, "download_robust_image", _download)
+    seen: list[Path] = []
+
+    async def _called_off(paths, _caption, _intent):
+        seen.extend(Path(path) for path in paths)
+        assert all(path.read_bytes() == b"img" for path in seen)
+        raise asyncio.CancelledError
+
+    with pytest.raises(asyncio.CancelledError):
+        await handle_twitter_syndication_to_vl({"text": "hi", "photos": [{"url": "https://pbs.twimg.com/media/a.jpg"}]}, "https://x.com/user/status/1", _called_off)
+    assert seen
+    assert not any(path.exists() for path in seen)
+
+
+async def test_a_picture_on_our_own_network_is_not_fetched() -> None:
+    async def _never(*_args):
+        raise AssertionError("there is no picture to look at")
+
+    answer = await handle_twitter_syndication_to_vl({"text": "hi", "photos": [{"url": "http://127.0.0.1:9/a.jpg"}]}, "https://x.com/user/status/1", _never)
+    assert "couldn't download any images" in answer

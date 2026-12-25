@@ -1,5 +1,9 @@
-"""Read PDFs: text with PyMuPDF, scanned pages with Tesseract."""
+"""Read PDFs: text with PyMuPDF, scanned pages with Tesseract.
 
+The bot runs this in a process of its own, see ``document_parsers.read_apart``.
+"""
+
+import logging
 import os
 import shutil
 import subprocess  # nosec B404
@@ -10,18 +14,17 @@ from pathlib import Path
 from typing import Any
 
 from .time_budget import remaining_seconds
-from .utils.logging import get_logger
 
-logger = get_logger(__name__)
+logger = logging.getLogger(__name__)
 
 try:
-    import fitz  # PyMuPDF
+    import pymupdf
 
     PYMUPDF_AVAILABLE = True
 except ImportError:
-    fitz = None
+    pymupdf = None
     PYMUPDF_AVAILABLE = False
-    logger.warning("PyMuPDF (fitz) is not installed. PDF processing is disabled.")
+    logger.warning("PyMuPDF is not installed. PDF processing is disabled.")
 
 TESSERACT = shutil.which("tesseract")
 if TESSERACT is None:
@@ -50,23 +53,7 @@ def _tesseract_env() -> dict[str, str]:
     return env
 
 
-def read_pdf_text(data: bytes, max_chars: int) -> str:
-    """Text of a PDF held in memory, up to *max_chars*. "" for a scan or a damaged or locked file."""
-    if not PYMUPDF_AVAILABLE:
-        return ""
-    parts: list[str] = []
-    try:
-        with _READ_LOCK, fitz.open(stream=data, filetype="pdf") as doc:
-            for page in doc:
-                parts.append(page.get_text())
-                if sum(map(len, parts)) >= max_chars:
-                    break
-    except (RuntimeError, ValueError) as exc:
-        logger.info("pdf.unreadable error=%s", exc)
-    return "".join(parts)[:max_chars].strip()
-
-
-def _scanned_pages(doc: "fitz.Document", texts: list[str]) -> list[int]:
+def _scanned_pages(doc: "pymupdf.Document", texts: list[str]) -> list[int]:
     """Pages that are only a picture of text: all of them when the file has next to no text,
     else the empty ones when they are at least half (a scan behind a typed cover page).
     """
@@ -76,14 +63,14 @@ def _scanned_pages(doc: "fitz.Document", texts: list[str]) -> list[int]:
     return empty if 2 * len(empty) >= len(texts) else []
 
 
-def _read_scan(doc: "fitz.Document", number: int, env: dict[str, str], deadline: float) -> str | None:
+def _read_scan(doc: "pymupdf.Document", number: int, env: dict[str, str], deadline: float) -> str | None:
     """Text on one scanned page, or None when the time is up."""
     if time.monotonic() >= deadline:
         return None
     with _READ_LOCK:
         page = doc.load_page(number)
         dpi = min(_SCAN_DPI, int(72 * _SCAN_MAX_SIDE_PX / max(page.rect.width, page.rect.height)))
-        image = page.get_pixmap(dpi=dpi, colorspace=fitz.csGRAY).tobytes("pnm")
+        image = page.get_pixmap(dpi=dpi, colorspace=pymupdf.csGRAY).tobytes("pnm")
     left = max(1.0, deadline - time.monotonic())
     try:
         done = subprocess.run(  # nosec B603
@@ -96,7 +83,7 @@ def _read_scan(doc: "fitz.Document", number: int, env: dict[str, str], deadline:
     return done.stdout.decode("utf-8", errors="replace")
 
 
-def _read_scans(doc: "fitz.Document", numbers: list[int]) -> dict[int, str]:
+def _read_scans(doc: "pymupdf.Document", numbers: list[int]) -> dict[int, str]:
     """Text of the scanned pages, first page first, as many as the time allows."""
     left = remaining_seconds()
     budget = _SCAN_BUDGET_S if left is None else min(_SCAN_BUDGET_S, left - _REPLY_RESERVE_S)
@@ -130,13 +117,13 @@ class PDFProcessor:
         """Read a PDF. "error" says why there is no text."""
         result: dict[str, Any] = {"text": "", "metadata": {}, "is_scanned": False, "page_count": 0, "extraction_method": "none", "error": None}
         if not self.supported:
-            return result | {"error": "PyMuPDF (fitz) is not installed."}
+            return result | {"error": "PyMuPDF is not installed."}
         try:
             with open(file_path, "rb") as file:
                 if b"%PDF" not in file.read(1024):
                     return result | {"error": "Not a valid PDF file"}
             with _READ_LOCK:
-                doc = fitz.open(file_path, filetype="pdf")
+                doc = pymupdf.open(file_path, filetype="pdf")
             try:
                 self._read(doc, result)
             finally:
@@ -147,7 +134,7 @@ class PDFProcessor:
             result["error"] = str(exc)
         return result
 
-    def _read(self, doc: "fitz.Document", result: dict[str, Any]) -> None:
+    def _read(self, doc: "pymupdf.Document", result: dict[str, Any]) -> None:
         with _READ_LOCK:
             if doc.needs_pass:
                 result["error"] = "The PDF is locked with a password"

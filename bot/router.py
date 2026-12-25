@@ -1710,15 +1710,16 @@ class Router:
         decided = default
         content_type = ""
         try:
-            path = Path(urlparse(url).path or "")
-            ext = path.suffix.lower()
+            parsed = urlparse(url)
+            ext, host = Path(parsed.path or "").suffix.lower(), parsed.hostname or ""
         except Exception:  # noqa: BLE001
-            ext = ""
+            ext = host = ""
         http = None
-        try:
-            http = await get_http_client()
-        except Exception:  # noqa: BLE001
-            http = None
+        # A post's video card can name any address, our own network included. The shared client
+        # checks none of that and keeps whole answers in memory: only X's servers get asked. [SFT][RM]
+        if f".{host}".endswith(".twimg.com"):
+            with suppress(Exception):
+                http = await get_http_client()
         if http is not None:
             cfg = RequestConfig(
                 connect_timeout=2.5,

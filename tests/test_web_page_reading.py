@@ -7,11 +7,13 @@ import time
 from collections.abc import Callable
 from unittest.mock import AsyncMock, patch
 
-import fitz
 import httpx
+import pymupdf
 import pytest
+from bs4 import BeautifulSoup
 
 from bot import web
+from bot.web_extraction_service import WebExtractionService, _outer_paragraphs
 
 URL = "https://example.com/page"
 ARTICLE = "<html><body><article><h1>Cats</h1>" + "<p>Cats sleep for most of the day and hunt at dusk.</p>" * 12 + "</article></body></html>"
@@ -81,7 +83,7 @@ async def test_a_missing_page_is_asked_for_once(site) -> None:
 
 @pytest.mark.parametrize("content_type", ["application/pdf", "application/octet-stream"])
 async def test_pdf_is_read(site, content_type: str) -> None:
-    with fitz.open() as doc:
+    with pymupdf.open() as doc:
         doc.new_page().insert_text((72, 72), "Quarterly cat census")
         site(_file(doc.tobytes(), content_type))
     page = await web.process_url(URL)
@@ -148,6 +150,28 @@ async def test_huge_page_is_dropped(site, monkeypatch) -> None:
     monkeypatch.setattr(web, "MAX_PAGE_BYTES", 1000)
     site(_file(b"x" * 1001, "text/plain"))
     assert (await web.process_url(URL))["error"] == "fetch_failed"
+
+
+async def test_a_page_of_endless_tags_is_read_up_to_a_point(site, monkeypatch) -> None:
+    """Reading time grows with the square of the tags: 5 MB of them kept a thread busy for minutes."""
+    monkeypatch.setattr(web, "MAX_TAGS", 25)
+    site(lambda _r: httpx.Response(200, html=ARTICLE.replace("</article>", "<p>The last line.</p></article>")))
+    text = (await web.process_url(URL))["text"]
+    assert "hunt at dusk" in text
+    assert "last line" not in text
+
+
+def test_a_short_page_is_not_cut() -> None:
+    assert web.cut_page(ARTICLE) == ARTICLE
+
+
+def test_a_paragraph_nobody_closed_is_read_once() -> None:
+    """It holds all that follow it, and the text of each of those was read again: minutes for a long page."""
+    page = "<html><body>" + "".join(f"<div><p>Line {n} of the harbour log.</p></div>" for n in range(3)) + "".join(f"<p>Entry {n} of the ferry log." for n in range(30))
+    texts = _outer_paragraphs(BeautifulSoup(page, "html.parser"))
+    assert texts[:3] == [f"Line {n} of the harbour log." for n in range(3)]
+    assert len(texts) == 4
+    assert WebExtractionService._parse_html_for_text(page, URL)["text"] == texts[3] == " ".join(f"Entry {n} of the ferry log." for n in range(30))
 
 
 # ---------------------------------------------------------------- staying responsive

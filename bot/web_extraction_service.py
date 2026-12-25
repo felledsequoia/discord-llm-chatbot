@@ -13,10 +13,10 @@ import httpx
 from bs4 import BeautifulSoup
 from urllib.parse import urlsplit, urlunsplit
 
-from .url_safety import UrlSafetyError, guard_request, validate_url_with_dns
+from .url_safety import GUARD_HOOKS, UrlSafetyError, validate_url_with_dns
 from .utils.logging import get_logger
 from .utils.playwright_helpers import connect_browser as _pw_connect_browser
-from .web import decode_page, get_page, is_bot_wall
+from .web import MAX_TEXT_CHARS, cut_page, decode_page, get_page, is_bot_wall
 
 logger = get_logger(__name__)
 
@@ -174,6 +174,22 @@ class ExtractionResult:
         return "\n".join(parts)
 
 
+def _outer_paragraphs(soup: BeautifulSoup) -> list[str]:
+    """Text of every paragraph that is not inside another one.
+
+    A <p> nobody closed holds all that follow it. Reading each of those again took minutes. [PA]
+    """
+    inside: set[int] = set()
+    texts = []
+    for tag in soup.find_all(True):
+        if id(tag.parent) in inside:
+            inside.add(id(tag))
+        elif tag.name == "p":
+            inside.add(id(tag))
+            texts.append(tag.get_text(" ", strip=True))
+    return texts
+
+
 class WebExtractionService:
     """Tiered web extractor with fast HTTPX path and optional Playwright. [PA][REH]."""
 
@@ -188,12 +204,11 @@ class WebExtractionService:
                 headers={
                     "Accept": ("text/html,application/xhtml+xml,application/xml;q=0.9,application/pdf;q=0.9,*/*;q=0.8"),
                     "Accept-Language": ACCEPT_LANGUAGE,
-                    "Accept-Encoding": "gzip, deflate, br",
                     "DNT": "1",
                     "Upgrade-Insecure-Requests": "1",
                 },
                 follow_redirects=True,
-                event_hooks={"request": [guard_request]},
+                event_hooks=GUARD_HOOKS,
             )
         return self._client
 
@@ -588,7 +603,7 @@ class WebExtractionService:
 
     @staticmethod
     def _parse_html_for_text(html: str, url: str) -> dict[str, Any]:
-        soup = BeautifulSoup(html, "html.parser")
+        soup = BeautifulSoup(cut_page(html), "html.parser")
         text_candidates = []
         author = None
         raw_json_present = False
@@ -663,8 +678,7 @@ class WebExtractionService:
 
         # Fallback main text: take largest paragraph block
         if not text_candidates:
-            paragraphs = [p.get_text(" ", strip=True) for p in soup.find_all("p")]
-            paragraphs = [p for p in paragraphs if len(p) >= 40]
+            paragraphs = [text for text in _outer_paragraphs(soup) if len(text) >= 40]
             if paragraphs:
                 text_candidates.append(max(paragraphs, key=len))
 
@@ -680,7 +694,7 @@ class WebExtractionService:
         for cand in uniq_candidates:
             cand = (cand or "").strip()
             if cand:
-                text = cand
+                text = cand[:MAX_TEXT_CHARS]
                 break
 
         return {

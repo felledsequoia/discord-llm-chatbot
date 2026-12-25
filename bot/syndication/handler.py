@@ -3,7 +3,11 @@
 import contextlib
 import logging
 import os
+import tempfile
 from typing import Any
+
+from bot.modality import ImageRef
+from bot.utils.file_utils import download_robust_image
 
 from .extract import extract_text_and_images_from_syndication
 
@@ -86,13 +90,6 @@ async def handle_twitter_syndication_to_vl(
 
     # Use unified VL→Text pipeline (no midstream sends, enforces 1 out)
     try:
-        # Download images to temp files
-        import tempfile
-
-        import aiohttp
-
-        temp_paths = []
-
         # Keep X/Twitter syndication VL bounded so one tweet cannot exceed media item budget.
         # Default to 1 image for deterministic latency; allow opt-in via env.
         try:
@@ -118,45 +115,18 @@ async def handle_twitter_syndication_to_vl(
                     len(limited_urls),
                 )
 
-        async with aiohttp.ClientSession() as session:
-            for i, image_url in enumerate(limited_urls):
-                try:
-                    async with session.get(image_url) as response:
-                        if response.status == 200:
-                            # Create temp file with appropriate extension
-                            suffix = ".jpg"
-                            if "png" in image_url.lower():
-                                suffix = ".png"
-                            elif "webp" in image_url.lower():
-                                suffix = ".webp"
+        with tempfile.TemporaryDirectory() as folder:
+            paths = []
+            for number, image_url in enumerate(limited_urls):
+                path = os.path.join(folder, f"{number}.jpg")
+                if await download_robust_image(ImageRef(url=image_url), path):
+                    paths.append(path)
+            if not paths:
+                return "Got the tweet but couldn't download any images."
+            result = await unified_vl_pipeline_func(paths, text, "Tweet analysis")  # the tweet's text as caption
 
-                            with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp_file:
-                                data = await response.read()
-                                tmp_file.write(data)
-                                temp_paths.append(tmp_file.name)
-                                log.debug(f"Downloaded image {i + 1} to {tmp_file.name}")
-                        else:
-                            log.warning(f"Failed to download image {i + 1}: HTTP {response.status}")
-                except Exception as e:  # noqa: BLE001
-                    log.warning(f"Error downloading image {i + 1}: {e}")
-
-        if not temp_paths:
-            return "Got the tweet but couldn't download any images."
-
-        # Call unified pipeline with tweet text as caption
-        try:
-            result = await unified_vl_pipeline_func(temp_paths, text, "Tweet analysis")
-
-            # Extract content from BotAction if that's what's returned
-            if hasattr(result, "content"):
-                return result.content
-            return str(result)
-
-        finally:
-            # Clean up temp files
-            for path in temp_paths:
-                with contextlib.suppress(Exception):
-                    os.unlink(path)
+        # Extract content from BotAction if that's what's returned
+        return result.content if hasattr(result, "content") else str(result)
 
     except Exception as e:
         log.exception(f"Unified VL pipeline failed for syndication: {e}")

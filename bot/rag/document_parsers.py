@@ -3,19 +3,35 @@
 from __future__ import annotations
 
 import asyncio
+import json
+import logging
+import os
 import re
+import resource
+import signal
+import sys
+from asyncio.subprocess import DEVNULL, PIPE
 from collections.abc import Callable, Iterator
+from contextlib import suppress
 from itertools import groupby
 from pathlib import Path
 from typing import Any
 
-from bot.pdf_utils import PDFProcessor
+from bot.time_budget import remaining_seconds, set_deadline
 from bot.utils.attachment_text import decode_text
-from bot.utils.logging import get_logger
 
-logger = get_logger(__name__)
+logger = logging.getLogger(__name__)
 
 _MOBI_MIN_RUN = 20  # shorter runs of readable bytes are chance
+
+# Reading in a process of its own, see read_apart [CMV]
+_READ_APART = {".pdf", ".docx", ".epub", ".html", ".htm"}
+_MAX_MEMORY_BYTES = 1536 * 1024 * 1024
+_MAX_READ_S = 100.0  # scans get 90 of them
+_MAX_CHARS = 10_000_000  # War and Peace, three times
+_ENV_PASSED_ON = ("PATH", "LD_LIBRARY_PATH", "TESSDATA_PREFIX", "HOME", "LANG", "TMPDIR")  # and no keys [SFT]
+_SLOTS = asyncio.Semaphore(2)
+_PROJECT = Path(__file__).resolve().parents[2]
 
 
 def _visible_text(markup: str | bytes) -> tuple[str, str]:
@@ -49,6 +65,8 @@ def _read_html(file_path: Path) -> tuple[str, dict[str, Any]]:
 
 
 def _read_pdf(file_path: Path) -> tuple[str, dict[str, Any]]:
+    from bot.pdf_utils import PDFProcessor  # only ever needed in the process apart [RM]
+
     result = PDFProcessor().extract_all(file_path)
     if result["error"]:
         raise ValueError(result["error"])
@@ -114,6 +132,68 @@ _READERS: dict[str, Callable[[Path], tuple[str, dict[str, Any]]]] = {
 }
 
 
+async def read_apart(file_path: Path, extension: str, seconds: float | None = None) -> tuple[str, dict[str, Any]]:
+    """Text and metadata of a document, read in a process of its own.
+
+    A Word file of 0.6 MB can take 3 GB and two minutes, a damaged file can crash its parser, and
+    MuPDF stops the whole bot while it draws a page. There, none of that reaches the bot, and a
+    reply that is called off takes its reader along. [RM][REH][PA]
+
+    *seconds* is the time there is, by default what is left for the reply. Scans need over a minute.
+
+    Raises:
+        ValueError: why there is no text
+    """
+    async with _SLOTS:
+        left = remaining_seconds() if seconds is None else seconds
+        limit = _MAX_READ_S if left is None else min(_MAX_READ_S, max(1.0, left))
+        code, answer, complaints = await _run_reader(limit, extension, str(file_path.resolve()), "" if left is None else str(left))
+    if code:
+        logger.warning("doc.reader_died kind=%s code=%s error=%s", extension, code, complaints.decode(errors="replace").strip()[-300:])
+        raise ValueError("This file is damaged, or too big once unpacked")
+    result = json.loads(answer)
+    if "error" in result:
+        raise ValueError(result["error"])
+    return result["text"], result["metadata"]
+
+
+async def _run_reader(limit: float, *arguments: str) -> tuple[int | None, bytes, bytes]:
+    """Exit code, answer and complaints of _main, run in a new process for at most *limit* seconds."""
+    process = await asyncio.create_subprocess_exec(
+        sys.executable, "-m", "bot.rag.document_parsers", *arguments,
+        stdin=DEVNULL, stdout=PIPE, stderr=PIPE, cwd=_PROJECT, start_new_session=True,
+        env={name: os.environ[name] for name in _ENV_PASSED_ON if name in os.environ},
+    )  # fmt: skip
+    try:
+        answer, complaints = await asyncio.wait_for(process.communicate(), limit)
+    except TimeoutError:
+        raise ValueError("Reading this file takes too long") from None
+    finally:
+        if process.returncode is None:
+            with suppress(ProcessLookupError):
+                os.killpg(process.pid, signal.SIGKILL)  # Tesseract too
+            await process.wait()
+    return process.returncode, answer, complaints
+
+
+def _main() -> None:
+    """The other end of read_apart: read one document, print it as JSON."""
+    extension, file_path, left = sys.argv[1:]
+    answer = os.fdopen(os.dup(1), "w", encoding="utf-8")
+    os.dup2(2, 1)  # MuPDF prints its complaints to stdout
+    resource.setrlimit(resource.RLIMIT_AS, (_MAX_MEMORY_BYTES, _MAX_MEMORY_BYTES))
+    resource.setrlimit(resource.RLIMIT_CPU, (int(_MAX_READ_S), int(_MAX_READ_S)))  # should the bot be gone
+    if left:
+        set_deadline(float(left))
+    try:
+        text, metadata = _READERS[extension](Path(file_path))
+        result: dict[str, Any] = {"text": text[:_MAX_CHARS], "metadata": metadata}
+    except ValueError as exc:  # any other error ends the process, and read_apart logs it
+        result = {"error": str(exc).replace(file_path, "the file")}
+    with answer:
+        json.dump(result, answer)
+
+
 class DocumentParserFactory:
     """Reads a document with the parser for its type."""
 
@@ -129,7 +209,7 @@ class DocumentParserFactory:
     async def parse_document(self, file_path: str | Path, extension: str | None = None) -> tuple[str, dict[str, Any]]:
         """Return a document's text and metadata. *extension* overrides the one in the name.
 
-        Runs in a thread: a big e-book takes seconds, and the whole bot would wait. [PA]
+        Off the event loop: a big e-book takes seconds, and the whole bot would wait. [PA]
 
         Raises:
             ValueError: the type is not supported, or the file has no readable text
@@ -142,7 +222,10 @@ class DocumentParserFactory:
         reader = _READERS.get(extension)
         if reader is None:
             raise ValueError(f"Unsupported file type: {extension or 'unknown'}")
-        content, metadata = await asyncio.to_thread(reader, file_path)
+        if extension in _READ_APART:
+            content, metadata = await read_apart(file_path, extension)
+        else:
+            content, metadata = await asyncio.to_thread(reader, file_path)
         content = content.strip()
         common = {
             "file_type": extension.removeprefix("."),
@@ -171,3 +254,7 @@ def get_parser(file_path: str | Path) -> str | None:
 async def parse_document(file_path: str | Path) -> tuple[str, dict]:
     """Parse document and return content and metadata."""
     return await document_parser_factory.parse_document(file_path)
+
+
+if __name__ == "__main__":
+    _main()

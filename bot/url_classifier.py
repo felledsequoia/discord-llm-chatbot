@@ -22,7 +22,7 @@ from .attachment_classifier import (
     classify_mime_and_extension,
     is_web_page_mime,
 )
-from .url_safety import UrlSafetyError, guard_request
+from .url_safety import GUARD_HOOKS, UrlSafetyError
 from .utils.logging import get_logger
 
 logger = get_logger(__name__)
@@ -47,7 +47,6 @@ URL_HTTP_HEADERS = {
     "User-Agent": ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36"),
     "Accept": ("text/html,application/xhtml+xml,application/xml;q=0.9,application/pdf;q=0.9,*/*;q=0.8"),
     "Accept-Language": "en-US,en;q=0.9",
-    "Accept-Encoding": "gzip, deflate, br",
     "DNT": "1",
     "Upgrade-Insecure-Requests": "1",
 }
@@ -105,7 +104,7 @@ async def detect_url_content_type(url: str) -> tuple[str | None, int | None]:
             follow_redirects=True,
             max_redirects=5,
             headers=URL_HTTP_HEADERS,
-            event_hooks={"request": [guard_request]},
+            event_hooks=GUARD_HOOKS,
         ) as client:
             logger.debug(
                 "url.probe.request",
@@ -359,7 +358,7 @@ async def download_url_to_temp(
             follow_redirects=True,
             max_redirects=5,
             headers=URL_HTTP_HEADERS,
-            event_hooks={"request": [guard_request]},
+            event_hooks=GUARD_HOOKS,
         ) as client:
             logger.debug(
                 "url.download.request",

@@ -4,7 +4,9 @@ import asyncio
 import json
 import logging
 import re
+import tempfile
 from html import unescape
+from pathlib import Path
 from typing import Any, NamedTuple
 from urllib.parse import urljoin, urlparse
 
@@ -15,8 +17,8 @@ from bs4 import BeautifulSoup
 from trafilatura.settings import use_config
 
 # Import bot modules
-from .pdf_utils import read_pdf_text
-from .url_safety import UrlSafetyError, guard_request
+from .rag.document_parsers import read_apart
+from .url_safety import GUARD_HOOKS, UrlSafetyError
 from .youtube_transcript import extract_youtube_video_id
 
 # Configure trafilatura for better content extraction
@@ -33,6 +35,10 @@ _REFUSED_STATUSES = frozenset({403, 406, 503})
 # Held in memory, so a link to a huge file must not take the host down. [RM][IV]
 MAX_PAGE_BYTES = 20 * 1024 * 1024
 MAX_TEXT_CHARS = 60_000
+# Reading time grows with the square of the tags: a page of 5 MB took minutes. The longest page of
+# the Python docs has 40,000, and that is more text than MAX_TEXT_CHARS. [PA][RM]
+MAX_TAGS = 60_000
+PDF_READ_S = 30.0  # not enough for a scan: those take minutes
 _HTML_TYPES = frozenset({"text/html", "application/xhtml+xml"})
 _TEXT_TYPES = frozenset({"application/json", "application/xml", "application/yaml", "application/x-yaml"})
 _HEADER_CHARSET_RE = re.compile(r"charset=[\"']?([\w-]+)", re.IGNORECASE)
@@ -224,13 +230,12 @@ async def fetch_url_content(url: str, timeout: int = 15) -> tuple[bytes, str] | 
     headers = {
         "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8",
         "Accept-Language": "en-US,en;q=0.9",
-        "Accept-Encoding": "gzip, deflate, br",
         "DNT": "1",
         "Upgrade-Insecure-Requests": "1",
     }
 
     try:
-        async with httpx.AsyncClient(headers=headers, cookies=_CONSENT_COOKIES, follow_redirects=True, event_hooks={"request": [guard_request]}) as client:
+        async with httpx.AsyncClient(headers=headers, cookies=_CONSENT_COOKIES, follow_redirects=True, event_hooks=GUARD_HOOKS) as client:
             page = await get_page(client, url, timeout)
             logging.info(f"Successfully fetched {url} with httpx.")
             return page.body, page.content_type
@@ -416,6 +421,12 @@ def is_bot_wall(text: str | None) -> str | None:
     return _notice_in(text, BOT_WALL_MARKERS)
 
 
+def cut_page(page: str) -> str:
+    """*page* up to its MAX_TAGS-th tag."""
+    parts = page.split("<", MAX_TAGS)
+    return page[: -len(parts[-1]) - 1] if len(parts) > MAX_TAGS else page
+
+
 def decode_page(body: bytes, content_type: str) -> str:
     """*body* as text, in the charset its header or its meta tag names, else UTF-8. [REH]"""
     if header := _HEADER_CHARSET_RE.search(content_type):
@@ -433,7 +444,7 @@ def _read_page(body: bytes, content_type: str, url: str) -> dict[str, Any]:
     """The page's text as process_url fields. Can take seconds: never call it on the event loop. [PA]"""
     kind = content_type.lower().partition(";")[0].strip()
     if kind in _HTML_TYPES:
-        page = decode_page(body, content_type)
+        page = cut_page(decode_page(body, content_type))
         if get_domain_info(url).get("type") == "youtube" and (text := _youtube_page_text(page, url)):
             # "complete": short because the page is, not because a paywall cut it.
             return {"text": text, "complete": True}
@@ -441,13 +452,22 @@ def _read_page(body: bytes, content_type: str, url: str) -> dict[str, Any]:
         if not text or _notice_in(text, BOT_WALL_MARKERS + _BROWSER_NOTICES):
             return {"error": "empty_or_js_only"}
         return {"text": text[:MAX_TEXT_CHARS]}
-    if kind == "application/pdf" or body.startswith(b"%PDF-"):
-        text = read_pdf_text(body, MAX_TEXT_CHARS)
-        return {"text": text, "complete": True} if text else {"error": "pdf_without_text"}
     if kind.startswith("text/") or kind in _TEXT_TYPES:
         text = decode_page(body, content_type).strip()[:MAX_TEXT_CHARS]
         return {"text": text, "complete": True} if text else {"error": "empty_file"}
     return {"error": "unsupported_content_type"}
+
+
+async def _read_pdf(body: bytes) -> dict[str, Any]:
+    """The text of a PDF as process_url fields."""
+    with tempfile.NamedTemporaryFile(suffix=".pdf") as file:
+        await asyncio.to_thread(Path(file.name).write_bytes, body)
+        try:
+            text, _ = await read_apart(Path(file.name), ".pdf", PDF_READ_S)
+        except ValueError as exc:
+            logging.info("web.pdf_unreadable error=%s", exc)
+            return {"error": "pdf_without_text"}
+    return {"text": text[:MAX_TEXT_CHARS], "complete": True}
 
 
 async def process_url(url: str) -> dict[str, Any]:
@@ -488,7 +508,10 @@ async def process_url(url: str) -> dict[str, Any]:
         fetched = await fetch_url_content(url)
         if fetched is None:
             return result | {"error": "fetch_failed"}
-        return result | await asyncio.to_thread(_read_page, *fetched, url)
+        body, content_type = fetched
+        if body.startswith(b"%PDF-") or content_type.lower().startswith("application/pdf"):
+            return result | await _read_pdf(body)
+        return result | await asyncio.to_thread(_read_page, body, content_type, url)
     except Exception as e:
         logging.exception(f"Reading {url} failed: {e}")
         return result | {"error": f"All content extraction methods failed for {url}."}
