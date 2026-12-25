@@ -5,6 +5,7 @@ import atexit
 import base64
 import inspect
 import os
+import re
 import ssl
 import time
 from collections.abc import AsyncGenerator
@@ -448,6 +449,11 @@ atexit.register(_atexit_close_clients)
 
 # Workers AI speaks the OpenAI chat format at this path. [CMV]
 _CLOUDFLARE_AI_BASE = "https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/v1"
+
+
+def _loggable_base(base_url: str | None) -> str:
+    """The provider URL for logs, without the Cloudflare account id in it. [SFT]"""
+    return re.sub(r"(/accounts/)[^/]+", r"\1***", base_url or "")
 
 
 def _resolve_openai_compatible_endpoint(provider_name: str | None, config: dict[str, Any]) -> tuple[str | None, str | None, str]:
@@ -1326,7 +1332,7 @@ async def _generate_vl_response_with_retry(
                         "model": selected_model,
                         "usage": usage_info,
                         "backend": attempt_provider,
-                        "telemetry": {"provider_base": attempt_base_url},
+                        "telemetry": {"provider_base": _loggable_base(attempt_base_url)},
                     }
 
                 except httpx.HTTPStatusError as he:
@@ -1482,7 +1488,7 @@ async def _generate_vl_response_with_retry(
     logger.info(
         "vl.attempt model=%s provider_base=%s stream=%s (single-provider mode)",
         model_name,
-        single_base_url,
+        _loggable_base(single_base_url),
         stream_flag,
     )
 
@@ -1520,7 +1526,7 @@ async def _generate_vl_response_with_retry(
             exhaustion_error.vl_exhausted = True
             exhaustion_error.vl_ladder_summary = f"{model_name}:fail"
             exhaustion_error.vl_attempts = 1
-            exhaustion_error.vl_provider_base = single_base_url
+            exhaustion_error.vl_provider_base = _loggable_base(single_base_url)
             raise exhaustion_error from exc
 
         elapsed_ms = int((time.monotonic() - start) * 1000)
@@ -1545,7 +1551,7 @@ async def _generate_vl_response_with_retry(
             empty_err.vl_exhausted = True
             empty_err.vl_ladder_summary = f"{model_name}:empty_completion"
             empty_err.vl_attempts = 1
-            empty_err.vl_provider_base = single_base_url
+            empty_err.vl_provider_base = _loggable_base(single_base_url)
             raise empty_err
         usage_info = {
             "prompt_tokens": getattr(usage, "prompt_tokens", 0),
@@ -1558,7 +1564,7 @@ async def _generate_vl_response_with_retry(
             "model": model_name,
             "usage": usage_info,
             "backend": single_provider,
-            "telemetry": {"provider_base": single_base_url, "ladder_attempts": 1},
+            "telemetry": {"provider_base": _loggable_base(single_base_url), "ladder_attempts": 1},
         }
     finally:
         await _safe_aclose_openai_client(client)

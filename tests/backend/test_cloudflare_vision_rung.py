@@ -8,14 +8,17 @@ could answer, so nearly every picture went unread for a week.
 
 from __future__ import annotations
 
+import contextlib
+import logging
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
 from bot import openai_backend, reasoning_policy
 from bot.enhanced_retry import EnhancedRetryManager, ProviderConfig, get_retry_manager
-from bot.exceptions import VisionRungError
+from bot.exceptions import APIError, VisionRungError
 from bot.modality import InputItem, InputModality
 from bot.router import Router
 
@@ -64,7 +67,7 @@ def backend(monkeypatch, tmp_path):
     """Real backend and ladder, fake HTTP client. ``errors`` maps a model to the error it raises."""
     prompt = tmp_path / "vl.txt"
     prompt.write_text("You describe images.", encoding="utf-8")
-    config = {**CF_KEYS, "OPENAI_API_KEY": "or-key", "OPENROUTER_API_KEY": "or-key", "OPENAI_API_BASE": "https://openrouter.ai/api/v1", "NVIDIA_NIM_API_KEY": "nim-key", "NVIDIA_NIM_API_BASE": NIM_URL}
+    config: dict[str, Any] = {**CF_KEYS, "OPENAI_API_KEY": "or-key", "OPENROUTER_API_KEY": "or-key", "OPENAI_API_BASE": "https://openrouter.ai/api/v1", "NVIDIA_NIM_API_KEY": "nim-key", "NVIDIA_NIM_API_BASE": NIM_URL}
     config |= {"VL_PROMPT_FILE": str(prompt), "VISION_PER_ITEM_BUDGET": 10.0, "TEMPERATURE": 0.1}
     calls: list[SimpleNamespace] = []
     errors: dict[str, str] = {}
@@ -96,6 +99,20 @@ async def test_cloudflare_gets_its_own_url_key_and_no_thinking(backend) -> None:
     [call] = backend.calls
     assert (call.url, call.key, call.model) == (CF_URL, "cf-token", CF_MODEL)
     assert call.body == {"chat_template_kwargs": {"enable_thinking": False}}
+
+
+@pytest.mark.parametrize("fails", [False, True])
+@pytest.mark.parametrize("override", [None, f"cloudflare|{CF_MODEL}"])
+async def test_account_id_stays_out_of_the_logs(backend, caplog, override, fails) -> None:
+    caplog.set_level(logging.DEBUG)
+    if fails:
+        backend.errors.update(dict.fromkeys((CF_MODEL, "@cf/second", "nim-vl"), SCREENING_503))
+    result = None
+    with contextlib.suppress(APIError):
+        result = await openai_backend.generate_vl_response("x.png", model_override=override)
+    assert backend.calls[0].url == CF_URL
+    assert "vl.final" in caplog.text
+    assert "acct123" not in caplog.text + str(result)
 
 
 async def test_spent_cloudflare_quota_falls_through_to_nim(backend) -> None:
