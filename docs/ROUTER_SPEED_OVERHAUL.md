@@ -42,7 +42,7 @@ ROUTER_FAST_CLASSIFY_ENABLE=true
 **Purpose**: Eliminate per-call client overhead, enable connection reuse
 
 **Features**:
-- HTTP/2 connection pooling with DNS caching
+- HTTP/2 connection pooling
 - Per-host concurrency limits and circuit breakers
 - Retry logic with exponential backoff and jitter
 - Connection timeout and deadline enforcement
@@ -57,7 +57,6 @@ ROUTER_FAST_CLASSIFY_ENABLE=true
 **Configuration**:
 ```env
 HTTP2_ENABLE=true
-HTTP_DNS_CACHE_TTL_S=300
 HTTP_MAX_CONNECTIONS=100
 HTTP_MAX_KEEPALIVE_CONNECTIONS=20
 HTTP_CONNECT_TIMEOUT_MS=5000
@@ -240,7 +239,6 @@ Single-Flight Cache Check → Budget-Managed Execution → Single Response
 - Connection pool utilization
 - Request success/failure rates
 - Circuit breaker trips
-- DNS cache hit rates
 - Per-host latency tracking
 
 **Concurrency Metrics**:
@@ -264,7 +262,6 @@ ROUTER_MAX_CONCURRENCY_HEAVY=2
 # HTTP/2 Client Optimization  
 HTTP2_ENABLE=true
 HTTP_MAX_CONNECTIONS=100
-HTTP_DNS_CACHE_TTL_S=300
 
 # Tweet Flow Optimization
 TWEET_FLOW_ENABLED=true

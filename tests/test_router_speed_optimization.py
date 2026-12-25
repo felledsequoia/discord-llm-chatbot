@@ -142,7 +142,6 @@ class TestSharedHttpClient:
         config = {
             "HTTP2_ENABLE": True,
             "HTTP_MAX_CONNECTIONS": 10,
-            "HTTP_DNS_CACHE_TTL_S": 300,
         }
 
         async with SharedHttpClient(config) as client:

@@ -115,13 +115,12 @@
 | `HF_SPACE_EDIT_TIMEOUT_S` | `—` | Timeout for hf space edit in seconds. |
 | `HF_TOKEN` | `—` | Configuration for hf token. |
 | `HISTORY_WINDOW` | `10` | Configuration for history window. |
-| `HTTP2_ENABLE` | `true` | Enable or disable http2. |
-| `HTTP_CONNECT_TIMEOUT_MS` | `1500` | Timeout for http connect in ms. |
-| `HTTP_DNS_CACHE_TTL_S` | `300` | Configuration for http dns cache ttl s. |
-| `HTTP_MAX_CONNECTIONS` | `64` | Configuration for http max connections. |
-| `HTTP_MAX_KEEPALIVE_CONNECTIONS` | `32` | Configuration for http max keepalive connections. |
-| `HTTP_READ_TIMEOUT_MS` | `5000` | Timeout for http read in ms. |
-| `HTTP_TOTAL_DEADLINE_MS` | `6000` | Configuration for http total deadline ms. |
+| `HTTP2_ENABLE` | `true` | HTTP/2 for the shared web client, when the `h2` package is installed. |
+| `HTTP_CONNECT_TIMEOUT_MS` | `1500` | Time to connect, for requests that bring no limit of their own. |
+| `HTTP_MAX_CONNECTIONS` | `64` | Connections the shared web client may have open at once. |
+| `HTTP_MAX_KEEPALIVE_CONNECTIONS` | `32` | How many of them stay open for the next request. |
+| `HTTP_READ_TIMEOUT_MS` | `5000` | Longest silence while an answer arrives. |
+| `HTTP_TOTAL_DEADLINE_MS` | `6000` | Time for a request with all its retries, when it brings no limit of its own. |
 | `HYBRID_FORCE_PERCEPTION_ON_REPLY` | `—` | Configuration for hybrid force perception on reply. |
 | `IMAGEDL_DEBUG` | `0` | Configuration for imagedl debug. |
 | `IMAGEDL_REFERER` | `https://x.com/` | Configuration for imagedl referer. |
