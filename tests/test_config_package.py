@@ -366,3 +366,17 @@ class TestBackwardCompatibilityImports:
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
+
+
+def test_the_vision_flags_are_logged_when_they_change(monkeypatch, caplog) -> None:
+    """The line said "one-time", and came every five minutes."""
+    from bot.config import _base
+
+    monkeypatch.setattr(_base, "_logged_flags", "")
+    with caplog.at_level("INFO", logger=_base.logger.name):
+        for flag in ("true", "true", "false"):
+            monkeypatch.setenv("VISION_T2I_ENABLED", flag)
+            _base.invalidate_config_cache()
+            limits = _base.load_config()
+    assert sum(record.getMessage().startswith("VISION_FLAGS") for record in caplog.records) == 2
+    assert (limits["VISION_BUDGET_PER_JOB_USD"], limits["VISION_BUDGET_DAILY_USD"]) == (0.25, 5.0)

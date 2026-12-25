@@ -206,6 +206,7 @@ class VisionBudgetManager:
 
         # User locks for concurrent access
         self._user_locks: dict[str, asyncio.Lock] = {}
+        self._seen_users: set[str] = set()
         self._lock_manager = asyncio.Lock()
 
         # Pricing table
@@ -322,22 +323,31 @@ class VisionBudgetManager:
         Only ever touches the one file for `user_id` -- no other user's data is
         read or rewritten, unlike the old all-users-in-one-file design.
         """
+        # Always today's settings: the limits in the file are the ones from its first day. [CMV]
+        limits = {
+            "daily_limit": str(self.config.get("VISION_BUDGET_DAILY_USD", 5.0)),
+            "weekly_limit": str(self.config.get("VISION_BUDGET_WEEKLY_USD", 20.0)),
+            "monthly_limit": str(self.config.get("VISION_BUDGET_MONTHLY_USD", 50.0)),
+        }
+        first_time = user_id not in self._seen_users
+        self._seen_users.add(user_id)
+
         path = self._user_budget_path(user_id)
         if path.exists():
             try:
                 with open(path) as f:
                     data = json.load(f)
-                return UserBudget.from_dict(data)
+                budget = UserBudget.from_dict({**data, **limits})
+                if first_time and budget.get_reserved_amount() > Money.zero():
+                    # No job survives a restart, so nobody is left to release what it had reserved.
+                    # Saved right here, because the check before a job only reads. [REH]
+                    budget.set_reserved_amount(Money.zero())
+                    self._atomic_write_json(path, budget.to_dict())
+                return budget
             except (json.JSONDecodeError, KeyError, OSError) as e:
                 logger.exception(f"Failed to load budget for user {user_id}: {e}")
 
-        # Create new budget with defaults from config
-        budget = UserBudget(
-            user_id=user_id,
-            daily_limit=str(self.config.get("VISION_DAILY_LIMIT", 5.0)),
-            weekly_limit=str(self.config.get("VISION_WEEKLY_LIMIT", 20.0)),
-            monthly_limit=str(self.config.get("VISION_MONTHLY_LIMIT", 50.0)),
-        )
+        budget = UserBudget(user_id=user_id, **limits)
         self._atomic_write_json(path, budget.to_dict())
         return budget
 

@@ -1838,7 +1838,7 @@ class UnifiedVisionAdapter:
                         "novita:txt2img",
                         "together",
                     ],
-                    "budget_per_job_usd": 0.25,
+                    "budget_per_job_usd": self.config.get("VISION_BUDGET_PER_JOB_USD", 0.25),
                     "prefer_model": {"image": "qwen-image", "video": "svd-xt"},
                     "nsfw_mode": "block",
                     "auto_fallback": True,

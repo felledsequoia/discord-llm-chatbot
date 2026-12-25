@@ -245,9 +245,9 @@ class TestBudgetManager:
         """Create test budget manager."""
         config = {
             "VISION_DATA_DIR": str(tmp_path),
-            "VISION_DAILY_LIMIT": 5.0,
-            "VISION_WEEKLY_LIMIT": 20.0,
-            "VISION_MONTHLY_LIMIT": 50.0,
+            "VISION_BUDGET_DAILY_USD": 5.0,
+            "VISION_BUDGET_WEEKLY_USD": 20.0,
+            "VISION_BUDGET_MONTHLY_USD": 50.0,
         }
         return VisionBudgetManager(config)
 
@@ -279,6 +279,29 @@ class TestBudgetManager:
         result3 = await budget_manager.check_budget(request)
         assert not result3.approved
         assert "Daily budget limit reached" in result3.user_message
+
+    async def test_a_changed_limit_counts_for_everybody(self, tmp_path) -> None:
+        """The limit stood in a person's file since the first picture, and no setting could change it."""
+        request = VisionRequest(user_id="someone", task=VisionTask.TEXT_TO_IMAGE, prompt="test", estimated_cost=0.50)
+        assert (await VisionBudgetManager({"VISION_DATA_DIR": str(tmp_path)}).check_budget(request)).approved
+        lower = VisionBudgetManager({"VISION_DATA_DIR": str(tmp_path), "VISION_BUDGET_DAILY_USD": 0.10})
+        assert not (await lower.check_budget(request)).approved
+
+    async def test_a_restart_frees_what_unfinished_jobs_had_reserved(self, tmp_path) -> None:
+        """Every job that a restart cut off took a bit of that person's limit away for good."""
+        config = {"VISION_DATA_DIR": str(tmp_path)}
+        request = VisionRequest(user_id="someone", task=VisionTask.TEXT_TO_IMAGE, prompt="test", estimated_cost=0.50)
+        await VisionBudgetManager(config).reserve_budget("someone", Money("4.90"))
+
+        restarted = VisionBudgetManager(config)
+        # The order of a real job: the check only reads, so what it freed has to be saved by then.
+        assert (await restarted.check_budget(request)).approved
+        await restarted.reserve_budget("someone", Money("0.50"))
+        saved = json.loads((tmp_path / "budgets" / "someone.json").read_text())
+        assert Money(saved["reserved_amount"]) == Money("0.50")
+        # What is reserved from now on counts as before.
+        await restarted.reserve_budget("someone", Money("4.40"))
+        assert not (await restarted.check_budget(request)).approved
 
     @pytest.mark.asyncio
     async def test_record_actual_cost(self, budget_manager) -> None:
@@ -392,9 +415,9 @@ class TestIntegration:
         # Setup
         config = {
             "VISION_DATA_DIR": str(tmp_path),
-            "VISION_DAILY_LIMIT": 5.0,
-            "VISION_WEEKLY_LIMIT": 20.0,
-            "VISION_MONTHLY_LIMIT": 50.0,
+            "VISION_BUDGET_DAILY_USD": 5.0,
+            "VISION_BUDGET_WEEKLY_USD": 20.0,
+            "VISION_BUDGET_MONTHLY_USD": 50.0,
         }
 
         budget_manager = VisionBudgetManager(config)

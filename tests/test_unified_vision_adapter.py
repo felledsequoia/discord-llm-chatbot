@@ -97,6 +97,9 @@ class TestUnifiedVisionAdapter:
         assert normalized.steps == 20
         assert normalized.guidance_scale == 7.5
 
+    def test_the_limit_per_picture_is_the_one_from_the_settings(self, unified_adapter) -> None:
+        assert unified_adapter.provider_config["vision"]["default_policy"]["budget_per_job_usd"] == 10.0
+
     def test_provider_selection(self, unified_adapter, vision_request) -> None:
         """Test automatic provider selection logic [CA]."""
         # Override budget to allow providers to be selected

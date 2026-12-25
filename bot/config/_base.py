@@ -188,6 +188,7 @@ def _parse_bool_str(raw: str | None, default: bool) -> bool:
 _config_cache: dict[str, Any] | None = None
 _cache_timestamp: float = 0
 CACHE_TTL = 300  # 5 minute cache TTL
+_logged_flags = ""
 
 # Last known good config for hot-reload rollback
 _last_good_config: dict[str, Any] | None = None
@@ -829,6 +830,10 @@ def _build_config(env_getter: Callable[[str, str | None], str | None]) -> dict[s
         "VL_MAX_TOTAL_BYTES": _low_resource_int("VL_MAX_TOTAL_BYTES", 20 * 1024 * 1024, 5 * 1024 * 1024),
         "SCREENSHOT_LOW_RESOURCE_WIDTH": _low_resource_int("SCREENSHOT_LOW_RESOURCE_WIDTH", 1920, 1280),
         "SCREENSHOT_LOW_RESOURCE_HEIGHT": _low_resource_int("SCREENSHOT_LOW_RESOURCE_HEIGHT", 1080, 720),
+        "VISION_BUDGET_PER_JOB_USD": _safe_float(env_getter("VISION_BUDGET_PER_JOB_USD", None), "0.25", "VISION_BUDGET_PER_JOB_USD"),
+        "VISION_BUDGET_DAILY_USD": _safe_float(env_getter("VISION_BUDGET_DAILY_USD", None), "5.0", "VISION_BUDGET_DAILY_USD"),
+        "VISION_BUDGET_WEEKLY_USD": _safe_float(env_getter("VISION_BUDGET_WEEKLY_USD", None), "20.0", "VISION_BUDGET_WEEKLY_USD"),
+        "VISION_BUDGET_MONTHLY_USD": _safe_float(env_getter("VISION_BUDGET_MONTHLY_USD", None), "50.0", "VISION_BUDGET_MONTHLY_USD"),
         "VISION_BUDGET_PARSE_FALLBACK_COST_USD": _safe_float(
             env_getter("VISION_BUDGET_PARSE_FALLBACK_COST_USD", None),
             "0.02",
@@ -942,7 +947,7 @@ def _build_config(env_getter: Callable[[str, str | None], str | None]) -> dict[s
 
 def load_config() -> dict[str, Any]:
     """Load configuration from environment variables with intelligent caching."""
-    global _config_cache, _cache_timestamp, _last_good_config
+    global _config_cache, _cache_timestamp, _last_good_config, _logged_flags
 
     # Check if we have a valid cached config (performance optimization)
     current_time = time.time()
@@ -955,7 +960,7 @@ def load_config() -> dict[str, Any]:
 
     config = _build_config(os_env_getter)
 
-    # One-time startup VISION flags summary [PA]
+    # VISION flags summary: at the start, and when they change. [PA]
     try:
         _ve_raw = _clean_env_value(os.getenv("VISION_ENABLED"))
         _t2i_raw = _clean_env_value(os.getenv("VISION_T2I_ENABLED"))
@@ -963,7 +968,10 @@ def load_config() -> dict[str, Any]:
         t2i_src = "env" if _t2i_raw is not None else "default"
         _ve = _parse_bool_str(_ve_raw, True)
         _t2i = _parse_bool_str(_t2i_raw, True)
-        logger.info(f"VISION_FLAGS raw={{VISION_ENABLED:{_ve_raw}, VISION_T2I_ENABLED:{_t2i_raw}}} parsed={{vision_enabled:{_ve}, t2i:{_t2i}}} source={{vision_enabled:{ve_src}, t2i:{t2i_src}}}")
+        flags = f"VISION_FLAGS raw={{VISION_ENABLED:{_ve_raw}, VISION_T2I_ENABLED:{_t2i_raw}}} parsed={{vision_enabled:{_ve}, t2i:{_t2i}}} source={{vision_enabled:{ve_src}, t2i:{t2i_src}}}"
+        if flags != _logged_flags:
+            _logged_flags = flags
+            logger.info(flags)
     except (AttributeError, TypeError, ValueError) as e:
         logger.debug(f"Failed to log VISION_FLAGS: {e}")
 
