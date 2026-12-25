@@ -1,11 +1,42 @@
+import os
 import signal
+import tempfile
+from pathlib import Path
 from unittest.mock import Mock
 
+import dotenv
 import pytest
 
-from bot.commands.image_upgrade_commands import ImageUpgradeManager
-
 TEST_LIMIT_S = 120  # all tests together take about 70 s
+
+# Tests also get run in the folder where the bot lives. There they took its keys and settings from
+# .env, put test data into its profiles and its list of models, and opened the store with its
+# memories. So they get neither the file nor those folders. This has to come before the first import
+# of the bot, which reads both. [SFT]
+_BOT_ENV = (Path(__file__).parent.parent / ".env").resolve()
+_load_dotenv = dotenv.load_dotenv
+_data = tempfile.TemporaryDirectory(prefix="bot-tests-")  # deleted when the tests are done
+
+
+def _load_any_other_dotenv(dotenv_path=None, *args, **kwargs) -> bool:
+    if dotenv_path is None or Path(dotenv_path).resolve() == _BOT_ENV:
+        return False
+    return _load_dotenv(dotenv_path, *args, **kwargs)
+
+
+dotenv.load_dotenv = _load_any_other_dotenv
+for _setting, _place in {
+    "USER_PROFILE_DIR": "user_profiles",
+    "SERVER_PROFILE_DIR": "server_profiles",
+    "VISION_DATA_DIR": "vision_data",
+    "TEXT_DISCOVERY_CACHE_PATH": "vision_data/free_text_models.json",
+    "VISION_DISCOVERY_CACHE_PATH": "vision_data/free_vision_models.json",
+    "VISION_DISCOVERY_QUARANTINE_PATH": "vision_data/vision_model_quarantine.json",
+    "RAG_DB_PATH": "chroma_db",
+    "PERSISTENT_MEMORY_CHROMA_PATH": "chroma_db",
+    "VIDEO_CACHE_DIR": "video_audio",
+}.items():
+    os.environ[_setting] = str(Path(_data.name) / _place)
 
 
 @pytest.fixture(autouse=True)
@@ -24,6 +55,8 @@ def _fail_a_hung_test_by_name():
 
 @pytest.fixture
 def upgrade_manager():
+    from bot.commands.image_upgrade_commands import ImageUpgradeManager
+
     bot = Mock()
     bot.config = {
         "IMAGE_UPGRADE_REACTIONS": "🖼️,🔎,🏷️,🧠,↩️",

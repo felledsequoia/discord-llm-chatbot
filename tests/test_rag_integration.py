@@ -293,6 +293,7 @@ class TestRAGBootstrap:
             mock_backend.update_document.return_value = [VectorDocument.create("test", "chunk", np.random.rand(384), 0)]
 
             bootstrap = RAGBootstrap(mock_backend, str(kb_path))
+            bootstrap.version_file = Path(temp_dir) / "versions.json"
 
             # Test bootstrap with force_refresh=True for fresh temp directory [CSD]
             result = await bootstrap.bootstrap_knowledge_base(force_refresh=True)
@@ -321,6 +322,7 @@ class TestRAGBootstrap:
             mock_backend.update_document.return_value = [VectorDocument.create("test", "chunk", np.random.rand(384), 0)]
 
             bootstrap = RAGBootstrap(mock_backend, str(kb_path))
+            bootstrap.version_file = Path(temp_dir) / "versions.json"
 
             # Initial bootstrap
             await bootstrap.bootstrap_knowledge_base()

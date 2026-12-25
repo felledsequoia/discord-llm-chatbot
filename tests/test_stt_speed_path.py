@@ -98,6 +98,11 @@ async def test_ffmpeg_fallback_probe_never_decodes(monkeypatch, tmp_path: Path) 
 # ------------------------------------------------------- stall detector (5)
 
 
+@pytest.fixture(autouse=True)
+def _own_cache(monkeypatch, tmp_path: Path) -> None:
+    monkeypatch.setattr(hear, "PCM_CACHE_DIR", tmp_path / "stt_pcm")
+
+
 async def _open_stream(code: str, stall_s: float, tmp_path: Path) -> hear.FFMpegPCMStream:
     proc = await asyncio.create_subprocess_exec(sys.executable, "-c", code, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
     stream = hear.FFMpegPCMStream(
