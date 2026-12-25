@@ -534,6 +534,6 @@
 | `X_TWEET_FIELDS` | `id,text,created_at,author_id,public_metrics,possibly_sensitive,lang,attachments,entities,referenced_tweets,conversation_id` | Configuration for x tweet fields. |
 | `X_TWITTER_STT_PROBE_FIRST` | `true` | Fast probe: attempt STT on X URLs before API/syndication (helps video tweets route to STT) |
 | `X_USER_FIELDS` | `id,name,username,profile_image_url,verified,protected` | Configuration for x user fields. |
-| `YOUTUBE_TRANSCRIPT_PREFERRED_LANGS` | `—` | Configuration for youtube transcript preferred langs. |
+| `YOUTUBE_TRANSCRIPT_PREFERRED_LANGS` | `en,en-US` | Caption languages to take first. After them comes the language of the video. Machine translations are never used. |
 | `YTDLP_PROBE_CACHE_MAX_ENTRIES` | `—` | Configuration for ytdlp probe cache max entries. |
 | `YTDLP_PROBE_CACHE_TTL_S` | `—` | Configuration for ytdlp probe cache ttl s. |
