@@ -55,7 +55,7 @@ bot/core/bot.py:setup_hook()  (line 447)
   ├─ setup_router()                           # Creates Router + VisionOrchestrator
   ├─ setup_rag()
   ├─ load_extensions()                        # Command cogs
-  └─ setup_command_error_handler()
+  └─ event(on_command_error)                 # bot/events/command_error_handler.py
 ```
 
 **Important**: Background tasks are registered in TWO places:

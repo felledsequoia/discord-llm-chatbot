@@ -57,10 +57,10 @@ jobs:
         run: |
           export DISCORD_TOKEN=fake_token_smoketest
           export OPENAI_API_KEY=fake_key_smoketest
-          export COMMAND_PREFIX="!"
+          export BOT_PREFIX="!"
           export BOT_SPEAKS_ONLY_WHEN_SPOKEN_TO=true
           export VISION_ENABLED=false
           export TTS_ENABLED=false
           export PERSISTENT_MEMORY_ENABLE=false
-          export RAG_ENABLED=false
-          uv run python -c "from bot.config import load_config; cfg = load_config(); assert 'COMMAND_PREFIX' in cfg; print('Config validation: OK')"
+          export ENABLE_RAG=false
+          uv run python -c "from bot.config import load_config; cfg = load_config(); assert cfg['VISION_ENABLED'] is cfg['PERSISTENT_MEMORY_ENABLE'] is False; print('Config validation: OK')"

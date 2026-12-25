@@ -1310,24 +1310,6 @@
       },
       {
         "key": "MAX_SERVER_MEMORY",
-        "source": "environ_index",
-        "file": "scripts/test_server_memory.py",
-        "line": 109,
-        "default": null,
-        "coerced_as": null,
-        "notes": null
-      },
-      {
-        "key": "MAX_SERVER_MEMORY",
-        "source": "environ_index",
-        "file": "scripts/test_server_memory.py",
-        "line": 134,
-        "default": null,
-        "coerced_as": null,
-        "notes": null
-      },
-      {
-        "key": "MAX_SERVER_MEMORY",
         "source": "getenv",
         "file": "build/lib/bot/config.py",
         "line": 210,
