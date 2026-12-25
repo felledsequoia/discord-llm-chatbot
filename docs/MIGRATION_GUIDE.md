@@ -388,6 +388,7 @@ from bot.types import Command
 
 # Assuming fixtures like mock_bot, mock_logger, and mock_message are defined as in test_router.py
 
+
 @pytest.mark.asyncio
 async def test_example_flow(router_setup, mock_message):
     """Example test for a custom flow."""
@@ -398,13 +399,13 @@ async def test_example_flow(router_setup, mock_message):
     mock_custom_flow = AsyncMock(return_value="Custom flow response")
 
     # 3. Instantiate the router using the factory, providing the mock flow
-    router = router_factory(flow_overrides={'process_text': mock_custom_flow})
+    router = router_factory(flow_overrides={"process_text": mock_custom_flow})
 
     # 4. Set up the mock message and the return value for the command parser
     mock_message.content = "!custom_command"
     mock_parse_command.return_value = MockParsedCommand(
         command=Command.CHAT,  # Or any other relevant command
-        cleaned_content="custom_command"
+        cleaned_content="custom_command",
     )
 
     # 5. Dispatch the message

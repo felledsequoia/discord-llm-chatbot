@@ -95,7 +95,6 @@ def test_build_url_transcript_result_defaults_abort_reason_and_demux() -> None:
     assert result["metadata"]["demux_fallback"] is False
 
 
-
 def test_clipped_media_transcript_is_marked_partial() -> None:
     from types import SimpleNamespace
 

@@ -49,13 +49,15 @@ if request.task == VisionTask.IMAGE_TO_IMAGE and request.input_image_data:
     elif request.input_image_data[:4] == b"RIFF":
         ct = "image/webp"
     image_url = f"data:{ct};base64,{b64_image}"
-    messages = [{
-        "role": "user",
-        "content": [
-            {"type": "image_url", "image_url": {"url": image_url}},
-            {"type": "text", "text": f"Edit this image: {request.prompt}"},
-        ],
-    }]
+    messages = [
+        {
+            "role": "user",
+            "content": [
+                {"type": "image_url", "image_url": {"url": image_url}},
+                {"type": "text", "text": f"Edit this image: {request.prompt}"},
+            ],
+        }
+    ]
 else:
     messages = [{"role": "user", "content": request.prompt}]
 ```

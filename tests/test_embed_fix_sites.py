@@ -202,9 +202,7 @@ def test_spotify_non_track_links_are_left_alone():
     # FxSpotify cannot embed these inline; Discord's own unfurl stays and the original is not suppressed.
     for kind in ("album", "playlist", "artist", "show", "episode"):
         assert find_fixes(f"https://open.spotify.com/intl-de/{kind}/4FtB48pvBgvaqtM8AtCZ0O?si=abc") == []
-    assert find_fixes("https://open.spotify.com/intl-de/track/4FtB48pvBgvaqtM8AtCZ0O?si=abc")[0].rewritten == (
-        "https://open.fxspotify.com/track/4FtB48pvBgvaqtM8AtCZ0O"
-    )
+    assert find_fixes("https://open.spotify.com/intl-de/track/4FtB48pvBgvaqtM8AtCZ0O?si=abc")[0].rewritten == ("https://open.fxspotify.com/track/4FtB48pvBgvaqtM8AtCZ0O")
 
 
 def test_spotify_proxy_link_is_not_refixed():

@@ -79,21 +79,21 @@ This means tasks are duplicated (memory_service, memory_distiller, server_archiv
 
 ### LLMBot key attributes for dashboard access:
 ```python
-bot.config              # dict - live config snapshot
-bot.user                # discord.ClientUser - bot's own user
-bot.guilds              # list[discord.Guild] - all guilds
-bot._is_ready           # asyncio.Event - signals ready state
-bot.metrics             # PrometheusMetrics or NoopMetrics
-bot.router              # Router instance (message dispatch)
-bot.tts_manager         # TTSManager or None
-bot.archive_service     # ServerArchiveService or None
-bot.message_processor   # MessageProcessor
-bot.user_profiles       # dict - user profile cache
-bot.server_profiles     # dict - server profile cache
-bot._background_tasks   # set[asyncio.Task] - tracked tasks
+bot.config  # dict - live config snapshot
+bot.user  # discord.ClientUser - bot's own user
+bot.guilds  # list[discord.Guild] - all guilds
+bot._is_ready  # asyncio.Event - signals ready state
+bot.metrics  # PrometheusMetrics or NoopMetrics
+bot.router  # Router instance (message dispatch)
+bot.tts_manager  # TTSManager or None
+bot.archive_service  # ServerArchiveService or None
+bot.message_processor  # MessageProcessor
+bot.user_profiles  # dict - user profile cache
+bot.server_profiles  # dict - server profile cache
+bot._background_tasks  # set[asyncio.Task] - tracked tasks
 bot._active_long_running_tasks  # dict[str, asyncio.Task]
-bot.console             # Rich Console
-bot.memory_save_task    # discord.ext.tasks.Loop
+bot.console  # Rich Console
+bot.memory_save_task  # discord.ext.tasks.Loop
 ```
 
 
@@ -101,24 +101,24 @@ bot.memory_save_task    # discord.ext.tasks.Loop
 
 ```python
 # From LLMBot instance:
-bot.guilds                           # list[discord.Guild]
-bot.get_guild(guild_id)              # discord.Guild | None
-bot.get_channel(channel_id)          # discord.abc.GuildChannel | None
-bot.get_user(user_id)                # discord.User | None
+bot.guilds  # list[discord.Guild]
+bot.get_guild(guild_id)  # discord.Guild | None
+bot.get_channel(channel_id)  # discord.abc.GuildChannel | None
+bot.get_user(user_id)  # discord.User | None
 
 # Guild object:
 guild.id, guild.name, guild.member_count, guild.owner
-guild.channels                       # list of channels
+guild.channels  # list of channels
 guild.text_channels, guild.voice_channels
 
 # Channel object:
 channel.id, channel.name, channel.guild
-channel.members                      # for voice channels
-await channel.history(limit=N)       # message history
+channel.members  # for voice channels
+await channel.history(limit=N)  # message history
 
 # ServerArchiveService also provides:
-service.store.counts(guild_id=...)   # {guilds, channels, threads, users, messages, ...}
-service.get_status(guild_id=...)     # full status dict
+service.store.counts(guild_id=...)  # {guilds, channels, threads, users, messages, ...}
+service.get_status(guild_id=...)  # full status dict
 ```
 
 
@@ -193,6 +193,7 @@ def _connect(self) -> sqlite3.Connection:
     conn.execute("PRAGMA busy_timeout=5000")
     return conn
 
+
 # Each operation: open → lock → execute → commit → close
 # All DB writes go through asyncio.to_thread() to avoid blocking event loop
 ```
@@ -251,7 +252,7 @@ async def main(bot_ref: Optional[Dict[str, LLMBot]] = None) -> NoReturn:
 async def _start_dashboard(self):
     from bot.web.dashboard import create_dashboard_app
     from aiohttp import web
-    
+
     app = create_dashboard_app(self)  # Pass bot reference
     runner = web.AppRunner(app)
     await runner.setup()
@@ -259,10 +260,11 @@ async def _start_dashboard(self):
     site = web.TCPSite(runner, "0.0.0.0", port)
     await site.start()
     self._dashboard_runner = runner  # Store for cleanup
-    
+
     # Keep running until cancelled
     while True:
         await asyncio.sleep(3600)
+
 
 # Add to setup_background_tasks():
 dashboard_task = asyncio.create_task(self._start_dashboard(), name="dashboard")

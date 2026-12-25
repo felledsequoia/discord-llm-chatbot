@@ -1234,12 +1234,7 @@ class Router:
 
     def _skip_x_generic_fallback(self, tweet_id: str | None, syn: Any, x_client: Any) -> bool:
         """Skip slow generic scraping when both X fast paths are unavailable. [PA]"""
-        return bool(
-            tweet_id
-            and syn is None
-            and x_client is None
-            and self.config.get("X_SKIP_GENERIC_ON_SYNDICATION_MISS", True)
-        )
+        return bool(tweet_id and syn is None and x_client is None and self.config.get("X_SKIP_GENERIC_ON_SYNDICATION_MISS", True))
 
     def _syndication_in_error_cooldown(self, tweet_id: str, now: float) -> bool:
         """Whether a recent syndication error still suppresses retries. [PA]"""
@@ -7575,11 +7570,7 @@ class Router:
                             },
                         )
                     self._metric_inc("x.generic_fallback.skipped", None)
-                    return (
-                        "⚠️ I couldn't access this X post. The syndication feed has no "
-                        "text and no API token is configured. Paste the post text or "
-                        "use a public link to continue."
-                    )
+                    return "⚠️ I couldn't access this X post. The syndication feed has no text and no API token is configured. Paste the post text or use a public link to continue."
 
             # Use existing URL processing logic - process_url returns a dict
             url_result, _ = await _bounded(process_url(url), url_process_timeout, "url.process", {"url": url})
@@ -7916,10 +7907,7 @@ class Router:
             )
             notes = await self._silent_video_still_notes(e, message) if message is not None else None
             if notes:
-                return (
-                    f"[SILENT VIDEO: {classified.filename or 'video'}]\n{notes}\n"
-                    "The video has no audio track. Respond using the visual context above."
-                )
+                return f"[SILENT VIDEO: {classified.filename or 'video'}]\n{notes}\nThe video has no audio track. Respond using the visual context above."
             return "🔇 This video has no audio track, so there's nothing for me to transcribe."
 
         except Exception as e:

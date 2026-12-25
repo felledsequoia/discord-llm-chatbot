@@ -303,7 +303,6 @@ def test_slow_decode_retry_only_for_unfinished_pass() -> None:
     assert not hear._should_retry_slow_decode(SimpleNamespace(aborted=True, first_chunk_runtime=1.0))
 
 
-
 def test_with_clip_puts_duration_limit_before_output_muxer() -> None:
     cmd = direct_demux.build_demux_cmd("ffmpeg7", "https://video.twimg.com/a.mp4", Path("/c/o.m4a"), "mp4")
     clipped = direct_demux.with_clip(cmd, 600)

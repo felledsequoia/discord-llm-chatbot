@@ -83,6 +83,7 @@ if message_id in self._processing_locks:
 ```python
 # Add rate limiting and XSS protection
 from html import escape
+
 content = escape(content.strip())
 config_max = self.config.get("MAX_MEMORY_LENGTH", 2000)
 MAX_MEMORY_LENGTH = min(config_max, 2000)

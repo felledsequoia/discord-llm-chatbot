@@ -336,12 +336,12 @@ Per-channel conversation history with configurable max messages.
 ```python
 @dataclass
 class BotAction:
-    content: str              # Text response
-    embeds: List[Embed]       # Rich embeds
-    files: List[File]         # Attachments
-    audio_path: Optional[str] # TTS audio file
-    error: bool               # Error flag
-    meta: Dict[str, Any]      # Metadata
+    content: str  # Text response
+    embeds: List[Embed]  # Rich embeds
+    files: List[File]  # Attachments
+    audio_path: Optional[str]  # TTS audio file
+    error: bool  # Error flag
+    meta: Dict[str, Any]  # Metadata
 ```
 
 ### 8.3 Streaming Status Cards
@@ -403,15 +403,45 @@ HTTP client includes circuit breaker pattern for external APIs:
 
 ```python
 class Command(Enum):
-    CHAT, PING, HELP, SEARCH, TTS, TTS_ALL, SPEAK, SAY,
-    MEMORY_ADD, MEMORY_DEL, MEMORY_SHOW, MEMORY_WIPE,
-    RAG, RAG_BOOTSTRAP, RAG_SEARCH, RAG_STATUS,
+    (
+        CHAT,
+        PING,
+        HELP,
+        SEARCH,
+        TTS,
+        TTS_ALL,
+        SPEAK,
+        SAY,
+    )
+    (
+        MEMORY_ADD,
+        MEMORY_DEL,
+        MEMORY_SHOW,
+        MEMORY_WIPE,
+    )
+    (
+        RAG,
+        RAG_BOOTSTRAP,
+        RAG_SEARCH,
+        RAG_STATUS,
+    )
     ALERT, IMG, IGNORE
 
+
 class InputModality(Enum):
-    TEXT_ONLY, SINGLE_IMAGE, MULTI_IMAGE, VIDEO_URL,
-    AUDIO_VIDEO_FILE, PDF_DOCUMENT, PDF_OCR,
+    (
+        TEXT_ONLY,
+        SINGLE_IMAGE,
+        MULTI_IMAGE,
+        VIDEO_URL,
+    )
+    (
+        AUDIO_VIDEO_FILE,
+        PDF_DOCUMENT,
+        PDF_OCR,
+    )
     GENERAL_URL, SCREENSHOT_URL, UNKNOWN
+
 
 @dataclass
 class BotAction:

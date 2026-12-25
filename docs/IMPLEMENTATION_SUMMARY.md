@@ -115,23 +115,23 @@ async def _process_with_bounded_concurrency(items, max_concurrent=3):
 # bot/tts/manager.py
 class TTSManager:
     def __init__(self, config):
-        self.backend = config.get('TTS_BACKEND', 'stub')  # 'elevenlabs', 'openai', 'stub'
-        self.api_key = config.get('TTS_API_KEY')
-        self.max_text_len = config.get('TTS_MAX_TEXT', 500)
-        self.timeout = config.get('TTS_TIMEOUT', 30)
-    
+        self.backend = config.get("TTS_BACKEND", "stub")  # 'elevenlabs', 'openai', 'stub'
+        self.api_key = config.get("TTS_API_KEY")
+        self.max_text_len = config.get("TTS_MAX_TEXT", 500)
+        self.timeout = config.get("TTS_TIMEOUT", 30)
+
     async def generate_tts(self, text: str, out_path: str) -> str:
         if len(text) > self.max_text_len:
-            text = text[:self.max_text_len-3] + '...'
-        
+            text = text[: self.max_text_len - 3] + "..."
+
         try:
-            if self.backend == 'elevenlabs':
+            if self.backend == "elevenlabs":
                 return await self._elevenlabs_tts(text, out_path)
-            elif self.backend == 'openai':
+            elif self.backend == "openai":
                 return await self._openai_tts(text, out_path)
         except Exception as e:
             logger.warning(f"TTS failed, falling back to stub: {e}")
-        
+
         # Fail closed - stub always works
         return await self._stub_tts(text, out_path)
 ```
@@ -195,17 +195,17 @@ class UsageTracker:
         self.guild_requests: Dict[int, int] = defaultdict(int)
         self.user_tokens: Dict[int, int] = defaultdict(int)
         self.failure_counts: Dict[int, int] = defaultdict(int)
-    
+
     async def track_infer(self, user_id, guild_id, prompt_tokens, completion_tokens):
         self.user_requests[user_id] += 1
         if guild_id:
             self.guild_requests[guild_id] += 1
-        self.user_tokens[user_id] += (prompt_tokens + completion_tokens)
-    
+        self.user_tokens[user_id] += prompt_tokens + completion_tokens
+
     def get_usage(self, user_id) -> dict:
         return {
-            'requests': self.user_requests.get(user_id, 0),
-            'tokens': self.user_tokens.get(user_id, 0),
+            "requests": self.user_requests.get(user_id, 0),
+            "tokens": self.user_tokens.get(user_id, 0),
         }
 ```
 

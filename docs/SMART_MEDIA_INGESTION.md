@@ -323,6 +323,7 @@ media_detector._save_cache()
 
 # Clear audio cache
 import shutil
+
 shutil.rmtree("cache/video_audio", ignore_errors=True)
 ```
 
@@ -360,7 +361,7 @@ Test the system manually with various URL types:
 # Test YouTube video
 url = "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
 
-# Test TikTok video  
+# Test TikTok video
 url = "https://www.tiktok.com/@username/video/1234567890"
 
 # Test Twitter video
@@ -414,11 +415,13 @@ The system is designed for easy extension:
 # Add custom domain support
 config.add_whitelisted_domain("new-platform.com")
 
+
 # Custom probe logic
 class CustomMediaDetector(MediaCapabilityDetector):
     async def _probe_url_lightweight(self, url: str):
         # Custom probing logic
         pass
+
 
 # Custom processing pipeline
 class CustomMediaManager(MediaIngestionManager):

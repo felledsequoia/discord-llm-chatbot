@@ -1139,17 +1139,21 @@ class EnhancedRetryManager:
                     # the other providers have keys of their own. [REH]
                     if not self._is_retryable_error(e):
                         msg_lower = f"{type(e).__name__}: {e}".lower()
-                        if any(
-                            pat in msg_lower
-                            for pat in (
-                                "authentication",
-                                "unauthorized",
-                                "forbidden",
-                                "user not found",
-                                "invalid api key",
-                                "bad api key",
+                        if (
+                            any(
+                                pat in msg_lower
+                                for pat in (
+                                    "authentication",
+                                    "unauthorized",
+                                    "forbidden",
+                                    "user not found",
+                                    "invalid api key",
+                                    "bad api key",
+                                )
                             )
-                        ) and ("401" in msg_lower or "403" in msg_lower) and "502" not in msg_lower:
+                            and ("401" in msg_lower or "403" in msg_lower)
+                            and "502" not in msg_lower
+                        ):
                             logger.error(f"❌ Authentication failure for {provider_key}; skipping its other models: {type(e).__name__}: {e}", exc_info=True)
                             rejected_keys.add(provider_config.name)
                             last_exception = e

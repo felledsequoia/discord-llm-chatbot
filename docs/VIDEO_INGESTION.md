@@ -346,24 +346,24 @@ Transcribes audio from video URL with metadata preservation.
 ```python
 @dataclass
 class VideoMetadata:
-    url: str                    # Original video URL
-    title: str                  # Video title
-    duration_seconds: float     # Original duration
-    uploader: str              # Channel/user name
-    upload_date: str           # Upload date (YYYYMMDD)
-    source_type: str           # 'youtube' or 'tiktok'
+    url: str  # Original video URL
+    title: str  # Video title
+    duration_seconds: float  # Original duration
+    uploader: str  # Channel/user name
+    upload_date: str  # Upload date (YYYYMMDD)
+    source_type: str  # 'youtube' or 'tiktok'
 ```
 
 #### `ProcessedAudio`
 ```python
 @dataclass
 class ProcessedAudio:
-    audio_path: Path           # Path to processed audio file
-    metadata: VideoMetadata    # Video metadata
+    audio_path: Path  # Path to processed audio file
+    metadata: VideoMetadata  # Video metadata
     processed_duration_seconds: float  # Duration after speedup
-    speedup_factor: float      # Applied speedup factor
-    cache_hit: bool           # Whether result was cached
-    timestamp: datetime       # Processing timestamp
+    speedup_factor: float  # Applied speedup factor
+    cache_hit: bool  # Whether result was cached
+    timestamp: datetime  # Processing timestamp
 ```
 
 ---

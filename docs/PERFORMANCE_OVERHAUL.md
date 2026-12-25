@@ -91,25 +91,25 @@ All performance parameters are now configurable constants in `bot/core/phase_con
 
 ```python
 # OpenRouter/LLM Constants
-OR_CONNECT_TIMEOUT_MS = 5000     # Connect timeout
-OR_READ_TIMEOUT_MS = 8000        # Read timeout  
-OR_TOTAL_DEADLINE_MS = 30000     # Total deadline
-OR_MAX_RETRIES = 2               # Max retry attempts
-OR_POOL_MAX_CONNECTIONS = 20     # Connection pool size
+OR_CONNECT_TIMEOUT_MS = 5000  # Connect timeout
+OR_READ_TIMEOUT_MS = 8000  # Read timeout
+OR_TOTAL_DEADLINE_MS = 30000  # Total deadline
+OR_MAX_RETRIES = 2  # Max retry attempts
+OR_POOL_MAX_CONNECTIONS = 20  # Connection pool size
 
-# Pipeline Constants  
+# Pipeline Constants
 PIPELINE_MAX_PARALLEL_TASKS = 3  # Concurrent task limit
 ROUTER_DECISION_BUDGET_MS = 100  # Router timeout budget
-CONTEXT_CACHE_TTL_SECS = 120     # Cache TTL
+CONTEXT_CACHE_TTL_SECS = 120  # Cache TTL
 
 # Token Budgets
-HISTORY_MAX_TOKENS_DM = 800      # DM history limit
+HISTORY_MAX_TOKENS_DM = 800  # DM history limit
 HISTORY_MAX_TOKENS_GUILD = 1200  # Guild history limit
 
 # SLO Targets
-SLO_P95_PIPELINE_MS = 2500       # Total pipeline p95
-SLO_P95_LLM_MS = 1800           # LLM call p95
-SLO_P95_DISCORD_MS = 250        # Discord send p95
+SLO_P95_PIPELINE_MS = 2500  # Total pipeline p95
+SLO_P95_LLM_MS = 1800  # LLM call p95
+SLO_P95_DISCORD_MS = 250  # Discord send p95
 ```
 
 ## 📈 Monitoring & Observability
@@ -193,11 +193,13 @@ Rich Panel/Tree visualization showing:
 ```python
 # Get SLO status
 from bot.core.slo_monitor import get_slo_monitor
+
 monitor = get_slo_monitor()
 status = monitor.get_current_slo_status()
 
 # Get performance stats
 from bot.core.openrouter_client import get_openrouter_client
+
 client = await get_openrouter_client(api_key)
 stats = client.get_stats()
 ```
@@ -206,6 +208,7 @@ stats = client.get_stats()
 ```python
 # Cache statistics
 from bot.core.session_cache import get_session_cache
+
 cache = get_session_cache()
 stats = cache.get_cache_stats()
 
@@ -218,6 +221,7 @@ await cache.invalidate_server("guild_456")
 ```python
 # Template cache stats
 from bot.core.template_cache import get_template_cache
+
 cache = get_template_cache()
 stats = cache.get_stats()  # Hit rate, compilation times, etc.
 ```
