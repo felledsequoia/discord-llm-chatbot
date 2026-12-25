@@ -157,6 +157,11 @@ def _hf(session, key=HFSPACE_ANONYMOUS_KEY) -> HuggingFaceSpacePlugin:
     return plugin
 
 
+def _finished(output: dict, success: bool = True) -> str:
+    """The last line of a Space's queue."""
+    return "data: " + json.dumps({"msg": "process_completed", "event_id": "ev1", "output": output, "success": success})
+
+
 def _hf_ok(final_lines):
     return [
         _Resp(200, json.dumps(["/tmp/gradio/x/input.png"])),
@@ -168,20 +173,20 @@ def _hf_ok(final_lines):
 
 async def test_hfspace_edit_flow_anonymous():
     url = "https://black-forest-labs-flux-1-kontext-dev.hf.space/gradio_api/file=/tmp/out.webp"
-    session = _Session(_hf_ok(["event: generating", "data: null", "event: complete", f'data: [{{"url": "{url}"}}, 42]']))
+    session = _Session(_hf_ok(['data: {"msg": "estimation", "rank": 0}', "", 'data: {"msg": "process_starts"}', _finished({"data": [{"url": url}, 42]})]))
     plugin = _hf(session)
     job = await plugin.submit(_request())
     upload, call, stream, download = session.calls
     assert upload[1].endswith("/gradio_api/upload") and call[1].endswith("/gradio_api/call/infer")
     data = call[2]["json"]["data"]
     assert data[0]["path"] == "/tmp/gradio/x/input.png" and data[1] == "make it blue" and data[3] is True  # random seed
-    assert stream[1].endswith("/gradio_api/call/infer/ev1") and download[1] == url
+    assert stream[1].endswith("/gradio_api/queue/data?session_hash=ev1") and download[1] == url
     assert all("Authorization" not in c[2].get("headers", {}) for c in session.calls)  # placeholder key never sent
     assert (await plugin.fetch_result(job)).assets == ["data:image/webp;base64," + base64.b64encode(b"WEBP").decode()]
 
 
 async def test_hfspace_sends_real_token_and_fixed_seed():
-    session = _Session(_hf_ok(["event: complete", 'data: [{"url": "https://x.hf.space/f.webp"}]']))
+    session = _Session(_hf_ok([_finished({"data": [{"url": "https://x.hf.space/f.webp"}]})]))
     await _hf(session, key="hf_realtoken123").submit(_request(seed=5))
     assert session.calls[0][2]["headers"]["Authorization"] == "Bearer hf_realtoken123"
     data = session.calls[1][2]["json"]["data"]
@@ -189,14 +194,19 @@ async def test_hfspace_sends_real_token_and_fixed_seed():
 
 
 @pytest.mark.parametrize(
-    ("payload", "kind"),
+    ("last", "kind"),
     [
-        ('"You have exceeded your free GPU quota (60s requested vs. 30s left)."', VisionErrorType.QUOTA_EXCEEDED),
-        ("null", VisionErrorType.PROVIDER_ERROR),
+        (_finished({"error": "You have exceeded your free ZeroGPU quota (70s requested vs. 30s left).", "title": "ZeroGPU quota exceeded"}, False), VisionErrorType.QUOTA_EXCEEDED),
+        (_finished({"error": "Space app has reached its GPU limit.", "title": "ZeroGPU quota exceeded"}, False), VisionErrorType.QUOTA_EXCEEDED),
+        (_finished({"error": "This request was blocked by our content filter.", "title": "Error"}, False), VisionErrorType.CONTENT_FILTERED),
+        (_finished({"error": "The content filter is busy, please retry.", "title": "Error"}, False), VisionErrorType.PROVIDER_ERROR),
+        (_finished({"error": None}, False), VisionErrorType.PROVIDER_ERROR),
+        (_finished({"data": []}), VisionErrorType.PROVIDER_ERROR),
+        ('data: {"msg": "unexpected_error", "message": "Session not found"}', VisionErrorType.PROVIDER_ERROR),
     ],
 )
-async def test_hfspace_space_errors(payload, kind):
-    session = _Session(_hf_ok(["event: error", f"data: {payload}"])[:3])
+async def test_hfspace_space_errors(last, kind):
+    session = _Session(_hf_ok([last])[:3])
     with pytest.raises(VisionError) as err:
         await _hf(session).submit(_request())
     assert err.value.error_type == kind
@@ -207,16 +217,16 @@ async def test_hfspace_busy_and_stream_without_result():
         await _hf(_Session([_Resp(429, "busy")])).submit(_request())
     assert err.value.error_type == VisionErrorType.RATE_LIMITED
     with pytest.raises(VisionError) as err:
-        await _hf(_Session(_hf_ok(["event: heartbeat"])[:3])).submit(_request())
+        await _hf(_Session(_hf_ok(['data: {"msg": "heartbeat"}'])[:3])).submit(_request())
     assert err.value.error_type == VisionErrorType.PROVIDER_ERROR
 
 
 async def test_hfspace_makes_a_picture_from_words():
     url = "https://black-forest-labs-flux-1-schnell.hf.space/gradio_api/file=/tmp/out.webp"
-    session = _Session(_hf_ok(["event: complete", f'data: [{{"url": "{url}"}}, 42]'])[1:])  # nothing to upload
+    session = _Session(_hf_ok([_finished({"data": [{"url": url}, 42]})])[1:])  # nothing to upload
     plugin = _hf(session)
     job = await plugin.submit(_request(task=VisionTask.TEXT_TO_IMAGE, input_image_data=None, width=1344, height=776))
-    assert [c[1].split("/gradio_api/")[1] for c in session.calls] == ["call/infer", "call/infer/ev1", "file=/tmp/out.webp"]
+    assert [c[1].split("/gradio_api/")[1] for c in session.calls] == ["call/infer", "queue/data?session_hash=ev1", "file=/tmp/out.webp"]
     prompt, seed, random_seed, width, height, steps = session.calls[0][2]["json"]["data"]
     assert (prompt, seed, random_seed, steps) == ("make it blue", 0, True, 4)
     assert width % 32 == 0 and height % 32 == 0 and width > height  # the Space refuses other sizes
@@ -514,7 +524,7 @@ def _hf_round(body):
     url = "https://x.hf.space/gradio_api/file=/tmp/out.webp"
     return [
         _Resp(200, json.dumps({"event_id": "ev"})),
-        _Resp(200, lines=["event: complete", f'data: [{{"url": "{url}"}}, 1]']),
+        _Resp(200, lines=[_finished({"data": [{"url": url}, 1]})]),
         _Resp(200, body=body, headers={"Content-Type": "image/jpeg"}),
     ]
 
@@ -551,20 +561,19 @@ async def test_cloudflare_unchanged_falls_to_next_model():
     assert (await plugin.fetch_result(job)).metadata["model"].endswith("klein-4b")
 
 
-async def test_adapter_keeps_unchanged_message_over_later_quota(monkeypatch):
-    from bot.vision.free_edit_providers import UNCHANGED_USER_MESSAGE, _unchanged_error
-    from bot.vision.types import VisionRequest
-
+@pytest.mark.parametrize("kind", [VisionErrorType.PROVIDER_ERROR, VisionErrorType.CONTENT_FILTERED, VisionErrorType.QUOTA_EXCEEDED])
+async def test_an_empty_paid_account_does_not_hide_the_reason(monkeypatch, kind):
+    """In 3 of 6 failed live edits people read about Novita's balance, not why the free makers failed."""
     adapter = _adapter(CLOUDFLARE_ACCOUNT_ID="acct123", CLOUDFLARE_API_TOKEN="cf-token-abcdefghij")
 
-    async def unchanged(request, *_):
-        raise _unchanged_error("hfspace x")
+    async def reason(request, *_):
+        raise VisionError(message="no", error_type=kind, user_message="the real reason")
 
-    async def quota(request, *_):
+    async def empty(request, *_):
         raise VisionError(message="NOT_ENOUGH_BALANCE", error_type=VisionErrorType.QUOTA_EXCEEDED, user_message="out of credit")
 
     for name in list(adapter.providers):
-        monkeypatch.setattr(adapter.providers[name], "submit", unchanged if name in ("cloudflare", "hfspace") else quota)
+        monkeypatch.setattr(adapter.providers[name], "submit", reason if name in ("cloudflare", "hfspace") else empty)
     with pytest.raises(VisionError) as err:
         await adapter.submit(VisionRequest(task=VisionTask.IMAGE_TO_IMAGE, prompt="make the vial say estrogen", user_id="1", input_image_data=_png()))
-    assert err.value.user_message == UNCHANGED_USER_MESSAGE
+    assert err.value.user_message == "the real reason"

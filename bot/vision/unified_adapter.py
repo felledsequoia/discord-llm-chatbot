@@ -2498,7 +2498,7 @@ class UnifiedVisionAdapter:
 
     async def _submit_text_to_image_ladder(self, normalized_request: NormalizedRequest, raw_ladder: str) -> VisionResponse:
         """Try each configured model in turn, then the free Space. A refusal by a safety filter
-        ends it: the Space has no filter of its own. [SFT] When all fail, the first error is
+        ends it: that is an answer, not an outage. [SFT] When all fail, the first error is
         told: the best model's reason, not the last stand-in's. [REH]"""
         first_error: VisionError | None = None
         ladder = self._parse_provider_model_ladder(raw_ladder)
@@ -2728,10 +2728,9 @@ class UnifiedVisionAdapter:
                     )
 
                 except VisionError as e:
-                    # "came back unchanged" tells the user more than a later provider's
-                    # out-of-credit error, so it is kept over a quota failure. [REH]
-                    unchanged_kept = last_error is not None and "returned the image unchanged" in (last_error.message or "") and e.error_type == VisionErrorType.QUOTA_EXCEEDED
-                    if not unchanged_kept:
+                    # What an earlier provider said ("came back unchanged", "the filter blocked that")
+                    # tells the user more than a later one's empty account. [REH]
+                    if last_error is None or e.error_type != VisionErrorType.QUOTA_EXCEEDED:
                         last_error = e
                     # Special-case: Novita 400 prompt length error → one clean retry with 2000-char prompt [REH]
                     if provider_name == "novita" and e.error_type == VisionErrorType.VALIDATION_ERROR and "prompt: value length must be between 1 and 2000" in (e.message or "").lower():

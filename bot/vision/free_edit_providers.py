@@ -63,6 +63,7 @@ _ERROR_SNIPPET_CHARS = 300
 _CF_QUOTA_MARKERS = ("4006", "daily free allocation", "neurons")
 _CF_FILTER_MARKERS = ("nsfw", "flagged", "safety", "moderat")
 _HF_QUOTA_MARKERS = ("quota", "gpu task aborted", "exceeded your")
+_HF_BLOCKED_MARKER = "blocked by our content filter"  # "the content filter is busy" is a fault, not a refusal
 # A "successful" edit can come back visibly identical (2026-10-24: Kontext-dev,
 # "make the vial say estrogen": label unchanged). Compared on a blurred 128px
 # greyscale grid: that no-op peaked at 11.1 per 16px cell / 0.31% pixels moved;
@@ -419,35 +420,33 @@ class HuggingFaceSpacePlugin(_InlineResultPlugin):
 
     async def _run(self, space: str, inputs: list[Any]) -> tuple[str, bytes]:
         """Start the Space's ``infer`` with ``inputs``, wait for the picture and fetch it."""
-        call = f"{space_base_url(space)}/gradio_api/call/infer"
-        async with self.session.post(call, json={"data": inputs}, headers=self._headers()) as response:
+        api = f"{space_base_url(space)}/gradio_api"
+        async with self.session.post(f"{api}/call/infer", json={"data": inputs}, headers=self._headers()) as response:
             text = await response.text()
             self._check_http(space, response.status, text, "call")
-        return await self._download(space, await self._await_result(space, f"{call}/{json.loads(text)['event_id']}"))
+        return await self._download(space, await self._await_result(space, f"{api}/queue/data?session_hash={json.loads(text)['event_id']}"))
 
     async def _await_result(self, space: str, stream_url: str) -> str:
-        event = None
+        """Follow the job to its end in the Space's queue. The stream made for this, call/infer/<id>,
+        says "null" for every failure; the queue says why: quota, filter, bad input. [REH]"""
         async with self.session.get(stream_url, headers=self._headers()) as response:
             self._check_http(space, response.status, "", "result")
             async for raw in response.content:
                 line = raw.decode("utf-8", "replace").strip()
-                if line.startswith("event:"):
-                    event = line[len("event:") :].strip()
-                elif line.startswith("data:") and event == "complete":
-                    return self._result_url(space, line[len("data:") :])
-                elif line.startswith("data:") and event == "error":
-                    self._raise_space_error(space, line[len("data:") :])
+                news = json.loads(line[len("data:") :]) if line.startswith("data:") else {}
+                output = news.get("output") or {}
+                if news.get("msg") == "process_completed" and news.get("success"):
+                    return self._result_url(space, output.get("data"))
+                if news.get("msg") in ("process_completed", "unexpected_error"):
+                    self._raise_space_error(space, json.dumps(output or news.get("message")))
         raise VisionError(message=f"hfspace {space} stream ended without a result", error_type=VisionErrorType.PROVIDER_ERROR, user_message="The free Hugging Face service returned nothing.")
 
     @staticmethod
-    def _result_url(space: str, payload: str) -> str:
-        try:
-            first = json.loads(payload)[0]
-            url = first.get("url") if isinstance(first, dict) else None
-        except (ValueError, IndexError, TypeError):
-            url = None
-        if not url or not str(url).startswith("https://"):
-            raise VisionError(message=f"hfspace {space} bad result: {_snippet(payload)}", error_type=VisionErrorType.PROVIDER_ERROR, user_message="The free Hugging Face service returned nothing.")
+    def _result_url(space: str, data: Any) -> str:
+        first = data[0] if isinstance(data, list) and data else None
+        url = first.get("url") if isinstance(first, dict) else None
+        if not str(url or "").startswith("https://"):
+            raise VisionError(message=f"hfspace {space} bad result: {_snippet(json.dumps(data))}", error_type=VisionErrorType.PROVIDER_ERROR, user_message="The free Hugging Face service returned nothing.")
         return str(url)
 
     async def _download(self, space: str, url: str) -> tuple[str, bytes]:
@@ -462,6 +461,8 @@ class HuggingFaceSpacePlugin(_InlineResultPlugin):
         detail = f"hfspace {space} error: {_snippet(payload)}"
         if any(marker in lowered for marker in _HF_QUOTA_MARKERS):
             raise VisionError(message=detail, error_type=VisionErrorType.QUOTA_EXCEEDED, user_message="The free Hugging Face GPU quota is used up for now.")
+        if _HF_BLOCKED_MARKER in lowered:
+            raise VisionError(message=detail, error_type=VisionErrorType.CONTENT_FILTERED, user_message="The free Hugging Face service's content filter blocked that one.")
         raise VisionError(message=detail, error_type=VisionErrorType.PROVIDER_ERROR, user_message="The free Hugging Face service failed on that one.")
 
     @staticmethod
