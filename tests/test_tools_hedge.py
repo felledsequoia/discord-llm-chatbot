@@ -21,6 +21,7 @@ CFG = {
     "TOOLS_TIMEOUT_S": 30.0,
     "TOOLS_CALL_TIMEOUT_S": 5.0,
     "TOOLS_HEDGE_AFTER_S": HEDGE_S,
+    "TOOLS_SCOUT_TIMEOUT_S": "0",  # tested in test_tools_scout.py
     "OPENAI_API_BASE": "https://openrouter.ai/api/v1",
     "TEXT_FALLBACK_MODELS": "openrouter|b:free,nvidia|nim",
 }

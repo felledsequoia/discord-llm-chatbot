@@ -37,6 +37,7 @@ from .registry import ALLOWED_TOOL_NAMES, execute_tool, get_registry
 from bot.core.refusals import is_refusal
 from bot.public_output import SAFE_FALLBACK_MESSAGE
 from bot.time_budget import DISPATCH_RESERVE_S, LADDER_MIN_BUDGET_S, remaining_seconds
+from .scout import lookup_or_reply, scout
 from .textual_calls import TextualCall, find_textual_calls, strip_textual_calls
 from .types import ToolContext
 
@@ -67,6 +68,10 @@ DEFAULT_HEDGE_AFTER_S = 5.0
 # NIM calls are free and have no daily quota. A second OpenRouter call would cost
 # money, or spend the shared ":free" quota twice for one message. [CMV]
 _HEDGE_PROVIDER = "nvidia"
+
+# Longest wait for the scout (scout.py), which runs next to the first persona call.
+# Env: TOOLS_SCOUT_TIMEOUT_S, 0 = off. [PA][REH]
+DEFAULT_SCOUT_TIMEOUT_S = 3.0
 
 # Budget for tool output appended during one turn (the persona prompt and
 # history are excluded: the persona alone is ~16k chars). [PA]
@@ -527,9 +532,11 @@ class _Candidates:
 
     def _rival(self) -> str | None:
         """The NIM rung to ask as well when ``models[0]`` is slow; None if hedging is off."""
-        if self.hedge_after <= 0:
-            return None
-        return next((m for m in self.models[1:] if _split_entry(m, self.provider)[0] == _HEDGE_PROVIDER and not _is_hung(m, self.provider)), None)
+        return self.nim_rung(self.models[1:]) if self.hedge_after > 0 else None
+
+    def nim_rung(self, among: list[str]) -> str | None:
+        """The first NIM model that did not just hang."""
+        return next((m for m in among if _split_entry(m, self.provider)[0] == _HEDGE_PROVIDER and not _is_hung(m, self.provider)), None)
 
     async def _ask(self, request: dict[str, Any], iteration: int, model: str) -> Any | None:
         """One call, cut off at the per-call cap. A model that fails leaves ``models``."""
@@ -656,6 +663,7 @@ async def run_tool_conversation(
     timeout_s = float(config.get("TOOLS_TIMEOUT_S", DEFAULT_TIMEOUT_S))
     call_cap = float(config.get("TOOLS_CALL_TIMEOUT_S") or os.getenv("TOOLS_CALL_TIMEOUT_S") or DEFAULT_CALL_TIMEOUT_S)
     hedge_after = float(config.get("TOOLS_HEDGE_AFTER_S") or os.getenv("TOOLS_HEDGE_AFTER_S") or DEFAULT_HEDGE_AFTER_S)
+    scout_s = float(config.get("TOOLS_SCOUT_TIMEOUT_S") or os.getenv("TOOLS_SCOUT_TIMEOUT_S") or DEFAULT_SCOUT_TIMEOUT_S)
     deadline = time.monotonic() + timeout_s
 
     try:
@@ -668,7 +676,9 @@ async def run_tool_conversation(
         return None
     client = _routing_client(client, config, timeout_s)
 
-    messages = _build_messages(prompt, system_prompt or _default_system_prompt(config), context, await asked_time(prompt, ctx))
+    persona = system_prompt or _default_system_prompt(config)
+    clock = await asked_time(prompt, ctx)
+    messages = _build_messages(prompt, persona, context, clock)
     base_size = _transcript_size(messages)
     max_tokens = config.get("MAX_RESPONSE_TOKENS", 1000)
     extra_body = _reasoning_extra_body(config)
@@ -692,8 +702,11 @@ async def run_tool_conversation(
         if time.monotonic() >= deadline:
             logger.warning("tools.deadline_exceeded iteration=%d", iteration)
             return None
-        response = await candidates.reply(request, iteration)
-        if response is None:
+        reply = candidates.reply(request, iteration)
+        if iteration == 0 and scout_s > 0 and not clock and (nim := candidates.nim_rung(models)):
+            reply = lookup_or_reply(scout(client.chat.completions.create, nim, prompt, context, home_now(persona), scout_s), reply)
+        response = await reply
+        if response is None or not models:
             return None
         model = models[0]
 

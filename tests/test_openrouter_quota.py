@@ -139,6 +139,7 @@ TOOL_CFG = {
     "TOOLS_TIMEOUT_S": 30.0,
     "OPENAI_API_BASE": "https://openrouter.ai/api/v1",
     "TEXT_FALLBACK_MODELS": "openrouter|b:free,openrouter|c:free,nvidia|nim-model",
+    "TOOLS_SCOUT_TIMEOUT_S": "0",  # tested in test_tools_scout.py
 }
 
 
