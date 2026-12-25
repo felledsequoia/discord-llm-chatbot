@@ -1,151 +1,52 @@
+"""The bars that Discord draws for a voice message."""
+
 from __future__ import annotations
 
 import base64
-import contextlib
+import math
 import subprocess
 import wave
 from pathlib import Path
+from typing import Any
+
+# Discord's documentation: at most one datapoint per 100 milliseconds, and no more than 256. [CMV]
+_SECONDS_PER_BAR = 0.1
+_MAX_BARS = 256
+_DECODE_RATE = 8000
 
 
-def _decode_ogg_to_pcm(ogg_path: Path) -> tuple[bytes, int, int, int]:
-    """Decode OGG/Opus to raw PCM using ffmpeg.
+def _decode(path: Path) -> tuple[Any, int]:
+    """The sound as mono samples, and how many of them make a second."""
+    import numpy as np
 
-    Returns (raw_pcm_bytes, n_channels, sample_width, n_frames).
-    [REH]
-    """
-    # Decode to 16-bit signed LE mono WAV in memory
-    cmd = [
-        "ffmpeg",
-        "-hide_banner",
-        "-loglevel",
-        "error",
-        "-i",
-        str(ogg_path),
-        "-f",
-        "s16le",
-        "-acodec",
-        "pcm_s16le",
-        "-ac",
-        "1",
-        "-ar",
-        "48000",
-        "-",
-    ]
     try:
-        result = subprocess.run(cmd, capture_output=True, timeout=30)
-        if result.returncode != 0:
-            raise RuntimeError(f"ffmpeg failed: {result.stderr.decode()[:200]}")
-        raw = result.stdout
-        # 16-bit mono at 48kHz
-        n_frames = len(raw) // 2
-        return raw, 1, 2, n_frames
-    except Exception:
-        raise
+        with wave.open(str(path), "rb") as wav:
+            if wav.getsampwidth() == 2:
+                channels = wav.getnchannels()
+                samples = np.frombuffer(wav.readframes(wav.getnframes()), "<i2").astype(np.float32)
+                return samples[: len(samples) // channels * channels].reshape(-1, channels).mean(axis=1), wav.getframerate()
+    except (wave.Error, EOFError):  # OGG, or a WAV with other samples
+        pass
+    from bot.stt_pipeline.ffmpeg_runtime import resolve_ffmpeg_bin
+
+    cmd = [resolve_ffmpeg_bin(), "-hide_banner", "-loglevel", "error", "-i", str(path), "-f", "s16le", "-ac", "1", "-ar", str(_DECODE_RATE), "-"]
+    raw = subprocess.run(cmd, capture_output=True, timeout=30, check=True).stdout
+    return np.frombuffer(raw, "<i2").astype(np.float32), _DECODE_RATE
 
 
-def compute_waveform_b64(audio_path: str | Path, bins: int = 256) -> str:
-    """
-    Compute a compact waveform byte array (max 256 bytes) and return base64-encoded string.
+def compute_waveform_b64(audio_path: str | Path) -> str:
+    """How loud each part of a WAV or OGG file is, the loudest part being 255, as Discord wants it. [IV]"""
+    import numpy as np
 
-    Implementation details [PA][IV]:
-    - Reads PCM from a WAV or OGG file (mono or stereo). If stereo, downmix by averaging channels.
-    - For OGG/Opus, decodes via ffmpeg first.
-    - Normalizes samples to [0, 255] representing amplitude; packs into bytes.
-    - Returns base64-encoded bytes as required by Discord voice message "waveform" field.
-    """
-    p = Path(audio_path)
-    if not p.exists():
-        raise FileNotFoundError(f"Audio file not found: {p}")
+    path = Path(audio_path)
+    if not path.exists():
+        raise FileNotFoundError(f"Audio file not found: {path}")
+    try:
+        samples, rate = _decode(path)
+    except (OSError, subprocess.SubprocessError):
+        return base64.b64encode(bytes([128] * _MAX_BARS)).decode("ascii")  # flat bars, but still a voice message [REH]
 
-    # Detect OGG/Opus by extension or magic bytes [REH]
-    is_ogg = p.suffix.lower() in (".ogg", ".opus")
-    if not is_ogg:
-        try:
-            with open(p, "rb") as f:
-                magic = f.read(4)
-                is_ogg = magic == b"OggS"
-        except Exception:
-            pass
-
-    if is_ogg:
-        # Decode OGG to PCM via ffmpeg
-        try:
-            raw, n_channels, sample_width, n_frames = _decode_ogg_to_pcm(p)
-        except Exception:
-            # Fallback to flat waveform if decoding fails
-            return base64.b64encode(bytes([128] * min(bins, 256))).decode("ascii")
-    else:
-        # WAV path
-        with contextlib.closing(wave.open(str(p), "rb")) as wf:
-            n_channels = wf.getnchannels()
-            sample_width = wf.getsampwidth()
-            n_frames = wf.getnframes()
-            wf.getframerate()
-
-            if sample_width not in (1, 2, 3, 4):
-                # Unsupported width; bail to flat waveform [REH]
-                return base64.b64encode(bytes([0] * min(bins, 256))).decode("ascii")
-
-            # Read raw frames
-            raw = wf.readframes(n_frames)
-
-    # Convert raw PCM to list of ints per sample (mono)
-    # We avoid numpy to reduce deps.
-    def _to_samples_le(buf: bytes, width: int) -> list[int]:
-        out: list[int] = []
-        if width == 1:
-            # unsigned 8-bit
-            out = [b - 128 for b in buf]
-        else:
-            # signed little-endian
-            step = width
-            for i in range(0, len(buf), step):
-                chunk = buf[i : i + step]
-                if len(chunk) < step:
-                    break
-                # Pad to 4 bytes for int.from_bytes sign handling
-                pad = chunk + (b"\x00" * (4 - step))
-                val = int.from_bytes(pad, byteorder="little", signed=True)
-                # Shift for 24-bit stored in 32-bit val
-                if step == 3 and val & 0x800000:
-                    val -= 1 << 24
-                out.append(val)
-        return out
-
-    samples = _to_samples_le(raw, sample_width)
-
-    # Downmix stereo to mono if needed
-    if n_channels == 2:
-        mono: list[int] = []
-        for i in range(0, len(samples), 2):
-            try:
-                mono.append((samples[i] + samples[i + 1]) // 2)
-            except IndexError:
-                break
-        samples = mono
-
-    if not samples:
-        return base64.b64encode(bytes([0] * min(bins, 256))).decode("ascii")
-
-    # Normalize to [-1.0, 1.0]
-    max_abs = max(1, max(abs(s) for s in samples))
-    norm = [s / max_abs for s in samples]
-
-    # Bin to fixed length
-    bins = max(1, min(bins, 256))
-    stride = max(1, len(norm) // bins)
-    binned: list[int] = []
-    for i in range(0, len(norm), stride):
-        if len(binned) >= bins:
-            break
-        window = norm[i : i + stride]
-        # take mean of absolute values as amplitude
-        amp = sum(abs(x) for x in window) / max(1, len(window))
-        # map to 0..255
-        binned.append(int(max(0, min(255, round(amp * 255)))))
-
-    # pad if short
-    if len(binned) < bins:
-        binned.extend([0] * (bins - len(binned)))
-
-    return base64.b64encode(bytes(binned[:bins])).decode("ascii")
+    count = min(_MAX_BARS, max(1, math.ceil(len(samples) / rate / _SECONDS_PER_BAR)))
+    loudness = np.array([np.sqrt(np.mean(part**2)) if len(part) else 0.0 for part in np.array_split(samples, count)])
+    bars = np.rint(255 * loudness / max(loudness.max(), 1.0)).astype(np.uint8)
+    return base64.b64encode(bars.tobytes()).decode("ascii")

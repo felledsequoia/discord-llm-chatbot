@@ -4,6 +4,10 @@ import asyncio
 from pathlib import Path
 from typing import Optional
 
+from bot.utils.process import run_program
+
+_TIMEOUT_S = 60.0  # an hour of speech takes about 50 s on the NAS [CMV]
+
 
 async def transcode_to_ogg_opus(
     wav_path: str | Path,
@@ -49,14 +53,12 @@ async def transcode_to_ogg_opus(
         str(dst),
     ]
 
-    proc = await asyncio.create_subprocess_exec(
-        *cmd,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
-    )
-    stdout, stderr = await proc.communicate()
+    try:
+        code, _, stderr = await run_program(*cmd, timeout_s=_TIMEOUT_S)
+    except TimeoutError:
+        raise RuntimeError(f"ffmpeg opus transcode took longer than {_TIMEOUT_S:.0f} s") from None
 
-    if proc.returncode != 0 or not dst.exists() or dst.stat().st_size == 0:
-        raise RuntimeError(f"ffmpeg opus transcode failed (code={proc.returncode}). stderr={stderr.decode(errors='ignore')[:4000]}")
+    if code != 0 or not dst.exists() or dst.stat().st_size == 0:
+        raise RuntimeError(f"ffmpeg opus transcode failed (code={code}). stderr={stderr.decode(errors='ignore')[:4000]}")
 
     return dst
