@@ -3,138 +3,13 @@ Ensures that different videos produce different cache keys and that
 transcripts are not cross-contaminated, regardless of URL variants or CDN overlap.
 """
 
-import hashlib
-import re
-from urllib.parse import parse_qs, urlparse
+from bot.video_ingest import VideoIngestionManager
 
-# ---------------------------------------------------------------------------
-# Inline copies of functions under test (to avoid import issues in CI)
-# ---------------------------------------------------------------------------
-
-
-def _hash_resolved_url(resolved_url: str) -> str:
-    h = hashlib.sha256((resolved_url or "").encode("utf-8")).hexdigest()
-    return h[:16]
-
-
-def _normalize_youtube_url(url: str) -> str:
-    """Normalize YouTube URLs to a canonical form.
-    Returns canonical form: youtube://video/{VIDEO_ID}.
-    """
-    if not url:
-        return url
-    try:
-        parsed = urlparse(url)
-        host = parsed.netloc.lower()
-        path = parsed.path or ""
-
-        # youtu.be/VIDEO_ID
-        if host in ("youtu.be", "www.youtu.be"):
-            video_id = path.lstrip("/").split("/")[0].split("?")[0]
-            if video_id and len(video_id) >= 6:
-                return f"youtube://video/{video_id}"
-
-        # youtube.com variants
-        if host in ("youtube.com", "www.youtube.com", "m.youtube.com"):
-            # /watch?v=VIDEO_ID
-            if path.startswith("/watch"):
-                query = parse_qs(parsed.query)
-                video_id = query.get("v", [""])[0]
-                if video_id and len(video_id) >= 6:
-                    return f"youtube://video/{video_id}"
-
-            # /shorts/VIDEO_ID, /embed/VIDEO_ID, /live/VIDEO_ID, /v/VIDEO_ID
-            for prefix in ("/shorts/", "/embed/", "/live/", "/v/"):
-                if path.startswith(prefix):
-                    video_id = path[len(prefix) :].split("/")[0].split("?")[0]
-                    if video_id and len(video_id) >= 6:
-                        return f"youtube://video/{video_id}"
-    except (ValueError, AttributeError, TypeError):
-        pass
-    return url
-
-
-def _normalize_tiktok_url(url: str) -> str:
-    """Normalize TikTok URLs to canonical form."""
-    if not url:
-        return url
-    try:
-        parsed = urlparse(url)
-        host = parsed.netloc.lower()
-        if host in ("vm.tiktok.com", "m.tiktok.com", "www.tiktok.com", "tiktok.com"):
-            path = parsed.path.rstrip("/")
-
-            # /player/v1/<video_id> embed URLs
-            player_match = re.match(r"^/player(?:/v\d+)?/(\d+)", path)
-            if player_match:
-                video_id = player_match.group(1)
-                return f"tiktok://video/{video_id}"
-
-            # /@user/video/<video_id> canonical URLs
-            video_match = re.match(r"^/@[\w\.-]+/video/(\d+)", path)
-            if video_match:
-                video_id = video_match.group(1)
-                return f"tiktok://video/{video_id}"
-
-            return f"tiktok://{path}"
-    except (ValueError, AttributeError, TypeError):
-        pass
-    return url
-
-
-def _canonicalize_video_identity(original_url: str, metadata=None) -> str:
-    """Canonicalize video identity for cache keying across all providers.
-    Uses yt-dlp metadata when available, falls back to URL normalization.
-    """
-    # If we have yt-dlp metadata, use extractor:id
-    if metadata:
-        extractor = metadata.get("extractor_key") or metadata.get("extractor") or ""
-        video_id = metadata.get("id") or ""
-        if extractor and video_id:
-            return f"{extractor.lower()}:{video_id}"
-
-    if not original_url:
-        return ""
-
-    url_lower = original_url.lower()
-
-    # YouTube normalization
-    if "youtube.com" in url_lower or "youtu.be" in url_lower:
-        normalized = _normalize_youtube_url(original_url)
-        if normalized.startswith("youtube://"):
-            return normalized.replace("://", ":")
-
-    # TikTok normalization
-    if "tiktok.com" in url_lower:
-        normalized = _normalize_tiktok_url(original_url)
-        if normalized.startswith("tiktok://"):
-            return normalized.replace("://", ":")
-
-    # Generic fallback: hash of original URL
-    return f"generic:{hashlib.sha256(original_url.encode()).hexdigest()[:16]}"
-
-
-def _compute_download_key(
-    resolved_url: str,
-    fmt_id: str,
-    content_length,
-    original_url=None,
-    video_identity=None,
-) -> str:
-    """Compute cache key with video identity for collision resistance."""
-    length_part = str(content_length) if content_length is not None else "na"
-    base_key = f"{_hash_resolved_url(resolved_url)}-{fmt_id}-{length_part}"
-
-    # Always include video identity hash
-    if video_identity:
-        identity_hash = _hash_resolved_url(video_identity)[:10]
-        base_key = f"{base_key}-v{identity_hash}"
-    elif original_url:
-        fallback_identity = _canonicalize_video_identity(original_url)
-        identity_hash = _hash_resolved_url(fallback_identity)[:10]
-        base_key = f"{base_key}-v{identity_hash}"
-
-    return base_key
+_hash_resolved_url = VideoIngestionManager._hash_resolved_url
+_normalize_youtube_url = VideoIngestionManager._normalize_youtube_url
+_normalize_tiktok_url = VideoIngestionManager._normalize_tiktok_url
+_canonicalize_video_identity = VideoIngestionManager._canonicalize_video_identity
+_compute_download_key = object.__new__(VideoIngestionManager)._compute_download_key
 
 
 # ---------------------------------------------------------------------------
@@ -190,6 +65,7 @@ class TestYouTubeUrlNormalization:
             f"https://youtu.be/{video_id}",
             f"https://www.youtube.com/embed/{video_id}",
             f"https://m.youtube.com/watch?v={video_id}",
+            f"https://music.youtube.com/watch?v={video_id}&si=abc",
         ]
         normalized = [_normalize_youtube_url(url) for url in urls]
         assert all(n == f"youtube://video/{video_id}" for n in normalized)

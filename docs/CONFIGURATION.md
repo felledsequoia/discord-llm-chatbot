@@ -20,7 +20,7 @@
 | `VIDEO_CACHE_EXPIRY_DAYS` | No | `7` | `3` | Days before cached entries expire | Non-sensitive |
 | `VIDEO_COOKIES_FROM_BROWSER` | No | — | `firefox:default-release` | Pass browser cookies to yt-dlp (preferred). Enables access to TikTok age/region gated posts. | Sensitive |
 | `VIDEO_COOKIES_FILE` | No | — | `/path/to/cookies.txt` | Netscape cookies file for yt-dlp. Alternative to `VIDEO_COOKIES_FROM_BROWSER`. | Sensitive |
-| `VIDEO_COOKIES_SITES` | No | `tiktok` | `tiktok,youtube` | Apply cookies only to these sources. Case-insensitive. | Non-sensitive |
+| `VIDEO_COOKIES_SITES` | No | `tiktok` | `tiktok,youtube` | Apply cookies only to these sites: `youtube`, `tiktok`, `twitter` (also for x.com), `instagram`, `reddit`, `facebook`, `twitch`, `vimeo`, `soundcloud`; others by their address, as `streamable.com`. Empty = all. | Non-sensitive |
 
 Store sensitive variables in `.env` files or secret managers; avoid committing them to version control.
 

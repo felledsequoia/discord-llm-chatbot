@@ -83,6 +83,12 @@ def test_source_type_detection(manager: VideoIngestionManager) -> None:
     assert manager._get_source_type("https://youtube.com/watch?v=test") == "youtube"
     assert manager._get_source_type("https://youtu.be/test") == "youtube"
     assert manager._get_source_type("https://www.tiktok.com/@user/video/1") == "tiktok"
+    assert manager._get_source_type("https://x.com/a/status/1") == "twitter"
+    assert manager._get_source_type("https://v.redd.it/abc") == "reddit"
+    assert manager._get_source_type("https://old.reddit.com/r/a/comments/1/") == "reddit"
+    assert manager._get_source_type("https://notx.com/a") == "notx.com"
+    assert manager._get_source_type("https://www.bbc.co.uk/sounds/play/1") == "bbc.co.uk"
+    assert manager._get_source_type("https://evil.example.com/?youtube.com") == "evil.example.com"
 
 
 def test_cache_entry_validation(manager: VideoIngestionManager, tmp_path: Path) -> None:
@@ -162,11 +168,15 @@ def test_instagram_alias_unsupported_paths_and_random_hosts_rejected(
         "https://m.youtube.com/shorts/abcdefghijk",
         "https://vt.tiktok.com/ZSabc123/",
         "https://m.soundcloud.com/artist/some-song",
+        "https://music.youtube.com/watch?v=abcdefghijk&si=a",
+        "https://clips.twitch.tv/FaintLightGullWholeWheat",
+        "https://m.twitch.tv/clip/FaintLightGullWholeWheat",
     ],
 )
 def test_links_copied_on_a_phone_are_supported(manager: VideoIngestionManager, url: str) -> None:
     assert manager._is_supported_url(url)
     assert VideoIngestionManager._original_url_for_ytdlp(url) == url
+    assert manager._get_source_type(url) in ("youtube", "tiktok", "soundcloud", "twitch")
 
 
 @pytest.mark.parametrize(

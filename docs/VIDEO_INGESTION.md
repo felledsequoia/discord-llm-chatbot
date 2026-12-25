@@ -16,7 +16,7 @@ voice message, audio or video file ───────┴──> speech proces
 3. **Speech process** (`bot/stt_pipeline/listen.py`, started by `helper.py`): writes the words down, piece by piece.
 4. **Result** (`bot/hear.py`): the words, what is known about the video, and a note when something is missing.
 
-`SUPPORTED_PATTERNS` in `bot/video_ingest.py` lists the sites: YouTube, TikTok, X, Instagram, Reddit, Facebook, Vimeo, Twitch, SoundCloud and many more, and direct links to audio and video files. YouTube channels, playlists and posts are read as pages. Live streams are refused.
+`SUPPORTED_PATTERNS` in `bot/video_ingest.py` lists the sites: YouTube, TikTok, X, Instagram, Reddit, Facebook, Vimeo, Twitch, SoundCloud and many more, and direct links to audio and video files. YouTube channels, playlists and posts are read as pages. Of a set or a page with several videos, the first is taken. Live streams are refused.
 
 ## The speech process
 

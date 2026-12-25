@@ -91,7 +91,7 @@ _TIKTOK_MIRROR_RE = re.compile(
 
 SUPPORTED_PATTERNS = [
     # ---------- YouTube (full set of common forms) ----------
-    r"https?://(?:www\.|m\.)?youtube\.com/watch\?(?:.*&)?v=[0-9A-Za-z_-]{6,}",
+    r"https?://(?:www\.|m\.|music\.)?youtube\.com/watch\?(?:.*&)?v=[0-9A-Za-z_-]{6,}",
     r"https?://(?:www\.|m\.)?youtube\.com/shorts/[0-9A-Za-z_-]{6,}",
     r"https?://(?:www\.|m\.)?youtube\.com/(?:live|embed)/[0-9A-Za-z_-]{6,}",
     r"https?://youtu\.be/[0-9A-Za-z_-]{6,}",
@@ -124,7 +124,8 @@ SUPPORTED_PATTERNS = [
     r"https?://(?:www\.)?dailymotion\.com/video/[0-9A-Za-z]+",
     # ---------- Twitch ----------
     r"https?://(?:www\.)?twitch\.tv/videos/\d+",
-    r"https?://(?:www\.)?twitch\.tv/\w+/clip/[0-9A-Za-z_-]+",
+    r"https?://(?:www\.|m\.)?twitch\.tv/(?:\w+/)?clip/[0-9A-Za-z_-]+",
+    r"https?://clips\.twitch\.tv/[0-9A-Za-z_-]+",
     r"https?://(?:www\.)?twitch\.tv/\w+(?:\?.*)?$",  # live channels
     # ---------- Bilibili ----------
     r"https?://(?:www\.)?bilibili\.com/video/(?:BV[0-9A-Za-z]+|av\d+)",
@@ -287,48 +288,34 @@ def _resolve_ytdlp_stage_timeouts() -> tuple[float, float]:
     return metadata_timeout, download_timeout
 
 
-# Domain-to-extractor mapping for metadata validation and identity canonicalization [CMV]
+# Of a set or a page with several videos, the first. yt-dlp answers with one line for each. [REH][PA]
+_ONE_VIDEO = ("--no-playlist", "--playlist-items", "1")
+
+# A site's name in yt-dlp by its domain, whatever stands before it: "www.", "m.", "old.", "clips." [CMV]
 _DOMAIN_EXTRACTOR_MAP: dict[str, str] = {
     "youtube.com": "youtube",
     "youtu.be": "youtube",
-    "www.youtube.com": "youtube",
-    "m.youtube.com": "youtube",
     "tiktok.com": "tiktok",
-    "www.tiktok.com": "tiktok",
-    "vm.tiktok.com": "tiktok",
-    "vt.tiktok.com": "tiktok",
-    "m.tiktok.com": "tiktok",
     "twitter.com": "twitter",
-    "www.twitter.com": "twitter",
     "x.com": "twitter",
-    "www.x.com": "twitter",
     "fxtwitter.com": "twitter",
     "vxtwitter.com": "twitter",
     "fixupx.com": "twitter",
     "instagram.com": "instagram",
-    "www.instagram.com": "instagram",
     "kkinstagram.com": "instagram",
-    "www.kkinstagram.com": "instagram",
-    "d.vxinstagram.com": "instagram",
+    "vxinstagram.com": "instagram",
     "reddit.com": "reddit",
-    "www.reddit.com": "reddit",
-    "v.redd.it": "reddit",
+    "redd.it": "reddit",
     "vimeo.com": "vimeo",
-    "www.vimeo.com": "vimeo",
     "twitch.tv": "twitch",
-    "www.twitch.tv": "twitch",
     "dailymotion.com": "dailymotion",
-    "www.dailymotion.com": "dailymotion",
     "facebook.com": "facebook",
-    "www.facebook.com": "facebook",
     "fb.watch": "facebook",
     "soundcloud.com": "soundcloud",
-    "www.soundcloud.com": "soundcloud",
     "bilibili.com": "bilibili",
-    "www.bilibili.com": "bilibili",
     "b23.tv": "bilibili",
 }
-_TIKTOK_HOSTS = frozenset(host for host, extractor in _DOMAIN_EXTRACTOR_MAP.items() if extractor == "tiktok")
+_TIKTOK_HOSTS = frozenset(("tiktok.com", "www.tiktok.com", "vm.tiktok.com", "vt.tiktok.com", "m.tiktok.com"))
 
 
 @dataclass
@@ -578,20 +565,8 @@ class VideoIngestionManager:
 
     @staticmethod
     def _get_source_type(url: str) -> str:
-        if "youtube.com" in url or "youtu.be" in url:
-            return "youtube"
-        if "tiktok.com" in url:
-            return "tiktok"
-        if any(
-            host in url
-            for host in (
-                "instagram.com",
-                "kkinstagram.com",
-                "vxinstagram.com",
-            )
-        ):
-            return "instagram"
-        return "unknown"
+        """The site, as shown to people and as VIDEO_COOKIES_SITES names it: "reddit", or else "streamable.com"."""
+        return VideoIngestionManager._get_expected_extractor(url) or (urlparse(url).hostname or "unknown").removeprefix("www.")
 
     @staticmethod
     def _ext_rank(ext: str) -> int:
@@ -602,24 +577,21 @@ class VideoIngestionManager:
             return len(preference)
 
     def _select_audio_format(self, metadata: dict[str, Any], url: str) -> tuple[dict[str, Any], bool]:
-        formats = metadata.get("requested_downloads") or metadata.get("formats") or []
+        # Never "requested_downloads": that is the best picture with the best sound, 1.5 GB for 19
+        # minutes. A podcast has no list of formats, only its address. [PA][REH]
+        formats = metadata.get("formats") or ([metadata] if metadata.get("url") else [])
         audio_formats = []
         muxed_formats = []
         for fmt in formats:
             vcodec = (fmt.get("vcodec") or "").lower()
             acodec = (fmt.get("acodec") or "").lower()
             format_id = (fmt.get("format_id") or "").lower()
-            # "none" is no sound for sure, as in YouTube's sheets of preview pictures.
-            # HLS audio streams may have acodec=None but vcodec='none' and 'audio' in format_id [REH]
-            is_audio_hint = "audio" in format_id or vcodec in ("", "none")
-            if acodec == "none" and "audio" not in format_id:
-                continue
-            if not acodec and not is_audio_hint:
-                continue
-            if vcodec in ("", "none"):
-                audio_formats.append(fmt)
-            elif acodec and acodec != "none":
+            # "none" is no sound for sure, as in YouTube's sheets of preview pictures. No word on it
+            # means that the site does not say. HLS sound can be "none" too, but is named so. [REH]
+            if vcodec not in ("", "none"):
                 muxed_formats.append(fmt)
+            elif acodec != "none" or "audio" in format_id:
+                audio_formats.append(fmt)
 
         def _language(fmt: dict[str, Any]) -> float:
             """The original sound first: yt-dlp gives it 10 and a dub -1, which it also takes for unknown. [REH]"""
@@ -665,7 +637,10 @@ class VideoIngestionManager:
             except Exception:  # noqa: BLE001
                 height_val = 0
             size = fmt.get("filesize") or fmt.get("filesize_approx") or float("inf")
+            # A silent video is still good for a picture, but comes last. [REH]
+            sound = {"": 1, "none": 2}.get((fmt.get("acodec") or "").lower(), 0)
             return (
+                sound,
                 _language(fmt),
                 abr_pref_penalty,
                 height_val,
@@ -756,7 +731,7 @@ class VideoIngestionManager:
                     return f"youtube://video/{video_id}"
 
             # youtube.com variants
-            if host in ("youtube.com", "www.youtube.com", "m.youtube.com"):
+            if host in ("youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com"):
                 # /watch?v=VIDEO_ID
                 if path.startswith("/watch"):
                     from urllib.parse import parse_qs
@@ -783,9 +758,8 @@ class VideoIngestionManager:
         [IV].
         """
         try:
-            parsed = urlparse(url)
-            host = parsed.netloc.lower()
-            return _DOMAIN_EXTRACTOR_MAP.get(host)
+            host = urlparse(url).hostname or ""
+            return _DOMAIN_EXTRACTOR_MAP.get(".".join(host.split(".")[-2:]))
         except Exception as exc:  # noqa: BLE001
             logger.debug(f"extractor lookup failed: {exc}")
             return None
@@ -1005,8 +979,11 @@ class VideoIngestionManager:
         return metadata
 
     async def _ask_ytdlp(self, url: str, timeout_s: float, *options: str) -> dict[str, Any]:
-        cmd = self._augment_with_cookies(["yt-dlp", "--dump-json", "--no-playlist", "--quiet", *options, url], url)
+        cmd = self._augment_with_cookies(["yt-dlp", "--dump-json", *_ONE_VIDEO, "--quiet", *options, url], url)
         stdout, _ = await self._run_subprocess(cmd, timeout_s, "yt-dlp metadata probe")
+        if not stdout.strip():
+            msg = "There is no video on this page"
+            raise VideoIngestError(msg)
         try:
             return json.loads(stdout.decode())
         except json.JSONDecodeError as exc:
@@ -1015,10 +992,10 @@ class VideoIngestionManager:
 
     def _has_sound(self, metadata: dict[str, Any], url: str) -> bool:
         try:
-            self._select_audio_format(metadata, url)
+            selected, with_picture = self._select_audio_format(metadata, url)
         except VideoIngestError:
             return False
-        return True
+        return not with_picture or selected.get("acodec") != "none"
 
     async def _download_audio(
         self,
@@ -1041,7 +1018,7 @@ class VideoIngestionManager:
         out_template = output_dir / "%(id)s.%(ext)s"
         cmd = [
             "yt-dlp",
-            "--no-playlist",
+            *_ONE_VIDEO,
             "--quiet",
             "--no-warnings",
             "--no-progress",
@@ -1171,18 +1148,12 @@ class VideoIngestionManager:
             webpage_url = metadata.get("webpage_url") or ""
             metadata_video_id = metadata.get("id") or ""
 
-            if expected_extractor and actual_extractor:
-                # Check for obvious mismatches (e.g., YouTube URL returning TikTok extractor)
-                if expected_extractor != actual_extractor:
-                    logger.warning(
-                        "stt.ytdlp.mismatch expected=%s got=%s webpage_url=%s original=%s",
-                        expected_extractor,
-                        actual_extractor,
-                        webpage_url[:80] if webpage_url else "none",
-                        url_no_fragment[:80],
-                    )
-                    msg = f"yt-dlp returned unexpected content: expected {expected_extractor}, got {actual_extractor}"
-                    raise VideoIngestError(msg)
+            # A post may show a video from elsewhere, as Reddit's do from YouTube, and a site has more than one
+            # name: "TwitchClips". "generic" is the page a post links to, with some video on it, unless it is a file. [REH]
+            if expected_extractor and actual_extractor == "generic" and not metadata.get("direct"):
+                logger.warning("stt.ytdlp.mismatch expected=%s got=%s webpage_url=%s original=%s", expected_extractor, actual_extractor, webpage_url[:80], url_no_fragment[:80])
+                msg = f"There is no video in this {expected_extractor} post, only a link to a page"
+                raise VideoIngestError(msg)
 
             # Additional validation: verify video ID from URL matches metadata ID [REH][IV]
             # This prevents cross-contamination when yt-dlp resolves to wrong video

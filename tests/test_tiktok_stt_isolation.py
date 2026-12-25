@@ -3,107 +3,12 @@ Ensures that different TikTok URLs produce different cache keys
 and that transcripts are not cross-contaminated.
 """
 
-import hashlib
+from bot.video_ingest import VideoIngestionManager
 
-# Inline copies of the functions under test (to avoid import issues)
-import re
-from urllib.parse import urlparse
-
-
-def _normalize_tiktok_url(url: str) -> str:
-    """Normalize TikTok URLs to a canonical form for consistent cache keying.
-    Also extracts video ID from player/embed URLs to map them to canonical identity.
-    """
-    if not url:
-        return url
-    try:
-        parsed = urlparse(url)
-        host = parsed.netloc.lower()
-        if host in ("vm.tiktok.com", "m.tiktok.com", "www.tiktok.com", "tiktok.com"):
-            path = parsed.path.rstrip("/")
-
-            # Handle /player/v1/<video_id> embed URLs - extract video ID for identity
-            player_match = re.match(r"^/player(?:/v\d+)?/(\d+)", path)
-            if player_match:
-                video_id = player_match.group(1)
-                return f"tiktok://video/{video_id}"
-
-            # Handle /@user/video/<video_id> canonical URLs - extract video ID
-            video_match = re.match(r"^/@[\w\.-]+/video/(\d+)", path)
-            if video_match:
-                video_id = video_match.group(1)
-                return f"tiktok://video/{video_id}"
-
-            # For short URLs like /t/ZP8UxRTSU, the path is the key
-            return f"tiktok://{path}"
-    except (ValueError, AttributeError, TypeError):
-        pass
-    return url
-
-
-def _is_tiktok_player_url(url: str) -> bool:
-    """Check if URL is a TikTok player/embed URL."""
-    if not url:
-        return False
-    try:
-        parsed = urlparse(url)
-        host = parsed.netloc.lower()
-        if host in ("vm.tiktok.com", "m.tiktok.com", "www.tiktok.com", "tiktok.com"):
-            path = parsed.path or ""
-            if path.startswith("/player"):
-                return True
-    except (ValueError, AttributeError, TypeError):
-        pass
-    return False
-
-
-def _hash_resolved_url(resolved_url: str) -> str:
-    h = hashlib.sha256((resolved_url or "").encode("utf-8")).hexdigest()
-    return h[:16]
-
-
-def _canonicalize_video_identity(original_url: str, metadata=None) -> str:
-    """Canonicalize video identity for cache keying."""
-    if metadata:
-        extractor = metadata.get("extractor_key") or metadata.get("extractor") or ""
-        video_id = metadata.get("id") or ""
-        if extractor and video_id:
-            return f"{extractor.lower()}:{video_id}"
-
-    if not original_url:
-        return ""
-
-    url_lower = original_url.lower()
-
-    if "tiktok.com" in url_lower:
-        normalized = _normalize_tiktok_url(original_url)
-        if normalized.startswith("tiktok://"):
-            return normalized.replace("://", ":")
-
-    return f"generic:{hashlib.sha256(original_url.encode()).hexdigest()[:16]}"
-
-
-def _compute_download_key(
-    resolved_url: str,
-    fmt_id: str,
-    content_length,
-    original_url=None,
-    video_identity=None,
-) -> str:
-    """Compute cache key with video identity for collision resistance."""
-    length_part = str(content_length) if content_length is not None else "na"
-    base_key = f"{_hash_resolved_url(resolved_url)}-{fmt_id}-{length_part}"
-
-    # Always include video identity hash to prevent cross-contamination
-    if video_identity:
-        identity_hash = _hash_resolved_url(video_identity)[:10]
-        base_key = f"{base_key}-v{identity_hash}"
-    elif original_url:
-        fallback_identity = _canonicalize_video_identity(original_url)
-        identity_hash = _hash_resolved_url(fallback_identity)[:10]
-        base_key = f"{base_key}-v{identity_hash}"
-
-    return base_key
+_hash_resolved_url = VideoIngestionManager._hash_resolved_url
+_normalize_tiktok_url = VideoIngestionManager._normalize_tiktok_url
+_is_tiktok_player_url = VideoIngestionManager._is_tiktok_player_url
+_compute_download_key = object.__new__(VideoIngestionManager)._compute_download_key
 
 
 class TestTikTokUrlNormalization:

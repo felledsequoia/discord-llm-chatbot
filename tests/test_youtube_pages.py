@@ -37,6 +37,7 @@ def _page(title: str = "Some Channel", description: str = "I lift &amp; cook", l
         "https://youtube.com/playlist?list=PL123&si=abc",
         "http://youtube.com/post/Ugkx0123456",
         "https://m.youtube.com/results?search_query=cats",
+        "https://music.youtube.com/playlist?list=PL123",
     ],
 )
 async def test_page_without_a_single_video_is_read_as_a_page(url: str) -> None:
@@ -49,6 +50,7 @@ async def test_page_without_a_single_video_is_read_as_a_page(url: str) -> None:
         "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
         "https://www.youtube.com/watch?v=dQw4w9WgXcQ&list=PL123",
         "https://m.youtube.com/watch?v=dQw4w9WgXcQ",
+        "https://music.youtube.com/watch?v=dQw4w9WgXcQ&si=abc",
         "https://youtube.com/shorts/dQw4w9WgXcQ",
         "https://www.youtube.com/live/dQw4w9WgXcQ?si=abc",
         "https://www.youtube.com/embed/dQw4w9WgXcQ",

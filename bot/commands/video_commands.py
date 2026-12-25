@@ -96,7 +96,7 @@ class VideoCommands(commands.Cog):
                 # Add metadata fields
                 embed.add_field(
                     name="📊 Details",
-                    value=f"**Source:** {metadata['source'].title()}\n**Uploader:** {metadata['uploader']}\n**Duration:** {metadata['original_duration_s']:.1f}s\n**Cache:** {'Hit' if metadata['cache_hit'] else 'Miss'}",
+                    value=f"**Source:** {metadata['source'].capitalize()}\n**Uploader:** {metadata['uploader']}\n**Duration:** {metadata['original_duration_s']:.1f}s\n**Cache:** {'Hit' if metadata['cache_hit'] else 'Miss'}",
                     inline=True,
                 )
 
@@ -242,7 +242,7 @@ class VideoCommands(commands.Cog):
                 recent_list = []
                 for _cache_key, entry in recent_entries:
                     title = entry.get("title", "Unknown")[:30]
-                    source = entry.get("source_type", "unknown").title()
+                    source = entry.get("source_type", "unknown").capitalize()
                     duration = entry.get("duration_seconds", 0)
                     recent_list.append(f"• **{title}** ({source}, {duration:.0f}s)")
 
