@@ -1,10 +1,11 @@
 """Web content extraction and processing for the Discord bot."""
 
+import asyncio
 import json
 import logging
 import re
 from html import unescape
-from typing import Any
+from typing import Any, NamedTuple
 from urllib.parse import urljoin, urlparse
 
 import discord
@@ -14,15 +15,48 @@ from bs4 import BeautifulSoup
 from trafilatura.settings import use_config
 
 # Import bot modules
-from .utils.external_api import _is_private_hostname
+from .pdf_utils import read_pdf_text
+from .url_safety import UrlSafetyError, guard_request
 from .youtube_transcript import extract_youtube_video_id
 
 # Configure trafilatura for better content extraction
 trafilatura_config = use_config()
 trafilatura_config.set("DEFAULT", "EXTRACTION_TIMEOUT", "10")  # 10 second timeout
 
-# User agent for web requests
+# Pages are asked for under our own name first: Wikipedia, the Guardian and the CDC refuse a
+# server that poses as Chrome. NPR, Britannica and the Mayo Clinic refuse any bot, so those
+# are asked again as this browser. A newer Chrome version is refused by more sites. [REH]
+BOT_USER_AGENT = "ronin-discord-bot/1.0 (self-hosted Discord bot; lookups only)"
 USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36"
+_REFUSED_STATUSES = frozenset({403, 406, 503})
+
+# Held in memory, so a link to a huge file must not take the host down. [RM][IV]
+MAX_PAGE_BYTES = 20 * 1024 * 1024
+MAX_TEXT_CHARS = 60_000
+_HTML_TYPES = frozenset({"text/html", "application/xhtml+xml"})
+_TEXT_TYPES = frozenset({"application/json", "application/xml", "application/yaml", "application/x-yaml"})
+_HEADER_CHARSET_RE = re.compile(r"charset=[\"']?([\w-]+)", re.IGNORECASE)
+_META_CHARSET_RE = re.compile(rb"<meta[^>]+charset=[\"']?([\w-]+)", re.IGNORECASE)
+
+# What a site shows instead of the page. Always short; a long article may well contain the words. [REH]
+MAX_NOTICE_CHARS = 2000
+# A bot check: a heavier reader would only meet the same wall. [PAY]
+BOT_WALL_MARKERS = (
+    "one more step",
+    "complete the security check",
+    "verify you are a human",
+    "just a moment",
+    "checking your browser",
+    "enable javascript and cookies to continue",
+)
+# These only stop a reader that runs no JavaScript and keeps no cookies.
+_BROWSER_NOTICES = (
+    "enable javascript",
+    "javascript is required",
+    "requires javascript",
+    "cookies must be enabled",
+    "before you continue to google",
+)
 
 # YouTube shows EU visitors a cookie-consent page (a menu of languages) instead of the
 # real one. SOCS=CAI is its "reject all" answer; only youtube.com ever receives it. [REH]
@@ -145,28 +179,49 @@ def get_domain_info(url: str) -> dict[str, str]:
         }
 
 
-async def fetch_url_content(url: str, timeout: int = 15) -> tuple[bytes, str] | None:
-    """Fetch the content of a URL using httpx.
+class Page(NamedTuple):
+    """One fetched page; *url* is where any redirects ended."""
 
-    Validates the URL (scheme, SSRF, DNS) before fetching.
-    Validates redirect target after redirects.
-    Wraps fetched content as untrusted for prompt safety.
+    body: bytes
+    content_type: str
+    url: str
+
+
+async def _get_page(client: httpx.AsyncClient, url: str, user_agent: str, timeout: httpx.Timeout) -> Page:
+    async with client.stream("GET", url, headers={"User-Agent": user_agent}, timeout=timeout) as response:
+        response.raise_for_status()
+        body = bytearray()
+        async for chunk in response.aiter_bytes():
+            body += chunk
+            if len(body) > MAX_PAGE_BYTES:
+                msg = f"page is larger than {MAX_PAGE_BYTES} bytes"
+                raise ValueError(msg)
+        return Page(bytes(body), response.headers.get("Content-Type", "application/octet-stream"), str(response.url))
+
+
+async def get_page(client: httpx.AsyncClient, url: str, timeout: float, browser: str = USER_AGENT) -> Page:
+    """Ask as ourselves, then as *browser* if that was refused or ignored. [REH][PA]
+
+    *timeout* is how long to wait to connect, and for an answer over both tries.
+
+    Raises httpx errors, and ValueError for a page over MAX_PAGE_BYTES.
     """
-    # SSRF / URL safety validation (comprehensive — replaces _is_private_hostname)
-    from bot.url_safety import (
-        UrlSafetyError,
-        validate_redirect_response,
-        validate_url_with_dns,
-    )
-
     try:
-        await validate_url_with_dns(url)
-    except UrlSafetyError as exc:
-        logging.warning("URL safety blocked: %s", exc)
-        return None
+        return await _get_page(client, url, BOT_USER_AGENT, httpx.Timeout(timeout, read=timeout / 3))
+    except httpx.HTTPStatusError as exc:
+        if exc.response.status_code not in _REFUSED_STATUSES:
+            raise
+    except httpx.ReadTimeout:
+        logging.debug("web.fetch no answer for %s under our own name", url[:200])
+    return await _get_page(client, url, browser, httpx.Timeout(timeout, read=timeout * 2 / 3))
 
+
+async def fetch_url_content(url: str, timeout: int = 15) -> tuple[bytes, str] | None:
+    """Fetch a URL as (body, content type), or None. Never raises.
+
+    Every address is checked before it is contacted, redirect targets included. [SFT]
+    """
     headers = {
-        "User-Agent": USER_AGENT,
         "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8",
         "Accept-Language": "en-US,en;q=0.9",
         "Accept-Encoding": "gzip, deflate, br",
@@ -175,46 +230,22 @@ async def fetch_url_content(url: str, timeout: int = 15) -> tuple[bytes, str] | 
     }
 
     try:
-        # SSRF protection: block requests to private/internal IPs
-        from urllib.parse import urlparse as _ssrf_urlparse
-
-        _ssrf_parsed = _ssrf_urlparse(url)
-        _ssrf_hostname = _ssrf_parsed.hostname or ""
-        if _is_private_hostname(_ssrf_hostname):
-            logging.warning(f"SSRF blocked: {_ssrf_hostname}")
-            return None
-
-        async with httpx.AsyncClient(headers=headers, cookies=_CONSENT_COOKIES, follow_redirects=True, timeout=timeout) as client:
-            logging.debug(f"web.fetch request url={url[:200]} timeout_s={timeout} ua_present={bool(headers.get('User-Agent'))}")
-            response = await client.get(url)
-            # Validate redirect target for SSRF
-            await validate_redirect_response(response)
-            response.raise_for_status()  # Raise exception for 4xx/5xx responses
-            content = await response.aread()
-            content_type = response.headers.get("Content-Type", "application/octet-stream")
+        async with httpx.AsyncClient(headers=headers, cookies=_CONSENT_COOKIES, follow_redirects=True, event_hooks={"request": [guard_request]}) as client:
+            page = await get_page(client, url, timeout)
             logging.info(f"Successfully fetched {url} with httpx.")
-            return content, content_type
-    except httpx.HTTPStatusError as e:
-        status = e.response.status_code if getattr(e, "response", None) else "?"
-        logging.info(f"HTTP {status} for {url}: {str(e)[:160]}")
+            return page.body, page.content_type
+    except UrlSafetyError as exc:
+        logging.warning("URL safety blocked: %s", exc)
         return None
-    except (httpx.RequestError, httpx.TooManyRedirects, httpx.TimeoutException) as e:
-        logging.info(f"Network error for {url}: {str(e)[:160]}")
+    except httpx.HTTPStatusError as e:
+        logging.info(f"HTTP {e.response.status_code} for {url}: {str(e)[:160]}")
+        return None
+    except httpx.RequestError as e:
+        logging.info(f"Network error for {url}: {type(e).__name__} {str(e)[:160]}")
         return None
     except Exception as e:  # noqa: BLE001 - defense-in-depth net after precise handlers; logged, None fallback
-        logging.debug(f"fetch_url_content unexpected error for {url}: {str(e)[:200]}")
+        logging.info(f"fetch_url_content gave up on {url}: {str(e)[:200]}")
         return None
-
-
-async def _fetch_url_content_detail(url: str, timeout: int = 15) -> tuple[tuple[bytes, str] | None, str | None]:
-    """Fetch URL content and return (payload, error_message)."""
-    try:
-        payload = await fetch_url_content(url, timeout=timeout)
-        if payload is None:
-            return None, "fetch_failed"
-        return payload, None
-    except Exception as e:  # noqa: BLE001 - error-tuple contract: never raises, classifies below
-        return None, f"fetch_exception: {e.__class__.__name__}"
 
 
 def extract_metadata(html: str, url: str) -> dict[str, str]:
@@ -373,27 +404,50 @@ def should_extract_text(content_type: str) -> dict[str, bool]:
     return {"should_extract": False}
 
 
-def strip_boilerplate(text: str) -> str:
-    """Removes common boilerplate text from web content."""
-    if not text:
-        return ""
-    BLOCKLIST = [
-        "cookie",
-        "privacy",
-        "gdpr",
-        "javascript",
-        "login",
-        "log in",
-        "browser support",
-        "enable js",
-        "advertisement",
-        "subscribe",
-        "sign up",
-        "newsletter",
-        "allow notifications",
-    ]
-    # A line is considered boilerplate if it's short and contains a keyword
-    return "\n".join(line for line in text.splitlines() if not (len(line.split()) < 15 and any(keyword in line.lower() for keyword in BLOCKLIST)))
+def _notice_in(text: str | None, notices: tuple[str, ...]) -> str | None:
+    if not text or len(text) > MAX_NOTICE_CHARS:
+        return None
+    lowered = text.lower()
+    return next((notice for notice in notices if notice in lowered), None)
+
+
+def is_bot_wall(text: str | None) -> str | None:
+    """The bot-check phrase in *text* if a bot check is all the page shows, else None. [PAY]"""
+    return _notice_in(text, BOT_WALL_MARKERS)
+
+
+def decode_page(body: bytes, content_type: str) -> str:
+    """*body* as text, in the charset its header or its meta tag names, else UTF-8. [REH]"""
+    if header := _HEADER_CHARSET_RE.search(content_type):
+        charset = header[1]
+    else:
+        meta = _META_CHARSET_RE.search(body[:4096])
+        charset = meta[1].decode("ascii", errors="ignore") if meta else "utf-8"
+    try:
+        return body.decode(charset, errors="replace")
+    except LookupError:
+        return body.decode("utf-8", errors="replace")
+
+
+def _read_page(body: bytes, content_type: str, url: str) -> dict[str, Any]:
+    """The page's text as process_url fields. Can take seconds: never call it on the event loop. [PA]"""
+    kind = content_type.lower().partition(";")[0].strip()
+    if kind in _HTML_TYPES:
+        page = decode_page(body, content_type)
+        if get_domain_info(url).get("type") == "youtube" and (text := _youtube_page_text(page, url)):
+            # "complete": short because the page is, not because a paywall cut it.
+            return {"text": text, "complete": True}
+        text = trafilatura.extract(page, url=url, config=trafilatura_config) or ""
+        if not text or _notice_in(text, BOT_WALL_MARKERS + _BROWSER_NOTICES):
+            return {"error": "empty_or_js_only"}
+        return {"text": text[:MAX_TEXT_CHARS]}
+    if kind == "application/pdf" or body.startswith(b"%PDF-"):
+        text = read_pdf_text(body, MAX_TEXT_CHARS)
+        return {"text": text, "complete": True} if text else {"error": "pdf_without_text"}
+    if kind.startswith("text/") or kind in _TEXT_TYPES:
+        text = decode_page(body, content_type).strip()[:MAX_TEXT_CHARS]
+        return {"text": text, "complete": True} if text else {"error": "empty_file"}
+    return {"error": "unsupported_content_type"}
 
 
 async def process_url(url: str) -> dict[str, Any]:
@@ -428,64 +482,16 @@ async def process_url(url: str) -> dict[str, Any]:
         except Exception as e:  # noqa: BLE001 - smart-routing fallback: failure continues to text extraction (logged below)
             logging.exception(f"❌ Smart routing failed for {url}: {e}. Continuing with text extraction.")
 
-    # 2. Attempt screenshot if forced (legacy behavior for non-smart domains)
-    # 'force_screenshot' is ignored; screenshots are gated by explicit command.
-
-    # 2. Attempt standard text extraction (primary method for non-forced sites)
+    # 2. Fetch and read the page; the caller decides what to try when there is no text.
+    result: dict[str, Any] = {"url": url, "text": None, "screenshot_path": None, "error": None}
     try:
-        httpx_content_data, fetch_error = await _fetch_url_content_detail(url)
-        if httpx_content_data:
-            content, content_type = httpx_content_data
-            if "text/html" in (content_type or "").lower():
-                html_string = content.decode("utf-8", errors="ignore")
-                if domain_info.get("type") == "youtube" and (page_text := _youtube_page_text(html_string, url)):
-                    # "complete": short because the page is, not because a paywall cut it.
-                    return {"url": url, "text": page_text, "screenshot_path": None, "error": None, "complete": True}
-                raw_text = trafilatura.extract(html_string, url=url, config=trafilatura_config)
-                text_content = strip_boilerplate(raw_text or "")
-
-                # Check for placeholder content indicating a JS-heavy site
-                js_required_keywords = (
-                    "enable javascript",
-                    "javascript is required",
-                    "requires javascript",
-                )
-                if text_content and not any(keyword in text_content.lower() for keyword in js_required_keywords):
-                    return {
-                        "url": url,
-                        "text": text_content,
-                        "screenshot_path": None,
-                        "error": None,
-                    }
-                return {
-                    "url": url,
-                    "text": None,
-                    "screenshot_path": None,
-                    "error": "empty_or_js_only",
-                }
-            return {
-                "url": url,
-                "text": None,
-                "screenshot_path": None,
-                "error": "unsupported_content_type",
-            }
-        if fetch_error:
-            return {
-                "url": url,
-                "text": None,
-                "screenshot_path": None,
-                "error": fetch_error,
-            }
-
-    except Exception as e:  # noqa: BLE001 - initial-fetch fallback: failure proceeds to screenshot/caller steps below
-        logging.warning(f"Initial httpx fetch failed for {url}: {e}.")
-
-    # 3. No automatic screenshot fallback; allow caller to decide next steps.
-
-    # 4. If all methods fail
-    error_msg = f"All content extraction methods failed for {url}."
-    logging.error(error_msg)
-    return {"url": url, "text": None, "screenshot_path": None, "error": error_msg}
+        fetched = await fetch_url_content(url)
+        if fetched is None:
+            return result | {"error": "fetch_failed"}
+        return result | await asyncio.to_thread(_read_page, *fetched, url)
+    except Exception as e:
+        logging.exception(f"Reading {url} failed: {e}")
+        return result | {"error": f"All content extraction methods failed for {url}."}
 
 
 async def get_url_preview(url: str) -> discord.Embed:

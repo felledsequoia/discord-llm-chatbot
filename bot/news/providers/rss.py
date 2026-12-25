@@ -15,8 +15,8 @@ from urllib.parse import urljoin, urlparse
 
 from bs4 import BeautifulSoup
 
-from bot.http_client import RequestConfig, get_http_client
 from bot.utils.logging import get_logger
+from bot.web import fetch_url_content
 
 from ..base import AbstractNewsProvider
 from ..feed_parse import find_entry, parse_feed
@@ -36,35 +36,16 @@ MAX_FEEDS_TRIED = 4
 # Refuse absurd feed payloads before parsing them. [SFT][CMV]
 MAX_FEED_BYTES = 5 * 1024 * 1024
 
-_REQUEST = RequestConfig(connect_timeout=2.0, read_timeout=6.0, total_timeout=8.0, max_retries=1)
-
-_BROWSER_UA = "Mozilla/5.0 (compatible; DiscordBot/1.0; +https://discord.com)"
+FEED_TIMEOUT_S = 8
 
 
 async def _safe_get(url: str) -> bytes | None:
-    """GET a URL after SSRF validation. Returns None on any failure. [REH][SFT]"""
-    from bot.url_safety import UrlSafetyError, validate_url_with_dns
-
-    try:
-        await validate_url_with_dns(url)
-    except UrlSafetyError as exc:
-        logger.debug("rss.blocked url=%s reason=%s", url[:120], exc)
+    """GET a URL without touching an internal address, redirects included. None on any failure. [REH][SFT]"""
+    fetched = await fetch_url_content(url, timeout=FEED_TIMEOUT_S)
+    if fetched is None:
         return None
-    except Exception as exc:  # noqa: BLE001 - DNS layer unbounded beyond UrlSafetyError; logged, None fallback [REH]
-        logger.debug("rss.validate_failed url=%s error=%s", url[:120], exc)
-        return None
-
-    try:
-        client = await get_http_client()
-        response = await client.get(url, config=_REQUEST, headers={"User-Agent": _BROWSER_UA})
-    except Exception as exc:  # noqa: BLE001 - abstracted HTTP client; logged, None fallback [REH]
-        logger.debug("rss.fetch_failed url=%s error=%s", url[:120], exc)
-        return None
-
-    if response.status_code != 200:
-        return None
-    content = response.content
-    return content if content and len(content) <= MAX_FEED_BYTES else None
+    body, _ = fetched
+    return body if body and len(body) <= MAX_FEED_BYTES else None
 
 
 def discover_feeds(html: str, base_url: str) -> list[str]:

@@ -35,6 +35,7 @@ from pathlib import Path
 from typing import Any
 
 from bot.atomic_json import read_json_safe, write_json_atomic
+from bot.url_safety import public_connector
 from bot.utils.logging import get_logger
 
 from . import spotify_show
@@ -204,7 +205,7 @@ class RssPoller:
         posted = 0
         timeout = aiohttp.ClientTimeout(total=FETCH_TIMEOUT_S)
         try:
-            async with aiohttp.ClientSession(timeout=timeout, headers={"User-Agent": USER_AGENT}) as session:
+            async with aiohttp.ClientSession(timeout=timeout, headers={"User-Agent": USER_AGENT}, connector=public_connector()) as session:
                 for feed in feeds:
                     state = states.setdefault(feed.state_id, FeedState())
                     try:

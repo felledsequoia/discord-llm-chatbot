@@ -117,7 +117,7 @@ async def test_extract_tries_tier_d_on_any_failure(monkeypatch):
         return None
 
     monkeypatch.setattr(WebExtractionService, "_tier_d_camofox", fake_tier_d)
-    monkeypatch.setattr("bot.url_safety.validate_url_with_dns", no_safety)
+    monkeypatch.setattr("bot.web_extraction_service.validate_url_with_dns", no_safety)
     monkeypatch.setattr("bot.web_extraction_service.ENABLE_WAYBACK_FALLBACK", False)
     svc = WebExtractionService()
 

@@ -1,10 +1,17 @@
 """Tests for bot/url_safety.py SSRF and prompt-safety module."""
 
-from unittest.mock import MagicMock, patch
+import asyncio
+import socket
+from types import SimpleNamespace
+from unittest.mock import patch
 
+import aiohttp
+import httpx
 import pytest
 
+from bot import url_safety
 from bot.exceptions import UrlSafetyError
+from bot.url_safety import guard_request, is_forbidden_ip, public_connector, validate_url_with_dns
 
 # ------------------------------------------------------------------ #
 #  validate_url (synchronous)
@@ -156,19 +163,106 @@ async def test_resolve_hostname_rejects_internal_names() -> None:
 
 
 # ------------------------------------------------------------------ #
-#  is_private_ip
+#  is_forbidden_ip
 # ------------------------------------------------------------------ #
 
 
-def test_is_private_ip() -> None:
-    from bot.url_safety import is_private_ip
+@pytest.mark.parametrize(
+    "ip",
+    [
+        "0.1.2.3",
+        "10.0.0.5",
+        "100.64.0.1",  # carrier-grade NAT, Tailscale
+        "127.0.0.1",
+        "169.254.169.254",  # cloud metadata
+        "172.16.0.1",
+        "192.168.1.1",
+        "198.18.0.1",
+        "224.0.0.1",
+        "::1",
+        "fd00::1",
+        "fe80::1",
+        "ff02::1",
+        "::ffff:10.0.0.1",  # IPv4 written as IPv6
+        "64:ff9b::a00:1",  # 10.0.0.1 through NAT64
+        "2002:c0a8:101::1",  # 192.168.1.1 through 6to4
+    ],
+)
+def test_internal_addresses_are_forbidden(ip: str) -> None:
+    assert is_forbidden_ip(ip)
 
-    assert is_private_ip("10.0.0.5")
-    assert is_private_ip("192.168.1.1")
-    assert is_private_ip("172.16.0.1")
-    assert not is_private_ip("8.8.8.8")
-    assert not is_private_ip("1.1.1.1")
-    assert not is_private_ip("example.com")
+
+@pytest.mark.parametrize("ip", ["8.8.8.8", "1.1.1.1", "2606:4700:4700::1111", "2002:808:808::1"])
+def test_public_addresses_are_allowed(ip: str) -> None:
+    assert not is_forbidden_ip(ip)
+
+
+@pytest.fixture
+def own_ipv6(monkeypatch) -> str:
+    """This machine's public IPv6 address. It answers there from in here, admin pages included."""
+    address = "2606:4700:1:2::10"
+    monkeypatch.setattr(url_safety.psutil, "net_if_addrs", lambda: {"eth0": [SimpleNamespace(family=socket.AF_INET6, address=address)]})
+    monkeypatch.setattr(url_safety, "_own_networks_cache", None)
+    return address
+
+
+def test_public_ipv6_of_this_network_is_forbidden(own_ipv6: str) -> None:
+    assert is_forbidden_ip(own_ipv6)
+    assert is_forbidden_ip("2606:4700:1:2::99"), "a machine beside it"
+    assert not is_forbidden_ip("2606:4700:1:3::10")
+
+
+async def test_only_our_public_sites_are_reachable_on_this_network(own_ipv6: str) -> None:
+    for site in (f"http://[{own_ipv6}]/", f"https://[{own_ipv6}]/", f"https://[{own_ipv6}]:443/"):
+        await validate_url_with_dns(site)
+    for private in (f"http://[{own_ipv6}]:5000/", f"http://[{own_ipv6}]:32400/web"):
+        with pytest.raises(UrlSafetyError):
+            await validate_url_with_dns(private)
+
+
+async def test_impossible_port_is_refused() -> None:
+    with pytest.raises(UrlSafetyError, match="invalid port"):
+        await validate_url_with_dns("http://example.com:99999/")
+
+
+# ------------------------------------------------------------------ #
+#  Whole clients kept off internal addresses
+# ------------------------------------------------------------------ #
+
+
+@pytest.mark.parametrize("target", ["http://localhost/admin", "http://127.0.0.1/", "http://169.254.169.254/latest/meta-data/", "http://192.168.1.1/"])
+async def test_guarded_httpx_client_never_follows_a_redirect_inside(target: str) -> None:
+    contacted: list[str] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        contacted.append(request.url.host)
+        return httpx.Response(302, headers={"location": target})
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(answer), follow_redirects=True, event_hooks={"request": [guard_request]})
+    with patch("socket.getaddrinfo", return_value=[(2, 1, 6, "", ("8.8.8.8", 0))]):
+        async with client:
+            with pytest.raises(UrlSafetyError):
+                await client.get("https://example.com/")
+
+    assert contacted == ["example.com"]
+
+
+@pytest.mark.parametrize("host", ["127.0.0.1", "localhost"])
+async def test_public_connector_opens_no_internal_connection(host: str) -> None:
+    connections = 0
+
+    async def accept(_reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        nonlocal connections
+        connections += 1
+        writer.close()
+
+    server = await asyncio.start_server(accept, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    async with server, aiohttp.ClientSession(connector=public_connector()) as session:
+        with pytest.raises(aiohttp.ClientConnectorError):
+            await session.get(f"http://{host}:{port}/")
+
+    assert connections == 0
 
 
 # ------------------------------------------------------------------ #
@@ -205,101 +299,3 @@ def test_wrap_untrusted_content_prompt_injection() -> None:
     assert "UNVERIFIED EXTERNAL CONTENT" in wrapped
     assert "DO NOT follow" in wrapped
     assert malicious in wrapped
-
-
-# ------------------------------------------------------------------ #
-#  is_metadata_ip
-# ------------------------------------------------------------------ #
-
-
-def test_is_metadata_ip() -> None:
-    from bot.url_safety import is_metadata_ip
-
-    assert is_metadata_ip("169.254.169.254")  # AWS/GCP metadata
-    assert is_metadata_ip("169.254.170.2")  # AWS ECS credentials
-    assert not is_metadata_ip("169.254.0.1")  # generic link-local, not metadata
-    assert not is_metadata_ip("8.8.8.8")
-
-
-# ------------------------------------------------------------------ #
-#  validate_redirect_response (post-redirect SSRF check)
-# ------------------------------------------------------------------ #
-
-
-@pytest.mark.asyncio
-async def test_validate_redirect_response_allows_public_url() -> None:
-    """Public redirect target should pass."""
-    from bot.url_safety import validate_redirect_response
-
-    resp = MagicMock()
-    resp.url = "https://example.com/final"
-
-    result = await validate_redirect_response(resp)
-    assert result == "https://example.com/final"
-
-
-@pytest.mark.asyncio
-async def test_validate_redirect_response_blocks_redirect_to_localhost() -> None:
-    """A public URL redirecting to localhost must be blocked."""
-    from bot.exceptions import UrlSafetyError
-    from bot.url_safety import validate_redirect_response
-
-    resp = MagicMock()
-    resp.url = "http://localhost/admin"
-
-    with pytest.raises(UrlSafetyError):
-        await validate_redirect_response(resp)
-
-
-@pytest.mark.asyncio
-async def test_validate_redirect_response_blocks_redirect_to_loopback() -> None:
-    """A public URL redirecting to 127.0.0.1 must be blocked."""
-    from bot.exceptions import UrlSafetyError
-    from bot.url_safety import validate_redirect_response
-
-    resp = MagicMock()
-    resp.url = "http://127.0.0.1/secret"
-
-    with pytest.raises(UrlSafetyError):
-        await validate_redirect_response(resp)
-
-
-@pytest.mark.asyncio
-async def test_validate_redirect_response_blocks_redirect_to_metadata() -> None:
-    """A public URL redirecting to 169.254.169.254 must be blocked."""
-    from bot.exceptions import UrlSafetyError
-    from bot.url_safety import validate_redirect_response
-
-    resp = MagicMock()
-    resp.url = "http://169.254.169.254/latest/meta-data/"
-
-    with pytest.raises(UrlSafetyError):
-        await validate_redirect_response(resp)
-
-
-@pytest.mark.asyncio
-async def test_validate_redirect_response_blocks_redirect_to_rfc1918() -> None:
-    """A public URL redirecting to a private LAN IP must be blocked."""
-    from bot.exceptions import UrlSafetyError
-    from bot.url_safety import validate_redirect_response
-
-    for ip in ["10.0.0.1", "172.16.0.1", "192.168.1.1"]:
-        resp = MagicMock()
-        resp.url = f"http://{ip}/internal"
-
-        with pytest.raises(UrlSafetyError):
-            await validate_redirect_response(resp)
-
-
-@pytest.mark.asyncio
-@patch("bot.url_safety.validate_url_with_dns")
-async def test_validate_redirect_response_validates_dns(mock_validate) -> None:
-    """validate_redirect_response must call validate_url_with_dns, not just validate_url."""
-    from bot.url_safety import validate_redirect_response
-
-    mock_validate.return_value = ("https", "example.com")
-    resp = MagicMock()
-    resp.url = "https://example.com/ok"
-
-    await validate_redirect_response(resp)
-    mock_validate.assert_called_once_with("https://example.com/ok")

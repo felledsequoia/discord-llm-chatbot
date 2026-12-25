@@ -402,6 +402,17 @@ class VideoIngestError(InferenceError):
     """Specific error for video ingestion failures."""
 
 
+class _CheckedRedirects(urllib.request.HTTPRedirectHandler):
+    """Refuses a redirect to an internal address instead of following it. [SFT]"""
+
+    def redirect_request(self, req: Any, fp: Any, code: int, msg: str, headers: Any, newurl: str) -> Any:
+        VideoIngestionManager._validate_direct_url(newurl)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+_checked_opener = urllib.request.build_opener(_CheckedRedirects)
+
+
 class VideoIngestionManager:
     """Manages video URL ingestion, caching, and raw audio acquisition."""
 
@@ -563,7 +574,7 @@ class VideoIngestionManager:
                 "User-Agent",
                 "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36",
             )
-            with urllib.request.urlopen(req, timeout=timeout_s) as resp:  # nosec B310
+            with _checked_opener.open(req, timeout=timeout_s) as resp:
                 content_type = (resp.headers.get("Content-Type") or "").lower()
                 if "text/html" not in content_type:
                     return None
@@ -943,7 +954,7 @@ class VideoIngestionManager:
                 "User-Agent",
                 "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36",
             )
-            with urllib.request.urlopen(req, timeout=timeout_s) as resp:  # nosec B310
+            with _checked_opener.open(req, timeout=timeout_s) as resp:
                 content_length = resp.headers.get("Content-Length")
                 with open(temp_path, "wb") as fh:
                     shutil.copyfileobj(resp, fh)

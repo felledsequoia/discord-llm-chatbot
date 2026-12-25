@@ -23,7 +23,7 @@ async def download_robust_image(image_ref, local_path: str, max_size_mb: int = 2
     """
     import aiohttp
 
-    from bot.url_safety import UrlSafetyError, validate_url
+    from bot.url_safety import UrlSafetyError, public_connector, validate_url
     from bot.utils.logging import get_logger
 
     logger = get_logger(__name__)
@@ -36,7 +36,7 @@ async def download_robust_image(image_ref, local_path: str, max_size_mb: int = 2
     timeout = aiohttp.ClientTimeout(total=15)  # 15s timeout
     max_size_bytes = max_size_mb * 1024 * 1024
 
-    async with aiohttp.ClientSession(headers=headers, timeout=timeout) as session:
+    async with aiohttp.ClientSession(headers=headers, timeout=timeout, connector=public_connector()) as session:
         for idx, candidate_url in enumerate(candidates):
             # Validate candidate URL before fetching (scheme, SSRF, forbidden IP)
             try:
@@ -114,7 +114,7 @@ async def download_file(url: str, save_path: Path, session: aiohttp.ClientSessio
         bool: True if download was successful, False otherwise
 
     """
-    from bot.url_safety import UrlSafetyError, validate_url
+    from bot.url_safety import UrlSafetyError, public_connector, validate_url
 
     # SSRF validation before fetch
     try:
@@ -150,7 +150,7 @@ async def download_file(url: str, save_path: Path, session: aiohttp.ClientSessio
     debug = os.getenv("IMAGEDL_DEBUG", "0").lower() in ("1", "true", "yes", "on")
 
     if session is None:
-        session = aiohttp.ClientSession(timeout=timeout)
+        session = aiohttp.ClientSession(timeout=timeout, connector=public_connector())
         close_session = True
 
     try:

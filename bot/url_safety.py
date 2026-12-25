@@ -1,12 +1,11 @@
 """URL safety / SSRF guard for external URL fetches.
 
 Provides:
-- ``validate_url(url)`` — pre-fetch check (scheme, host, DNS resolution)
-- ``validate_redirect(url, follow_redirects=True)`` — same checks after
-  following redirects (requires an httpx response)
-- ``is_private_ip(ip_str)`` — check if an IP is RFC1918, loopback,
-  link-local, reserved, or cloud metadata (including 169.254.169.254)
-- ``async resolve_hostname(hostname)`` — DNS lookup off the event loop
+- ``validate_url(url)`` — scheme, host name and literal address, without DNS
+- ``validate_url_with_dns(url)`` — the same, plus every address the name resolves to
+- ``guard_request`` — httpx request hook: that check before every hop, redirects included
+- ``public_connector()`` — aiohttp connector that opens no socket to an internal address
+- ``is_forbidden_ip(ip_str)`` — is this address anything but a public one of somebody else's
 
 All validation raises ``UrlSafetyError`` (from ``bot.exceptions``).
 """
@@ -14,52 +13,38 @@ All validation raises ``UrlSafetyError`` (from ``bot.exceptions``).
 from __future__ import annotations
 
 import asyncio
+import errno
 import ipaddress
+import logging
 import socket
+import time
 from ipaddress import IPv4Network, IPv6Network
-from typing import Optional
+from typing import TYPE_CHECKING, Any, Optional
 from urllib.parse import urlparse
 
+import psutil
+
 from bot.exceptions import UrlSafetyError
+
+if TYPE_CHECKING:
+    import aiohttp
+    import httpx
+
+logger = logging.getLogger(__name__)
 
 # ------------------------------------------------------------------ #
 #  Constants: private / forbidden IP ranges
 # ------------------------------------------------------------------ #
 
-# RFC1918 private ranges
-_PRIVATE_IPV4: list[IPv4Network] = [
-    IPv4Network("10.0.0.0/8"),
-    IPv4Network("172.16.0.0/12"),
-    IPv4Network("192.168.0.0/16"),
-]
+# The only IPv6 space handed out for public use; everything else is local, multicast or reserved.
+_PUBLIC_IPV6 = IPv6Network("2000::/3")
 
-# Loopback ranges
-_LOOPBACK_IPV4: list[IPv4Network] = [IPv4Network("127.0.0.0/8")]
-_LOOPBACK_IPV6: list[IPv6Network] = [
-    IPv6Network("::1/128"),
-]
+# Our own prefix changes when the router gets a new one.
+_OWN_NETWORKS_TTL_S = 300.0
 
-# Link-local ranges (includes 169.254.169.254 metadata)
-_LINK_LOCAL_IPV4: list[IPv4Network] = [IPv4Network("169.254.0.0/16")]
-_LINK_LOCAL_IPV6: list[IPv6Network] = [IPv6Network("fe80::/10")]
-
-# Cloud metadata IP (explicit — also covered by link-local, but listed
-# for clarity and for the ``is_metadata_ip`` helper)
-_METADATA_IPV4: list[IPv4Network] = [
-    IPv4Network("169.254.169.254/32"),
-    # AWS ECS container credentials
-    IPv4Network("169.254.170.2/32"),
-]
-
-# Reserved ranges
-_RESERVED_IPV4: list[IPv4Network] = [
-    IPv4Network("0.0.0.0/8"),
-    IPv4Network("100.64.0.0/10"),
-    IPv4Network("240.0.0.0/4"),
-]
-
-# Any-host wildcard
-_ANY_IPV4: list[IPv4Network] = [IPv4Network("0.0.0.0/32")]
+_DEFAULT_PORTS = {"http": 80, "https": 443}
+# Our public sites answer on these. Any other port on our network is an admin page or a private service.
+_SITE_PORTS = frozenset(_DEFAULT_PORTS.values())
 
 # Obvious internal hostnames
 _INTERNAL_HOSTNAMES: set[str] = {
@@ -79,43 +64,52 @@ _ALLOWED_SCHEMES: frozenset[str] = frozenset({"http", "https"})
 # ------------------------------------------------------------------ #
 
 
-def is_private_ip(ip_str: str) -> bool:
-    """Return True if *ip_str* is a private / loopback / link-local IP."""
+def _read_own_networks() -> frozenset[IPv4Network | IPv6Network]:
+    """This host's own addresses, and the whole /64 around each IPv6 one.
+
+    IPv6 has no NAT: the NAS and the machines beside it have public addresses that
+    reach their services from in here, whatever the router blocks from outside. [SFT]
+    """
+    networks: set[IPv4Network | IPv6Network] = set()
     try:
-        addr = ipaddress.ip_address(ip_str)
-    except ValueError:
-        return False
-
-    if isinstance(addr, ipaddress.IPv4Address):
-        return any(addr in net for net in _PRIVATE_IPV4)
-
-    return False
-
-
-def is_metadata_ip(ip_str: str) -> bool:
-    """Return True if *ip_str* is a known cloud metadata address."""
-    try:
-        addr = ipaddress.ip_address(ip_str)
-    except ValueError:
-        return False
-    return any(addr in net for net in _METADATA_IPV4)
+        interfaces = psutil.net_if_addrs()
+    except OSError as exc:
+        logger.warning("url_safety.own_networks_unreadable error=%s", exc)
+        return frozenset()
+    for addresses in interfaces.values():
+        for entry in addresses:
+            if entry.family == socket.AF_INET:
+                networks.add(IPv4Network(entry.address))
+            elif entry.family == socket.AF_INET6:
+                networks.add(IPv6Network((entry.address.split("%")[0], 64), strict=False))
+    return frozenset(networks)
 
 
-def _is_forbidden_ip_addr(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
-    """Check if an ipaddress object is any forbidden range."""
-    if ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_unspecified:
-        return True
-    if isinstance(ip, ipaddress.IPv4Address):
-        return any(ip in net for net in _PRIVATE_IPV4) or any(ip in net for net in _METADATA_IPV4)
+_own_networks_cache: tuple[float, frozenset[IPv4Network | IPv6Network]] | None = None
+
+
+def _own_networks() -> frozenset[IPv4Network | IPv6Network]:
+    global _own_networks_cache
+
+    now = time.monotonic()
+    if _own_networks_cache is None or now - _own_networks_cache[0] > _OWN_NETWORKS_TTL_S:
+        _own_networks_cache = (now, _read_own_networks())
+    return _own_networks_cache[1]
+
+
+def _is_forbidden_ip_addr(ip: ipaddress.IPv4Address | ipaddress.IPv6Address, port: int | None) -> bool:
+    """True unless *ip* is public. On our own network only the ports of our public sites are allowed. [SFT]"""
     if isinstance(ip, ipaddress.IPv6Address):
-        return any(ip in net for net in _LINK_LOCAL_IPV6) or any(ip in net for net in _LOOPBACK_IPV6)
-    return False
+        if ip not in _PUBLIC_IPV6 or (ip.sixtofour is not None and _is_forbidden_ip_addr(ip.sixtofour, port)):
+            return True
+    elif ip.is_multicast:
+        return True
+    return not ip.is_global or (port not in _SITE_PORTS and any(ip in net for net in _own_networks()))
 
 
-def _is_forbidden_ip_str(ip_str: str) -> bool:
-    """String version — raises ValueError for bad input."""
-    addr = ipaddress.ip_address(ip_str)
-    return _is_forbidden_ip_addr(addr)
+def is_forbidden_ip(ip_str: str, port: int | None = None) -> bool:
+    """String version — raises ValueError for bad input. Without a *port*, all of our own network is forbidden."""
+    return _is_forbidden_ip_addr(ipaddress.ip_address(ip_str), port)
 
 
 # ------------------------------------------------------------------ #
@@ -149,6 +143,16 @@ async def resolve_hostname(hostname: str) -> list[str]:
 # ------------------------------------------------------------------ #
 #  Public API: validate_url
 # ------------------------------------------------------------------ #
+
+
+def port_of(url: str) -> int:
+    """The port an http(s) *url* leads to. Raises ``UrlSafetyError`` if it is not a port number."""
+    parsed = urlparse(url)
+    try:
+        return parsed.port or _DEFAULT_PORTS.get(parsed.scheme.lower(), 0)
+    except ValueError as exc:
+        msg = f"URL has an invalid port: {url}"
+        raise UrlSafetyError(msg) from exc
 
 
 def validate_url(
@@ -190,7 +194,7 @@ def validate_url(
     except ValueError:
         pass  # not a literal IP — will need DNS resolution to be thorough
     else:
-        if _is_forbidden_ip_addr(ip):
+        if _is_forbidden_ip_addr(ip, port_of(url)):
             msg = f"URL targets forbidden IP address: {ip}"
             raise UrlSafetyError(msg)
 
@@ -202,6 +206,7 @@ async def validate_url_with_dns(url: str) -> tuple[str, str]:
     none of its IPs are private / loopback / link-local / metadata.
     """
     scheme, hostname = validate_url(url)
+    port = port_of(url)
 
     ips = await resolve_hostname(hostname)
     for ip_str in ips:
@@ -209,25 +214,42 @@ async def validate_url_with_dns(url: str) -> tuple[str, str]:
             ip = ipaddress.ip_address(ip_str)
         except ValueError:
             continue
-        if _is_forbidden_ip_addr(ip):
+        if _is_forbidden_ip_addr(ip, port):
             msg = f"Hostname {hostname} resolves to forbidden IP: {ip}"
             raise UrlSafetyError(msg)
 
     return scheme, hostname
 
 
-async def validate_redirect_response(response) -> str:
-    """Validate the final URL after an httpx response (which may have
-    followed redirects).
+# ------------------------------------------------------------------ #
+#  Hooks that keep whole clients off internal addresses
+# ------------------------------------------------------------------ #
 
-    Runs the full ``validate_url_with_dns`` check on the response URL.
-    Raises ``UrlSafetyError`` if the redirect target is internal.
 
-    Returns the final URL string on success.
+async def guard_request(request: httpx.Request) -> None:
+    """httpx request hook: raise ``UrlSafetyError`` before an internal address is contacted. [SFT]
+
+    httpx runs it for every redirect hop too, so a public page cannot send us inside:
+    ``httpx.AsyncClient(event_hooks={"request": [guard_request]})``.
     """
-    final_url = str(response.url)
-    await validate_url_with_dns(final_url)
-    return final_url
+    await validate_url_with_dns(str(request.url))
+
+
+def _open_public_socket(addr_info: tuple[Any, ...]) -> socket.socket:
+    family, kind, proto, _, address = addr_info
+    if is_forbidden_ip(address[0], address[1]):
+        raise PermissionError(errno.EACCES, f"refused to connect to internal address {address[0]}")
+    return socket.socket(family, kind, proto)
+
+
+def public_connector() -> aiohttp.TCPConnector:
+    """aiohttp connector that opens no socket to an internal address, redirects included. [SFT]
+
+    The caller sees ``aiohttp.ClientConnectorError``, as for any host that cannot be reached.
+    """
+    import aiohttp
+
+    return aiohttp.TCPConnector(socket_factory=_open_public_socket)
 
 
 # ------------------------------------------------------------------ #

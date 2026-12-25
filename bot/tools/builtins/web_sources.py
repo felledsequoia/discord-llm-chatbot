@@ -27,6 +27,7 @@ from urllib.parse import quote, urlencode
 
 from bot.search.types import SearchResult
 from bot.utils.logging import get_logger
+from bot.web import BOT_USER_AGENT
 
 logger = get_logger(__name__)
 
@@ -36,8 +37,6 @@ WIKIPEDIA_PAGE_URL = "https://en.wikipedia.org/wiki/"
 DEFAULT_CAMOFOX_URL = "http://127.0.0.1:9377"
 CAMOFOX_USER_ID = "ronin-bot"
 GOOGLE_SEARCH_URL = "https://www.google.com/search"
-# Wikimedia asks API clients to identify themselves. [IV]
-USER_AGENT = "ronin-discord-bot/1.0 (self-hosted Discord bot; lookups only)"
 BROWSER_UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36"
 MAX_SNIPPET_CHARS = 300
 MAX_ARTICLE_CHARS = 3500
@@ -213,7 +212,7 @@ def render_news(items: list[NewsItem]) -> str:
 
 async def wikipedia_search(query: str, limit: int) -> list[SearchResult]:
     params = {"action": "query", "list": "search", "srsearch": query, "srlimit": limit, "format": "json", "utf8": 1}
-    data = _json(await _http("GET", WIKIPEDIA_API_URL, 8.0, params=params, headers={"User-Agent": USER_AGENT}))
+    data = _json(await _http("GET", WIKIPEDIA_API_URL, 8.0, params=params, headers={"User-Agent": BOT_USER_AGENT}))
     hits = (data.get("query") or {}).get("search") or []
     return [
         SearchResult(
@@ -249,7 +248,7 @@ async def wikipedia_article(topic: str, full: bool = False) -> WikiArticle | Non
     }
     if not full:
         params["exintro"] = 1
-    data = _json(await _http("GET", WIKIPEDIA_API_URL, 10.0, params=params, headers={"User-Agent": USER_AGENT}))
+    data = _json(await _http("GET", WIKIPEDIA_API_URL, 10.0, params=params, headers={"User-Agent": BOT_USER_AGENT}))
     pages = list(((data.get("query") or {}).get("pages") or {}).values())
     if not pages or not pages[0].get("extract"):
         return None

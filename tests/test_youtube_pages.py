@@ -106,7 +106,6 @@ async def test_consent_answer_only_goes_to_youtube(url: str, sent: bool) -> None
     real_client = httpx.AsyncClient
     with (
         patch.object(web.httpx, "AsyncClient", lambda **kw: real_client(**kw, transport=httpx.MockTransport(answer))),
-        patch.object(web, "_is_private_hostname", return_value=False),
         patch("bot.url_safety.validate_url_with_dns", new=AsyncMock()),
     ):
         assert await web.fetch_url_content(url) is not None

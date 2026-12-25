@@ -43,6 +43,7 @@ from bot.retry_utils import (
     with_retry,
 )
 from bot import openrouter_quota, reasoning_policy
+from bot.url_safety import public_connector
 from bot.utils.logging import get_logger
 
 logger = get_logger(__name__)
@@ -399,7 +400,7 @@ def _get_image_session() -> aiohttp.ClientSession:
     if session is not None and not session.closed and getattr(session, "_loop", None) is loop:
         return session
     timeout = aiohttp.ClientTimeout(total=_IMAGE_DOWNLOAD_TIMEOUT_SECONDS)
-    _image_session = aiohttp.ClientSession(timeout=timeout, headers=IMAGE_DOWNLOAD_HEADERS)
+    _image_session = aiohttp.ClientSession(timeout=timeout, headers=IMAGE_DOWNLOAD_HEADERS, connector=public_connector())
     return _image_session
 
 

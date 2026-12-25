@@ -13,8 +13,10 @@ import httpx
 from bs4 import BeautifulSoup
 from urllib.parse import urlsplit, urlunsplit
 
+from .url_safety import UrlSafetyError, guard_request, validate_url_with_dns
 from .utils.logging import get_logger
 from .utils.playwright_helpers import connect_browser as _pw_connect_browser
+from .web import decode_page, get_page, is_bot_wall
 
 logger = get_logger(__name__)
 
@@ -69,23 +71,6 @@ TIER_C_MAX_TEXT_CHARS = int(os.getenv("WEBEX_TIER_C_MAX_CHARS", "60000"))
 # extraction cascades to Tier B/C instead of being returned as "success".
 TIER_A_MIN_CHARS = int(os.getenv("WEBEX_TIER_A_MIN_CHARS", "800"))
 
-# ---------------------------------------------------------------------------
-# Bot-wall / challenge-page detection [PAY][REH]
-# ---------------------------------------------------------------------------
-# Substrings (lowercased) that identify a "security check" / CAPTCHA interstitial
-# rather than article content. When any tier fetches a body containing one of
-# these, the page is a bot-wall and there is no point launching heavier tiers
-# (Playwright) or retrying -- skip straight to a clear failure message. [PAY]
-BOT_WALL_MARKERS: tuple[str, ...] = (
-    "one more step",
-    "complete the security check",
-    "verify you are a human",
-    "just a moment",
-    "checking your browser",
-    "enable javascript and cookies to continue",
-    "please verify you are a human",
-)
-
 # Known capture / archive mirrors that hard-block automated access from this
 # server's egress IP (HTTP 429 + "One more step" interstitial). Surfacing a
 # specific, actionable message beats the generic extraction-failure text. [PAY]
@@ -113,18 +98,6 @@ ENABLE_WAYBACK_FALLBACK = os.getenv("WEBEX_ENABLE_WAYBACK_FALLBACK", "1").strip(
 }
 WAYBACK_AVAILABILITY_URL = "https://archive.org/wayback/available"
 WAYBACK_FETCH_TIMEOUT_S = float(os.getenv("WEBEX_WAYBACK_TIMEOUT_S", "10.0"))
-
-
-def is_bot_wall(text: str | None) -> str | None:
-    """Return the matched challenge marker (lowercased) if ``text`` looks like a
-    bot-wall interstitial, else None. Cheap, body-only, no network. [PAY]"""
-    if not text:
-        return None
-    lowered = (text or "").lower()
-    for marker in BOT_WALL_MARKERS:
-        if marker in lowered:
-            return marker
-    return None
 
 
 def _host_of(url: str) -> str:
@@ -213,7 +186,6 @@ class WebExtractionService:
         if self._client is None:
             self._client = httpx.AsyncClient(
                 headers={
-                    "User-Agent": USER_AGENT,
                     "Accept": ("text/html,application/xhtml+xml,application/xml;q=0.9,application/pdf;q=0.9,*/*;q=0.8"),
                     "Accept-Language": ACCEPT_LANGUAGE,
                     "Accept-Encoding": "gzip, deflate, br",
@@ -221,7 +193,7 @@ class WebExtractionService:
                     "Upgrade-Insecure-Requests": "1",
                 },
                 follow_redirects=True,
-                timeout=TIER_A_TIMEOUT_S,
+                event_hooks={"request": [guard_request]},
             )
         return self._client
 
@@ -241,7 +213,7 @@ class WebExtractionService:
             "executable doesn't exist",
             "executable doesn't exist at",
             "failed to launch",
-            "browserType.launch:",
+            "browsertype.launch:",
             "chromium.launch:",
             "playwright install",
             "cannot find module",
@@ -267,19 +239,13 @@ class WebExtractionService:
         )
 
     async def extract(self, url: str) -> ExtractionResult:
-        from bot.url_safety import (
-            UrlSafetyError,
-            validate_url_with_dns,
-        )
-
-        # SSRF / URL safety validation before any fetch
+        # SSRF: no tier may touch an internal address, or a page that redirects to one. [SFT]
         try:
             await validate_url_with_dns(url)
+            res = await self._extract_via(url)
         except UrlSafetyError as exc:
             logger.warning("URL safety blocked extraction: %s", exc)
             return ExtractionResult(success=False, tier_used="none", error=f"URL blocked: {exc}")
-
-        res = await self._extract_via(url)
 
         # Tier D: any failed page is checked in camofox for a Turnstile holding the content back;
         # it only "recovers" when a widget was actually present and solved. [REH]
@@ -352,6 +318,8 @@ class WebExtractionService:
             last_error = res.error
             last_tier = "A"
             logger.info(f"Tier A failed for {url}: {res.error}")
+        except UrlSafetyError:
+            raise
         except httpx.HTTPStatusError as e:
             status = e.response.status_code if getattr(e, "response", None) else "?"
             last_error = f"http_status:{status}"
@@ -407,6 +375,8 @@ class WebExtractionService:
                         return res_b
                     last_error = res_b.error or last_error
                     last_tier = "B"
+            except UrlSafetyError:
+                raise
             except Exception as e:  # noqa: BLE001
                 last_error = f"exception:{e.__class__.__name__}"
                 last_tier = "B"
@@ -423,19 +393,16 @@ class WebExtractionService:
         )
 
     async def _tier_a_httpx(self, url: str) -> ExtractionResult:
-        client = await self._get_client()
-        r = await client.get(url)
-        r.raise_for_status()
-        canonical_url = str(r.url)
-        content_type = r.headers.get("content-type", "")
-        if "text/html" not in content_type:
+        page = await get_page(await self._get_client(), url, TIER_A_TIMEOUT_S, browser=USER_AGENT)
+        canonical_url = page.url
+        if "text/html" not in page.content_type:
             return ExtractionResult(
                 success=False,
                 tier_used="A",
-                error=f"unsupported content-type: {content_type}",
+                error=f"unsupported content-type: {page.content_type}",
             )
-        html = r.text
-        parsed = self._parse_html_for_text(html, canonical_url)
+        # A big page takes over a second to parse; the bot must keep answering meanwhile. [PA]
+        parsed = await asyncio.to_thread(self._parse_html_for_text, decode_page(page.body, page.content_type), canonical_url)
         if parsed.get("text"):
             return ExtractionResult(
                 success=True,
@@ -475,6 +442,7 @@ class WebExtractionService:
                                 "fetch",
                                 "script",
                             }:
+                                await validate_url_with_dns(request.url)
                                 await route.continue_()
                             else:
                                 await route.abort()
@@ -489,7 +457,9 @@ class WebExtractionService:
                     await page.goto(url, wait_until="domcontentloaded", timeout=timeout_ms)
                     html_doc = await page.content()
                     final_url = await page.evaluate("() => document.location.href")
-                    parsed = self._parse_html_for_text(html_doc, final_url)
+                    # Playwright shows the route handler no redirect hops. [SFT]
+                    await validate_url_with_dns(final_url)
+                    parsed = await asyncio.to_thread(self._parse_html_for_text, html_doc, final_url)
                     if parsed.get("text"):
                         return ExtractionResult(
                             success=True,

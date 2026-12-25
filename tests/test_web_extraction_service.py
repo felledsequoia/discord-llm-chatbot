@@ -3,9 +3,6 @@ from unittest.mock import AsyncMock
 import httpx
 import pytest
 
-# Skip — requires Playwright browser installation
-pytestmark = pytest.mark.skip(reason="Requires Playwright browser installation")
-
 from bot.web_extraction_service import ExtractionResult, WebExtractionService
 
 
@@ -18,7 +15,7 @@ async def test_extract_tier_a_success_short_circuits() -> None:
         success=True,
         tier_used="A",
         canonical_url="https://example.com",
-        text="hello",
+        text="hello " * 200,
     )
 
     svc._tier_a_httpx = AsyncMock(return_value=tier_a)
@@ -28,7 +25,7 @@ async def test_extract_tier_a_success_short_circuits() -> None:
 
     assert res.success is True
     assert res.tier_used == "A"
-    assert res.text == "hello"
+    assert res.text == tier_a.text
     svc._tier_b_playwright.assert_not_called()
 
 

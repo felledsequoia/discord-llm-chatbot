@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from bot.exceptions import UrlSafetyError
 from bot.web_extraction_service import (
     BOT_WALL_BLOCKED_HOST_MSG,
     BOT_WALL_GENERIC_MSG,
@@ -38,6 +39,7 @@ def test_is_bot_wall_markers() -> None:
     assert is_bot_wall("real article text with no challenge") is None
     assert is_bot_wall(None) is None
     assert is_bot_wall("") is None
+    assert is_bot_wall("Just a moment later the cat was gone. " + "It had seen a bird. " * 200) is None, "an article, not a wall"
 
 
 # --- extractor behavior -----------------------------------------------------
@@ -129,3 +131,19 @@ async def test_wayback_fallback_skipped_on_bot_wall() -> None:
         res = await svc.extract("https://archive.is/ppfcf")
     wb.assert_not_called()
     assert res.bot_wall_marker is not None
+
+
+@pytest.mark.asyncio
+async def test_page_that_redirects_inside_is_not_handed_to_the_other_tiers() -> None:
+    svc = WebExtractionService()
+    svc._tier_a_httpx = AsyncMock(side_effect=UrlSafetyError("URL targets forbidden IP address: 127.0.0.1"))
+    svc._tier_b_playwright = AsyncMock()
+    svc._tier_c_reader = AsyncMock()
+    svc._tier_d_camofox = AsyncMock()
+
+    res = await svc.extract("https://example.com")
+
+    assert res.success is False
+    assert "URL blocked" in res.error
+    for tier in (svc._tier_b_playwright, svc._tier_c_reader, svc._tier_d_camofox):
+        tier.assert_not_called()

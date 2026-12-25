@@ -228,6 +228,26 @@ async def test_direct_video_without_audio_falls_back_to_full_download(monkeypatc
     assert got.raw_path.suffix == ".mp4" and got.still_source is None
 
 
+async def test_direct_download_refuses_a_redirect_inside(monkeypatch) -> None:
+    """localhost stands for a public host that redirects to an internal one."""
+    asked: list[bytes] = []
+
+    async def redirect(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        asked.append((await reader.readline()).split()[1])
+        writer.write(f"HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:{port}/secret\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".encode())
+        await writer.drain()
+        writer.close()
+
+    server = await asyncio.start_server(redirect, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    monkeypatch.setattr(vi, "_is_private_hostname", lambda host: host == "127.0.0.1")
+    async with server:
+        with pytest.raises(vi.VideoIngestError, match="SSRF blocked"):
+            await vi.VideoIngestionManager()._download_direct_media(f"http://localhost:{port}/clip.mp4", "mp4", 5)
+
+    assert asked == [b"/clip.mp4"]
+
+
 # ------------------------------------------------------- model prefetch (3)
 
 

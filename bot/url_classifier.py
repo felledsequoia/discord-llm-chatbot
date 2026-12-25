@@ -22,7 +22,7 @@ from .attachment_classifier import (
     classify_mime_and_extension,
     is_web_page_mime,
 )
-from .utils.external_api import _is_private_hostname
+from .url_safety import UrlSafetyError, guard_request
 from .utils.logging import get_logger
 
 logger = get_logger(__name__)
@@ -99,18 +99,13 @@ async def detect_url_content_type(url: str) -> tuple[str | None, int | None]:
     except Exception:  # noqa: BLE001
         return None, None
 
-    # SSRF protection: block requests to private/internal IPs
-    _ssrf_hostname = parsed.hostname or ""
-    if _is_private_hostname(_ssrf_hostname):
-        logger.warning(f"url.probe ssrf blocked hostname={_ssrf_hostname}")
-        return None, None
-
     try:
         async with httpx.AsyncClient(
             timeout=URL_HEAD_TIMEOUT_S,
             follow_redirects=True,
             max_redirects=5,
             headers=URL_HTTP_HEADERS,
+            event_hooks={"request": [guard_request]},
         ) as client:
             logger.debug(
                 "url.probe.request",
@@ -163,6 +158,9 @@ async def detect_url_content_type(url: str) -> tuple[str | None, int | None]:
             )
             return None, None
 
+    except UrlSafetyError as e:
+        logger.warning(f"url.probe ssrf blocked: {e}")
+        return None, None
     except httpx.TimeoutException:
         logger.debug(f"url.probe timeout url={url[:80]}")
         return None, None
@@ -355,17 +353,13 @@ async def download_url_to_temp(
     except Exception as e:  # noqa: BLE001
         return None, f"Invalid URL: {e}"
 
-    # SSRF protection: block requests to private/internal IPs
-    _ssrf_hostname = parsed.hostname or ""
-    if _is_private_hostname(_ssrf_hostname):
-        return None, f"SSRF blocked: {_ssrf_hostname}"
-
     try:
         async with httpx.AsyncClient(
             timeout=timeout,
             follow_redirects=True,
             max_redirects=5,
             headers=URL_HTTP_HEADERS,
+            event_hooks={"request": [guard_request]},
         ) as client:
             logger.debug(
                 "url.download.request",
@@ -429,6 +423,8 @@ async def download_url_to_temp(
 
                 return tmp_path, None
 
+    except UrlSafetyError as e:
+        return None, f"SSRF blocked: {e}"
     except httpx.HTTPStatusError as e:
         return None, f"HTTP error {e.response.status_code}: {e}"
     except httpx.TimeoutException:

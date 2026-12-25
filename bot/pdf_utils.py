@@ -4,6 +4,7 @@ import asyncio
 import io
 import logging
 import shutil
+import threading
 from pathlib import Path
 from typing import BinaryIO
 
@@ -36,6 +37,26 @@ except ImportError:
     Image = None
     TESSERACT_AVAILABLE = False
     logging.warning("Tesseract OCR Python libraries not installed. Image-based PDFs will not be processed.")
+
+
+# PyMuPDF does not support several threads at once. [REH]
+_READ_LOCK = threading.Lock()
+
+
+def read_pdf_text(data: bytes, max_chars: int) -> str:
+    """Text of a PDF held in memory, up to *max_chars*. "" for a scan or a damaged or locked file."""
+    if not PYMUPDF_AVAILABLE:
+        return ""
+    parts: list[str] = []
+    try:
+        with _READ_LOCK, fitz.open(stream=data, filetype="pdf") as doc:
+            for page in doc:
+                parts.append(page.get_text())
+                if sum(map(len, parts)) >= max_chars:
+                    break
+    except (RuntimeError, ValueError) as exc:
+        logging.info("pdf.unreadable error=%s", exc)
+    return "".join(parts)[:max_chars].strip()
 
 
 class PDFProcessor:

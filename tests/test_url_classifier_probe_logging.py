@@ -1,6 +1,6 @@
 import pytest
 
-from bot import url_classifier, web
+from bot import url_classifier
 
 
 @pytest.mark.asyncio
@@ -79,57 +79,3 @@ async def test_download_url_to_temp_applies_url_http_headers(monkeypatch) -> Non
     assert path is not None
     assert captured.get("headers") == url_classifier.URL_HTTP_HEADERS
     path.unlink(missing_ok=True)
-
-
-@pytest.mark.asyncio
-async def test_web_fetch_url_content_applies_browser_like_headers(monkeypatch) -> None:
-    captured: dict = {}
-
-    class _Resp:
-        headers = {"Content-Type": "text/html"}
-
-        def raise_for_status(self) -> None:
-            return None
-
-        async def aread(self) -> bytes:
-            return b"hello"
-
-    class _Client:
-        def __init__(self, *args, **kwargs) -> None:
-            captured["headers"] = kwargs.get("headers")
-
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, exc_type, exc, tb):
-            return False
-
-        async def get(self, url: str):
-            return _Resp()
-
-    # Mock httpx.AsyncClient
-    monkeypatch.setattr(web.httpx, "AsyncClient", _Client)
-
-    # Mock URL safety validation to allow example.com
-    async def _mock_validate_url_with_dns(url: str) -> None:
-        return None
-
-    async def _mock_validate_redirect_response(response) -> None:
-        return None
-
-    def _mock_is_private_hostname(hostname: str) -> bool:
-        return False
-
-    monkeypatch.setattr("bot.url_safety.validate_url_with_dns", _mock_validate_url_with_dns)
-    monkeypatch.setattr("bot.url_safety.validate_redirect_response", _mock_validate_redirect_response)
-    monkeypatch.setattr("bot.utils.external_api._is_private_hostname", _mock_is_private_hostname)
-
-    payload = await web.fetch_url_content("https://example.com")
-
-    assert payload is not None
-    body, content_type = payload
-    assert body == b"hello"
-    assert content_type == "text/html"
-    assert captured.get("headers") is not None
-    assert captured["headers"].get("User-Agent")
-    assert captured["headers"].get("Accept")
