@@ -8590,7 +8590,7 @@ class Router:
             safesearch = SafeSearch(safe_str)
         except Exception:  # noqa: BLE001
             safesearch = SafeSearch.MODERATE
-        timeout_ms = int(self.config.get("DDG_TIMEOUT_MS", 5000)) if provider_name == "ddg" else int(self.config.get("CUSTOM_SEARCH_TIMEOUT_MS", 8000))
+        timeout_ms = int(self.config.get("DDG_TIMEOUT_MS", 5000))
         max_concurrency = int(os.getenv("SEARCH_INLINE_MAX_CONCURRENCY", "3"))
 
         provider = get_search_provider()
@@ -9155,10 +9155,6 @@ class Router:
 
     def _build_neutral_vision_prompt(self, idx: int, total: int, url: str) -> str:
         """Build neutral, objective vision prompt that avoids toxic language echoing. [SFT]."""
-        cfg = self.config
-        cfg.get("REPLY_TONE", "neutral_objective")
-
-        # Ensure neutral, non-toxic prompting [SFT]
         if total == 1:
             return (
                 "Describe this image objectively and concisely. Include who/what/where if clearly visible, "

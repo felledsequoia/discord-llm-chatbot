@@ -2,6 +2,7 @@
 
 import contextlib
 import logging
+import math
 import os
 import sys
 import time
@@ -160,6 +161,15 @@ def _safe_float(value: str | None, default: str, var_name: str) -> float:
         return float(default)
 
 
+def _safe_ids(value: str | None, var_name: str) -> list[int]:
+    """Discord ids from a comma-separated list. A typo costs that id, not the start of the bot. [REH]"""
+    parts = [part.strip() for part in _clean_env_value(value).split(",") if part.strip()]
+    ids = [int(part) for part in parts if part.isdecimal()]
+    if len(ids) < len(parts):
+        logger.warning("Ignoring %d of %d ids in %s: not a number", len(parts) - len(ids), len(parts), var_name)
+    return ids
+
+
 def _clean_env_value(value: str | None) -> str:
     """Clean environment variable value by removing inline comments.
     CHANGE: Added to handle .env files with inline comments.
@@ -183,6 +193,94 @@ def _parse_bool_str(raw: str | None, default: bool) -> bool:
     if s in false_tokens:
         return False
     return default
+
+
+def _number(raw: str) -> float:
+    """A number above zero: as a waiting time, 0 would make a loop that never rests."""
+    number = float(raw)
+    if not 0 < number < math.inf:
+        raise ValueError(raw)
+    return int(number) if number.is_integer() else number
+
+
+def _switch(raw: str) -> bool:
+    if (on := _parse_bool_str(raw, True)) != _parse_bool_str(raw, False):
+        raise ValueError(raw)
+    return on
+
+
+# Settings whose default stands next to the code that reads them. They are in the config only when
+# the owner set them: enhanced_retry, for one, asks whether MEDIA_PROVIDER_TIMEOUT is there at all.
+# A name that the code asks for and that is missing here is ignored without a word, so
+# tests/test_env_example.py looks for those. [REH]
+_ONLY_WHEN_SET: dict[str, Callable[[str], Any]] = {
+    **dict.fromkeys(
+        (
+            "CLEANUP_INTERVAL_HOURS",
+            "CONTEXT_AUTOSAVE_INTERVAL_SECONDS",
+            "DISCORD_LINK_MAX_CHARS",
+            "DISCORD_LINK_TIMEOUT_S",
+            "GATEWAY_WATCHDOG_INTERVAL_S",
+            "GATEWAY_WATCHDOG_STUCK_S",
+            "HEALTH_CHECK_INTERVAL",
+            "MAX_CONTEXT_TOKENS",
+            "MEDIA_PER_ITEM_BUDGET",
+            "MEDIA_PROVIDER_TIMEOUT",
+            "PROFILE_AUTOSAVE_INTERVAL",
+            "TEXTGEN_TIMEOUT_SECONDS",
+            "TEXT_REQUEST_TIMEOUT",
+            "VIDEO_SPEEDUP",
+            "VISION_JOB_RETENTION_DAYS",
+            "X_API_TIMEOUT_S",
+            "X_STT_PROBE_TIMEOUT_S",
+            "X_STT_TIMEOUT_RTF",
+            "X_STT_TIMEOUT_S",
+            "X_SYNDICATION_GROSS_TIMEOUT_S",
+        ),
+        _number,
+    ),
+    **dict.fromkeys(
+        (
+            "ECHO_TOXIC_USER_TERMS",
+            "ROUTER_DEBUG",
+            "ROUTING_WEB_LINK_PRECEDENCE",
+            "TTS_ENABLE",
+            "TWITTER_IMAGE_ONLY_ENABLE",
+            "TWITTER_NORMALIZE_EMPTY_TEXT",
+            "VISION_ALLOW_NLP_TRIGGERS",
+            "VISION_OCR_ENABLE",
+            "VISION_REPLY_IMAGE_HARVEST",
+            "VISION_TAGS_ENABLE",
+            "VL_DEFAULT_PROMPT_FOR_BARE_IMAGE",
+            "X_SYNDICATION_FIRST",
+        ),
+        _switch,
+    ),
+    **dict.fromkeys(
+        (
+            "ENHANCED_CONTEXT_FILE_PATH",
+            "IMAGE_UPGRADE_REACTIONS",
+            "TOOLS_FALLBACK_MODELS",
+            "TTS_CACHE_DIR",
+            "VIDEO_CACHE_DIR",
+            "VISION_PROVIDER_CONFIG_PATH",
+            "VISION_SAFETY_FILTER",
+            "X_SYNDICATION_ACCEPT_DOMAINS",
+        ),
+        str,
+    ),
+}
+
+
+def _only_what_is_set(env_getter: Callable[..., str | None]) -> dict[str, Any]:
+    found: dict[str, Any] = {}
+    for name, parse in _ONLY_WHEN_SET.items():
+        if raw := _clean_env_value(env_getter(name, None)):
+            try:
+                found[name] = parse(raw)
+            except ValueError:
+                logger.warning("Invalid %s value '%s', ignoring", name, raw)
+    return found
 
 
 # Global config cache for performance optimization
@@ -252,10 +350,6 @@ def _build_config(env_getter: Callable[[str, str | None], str | None]) -> dict[s
         # BOT BEHAVIOR / CONTEXT / MEMORY
         "TEMPERATURE": _safe_float(env_getter("TEMPERATURE", None), "0.7", "TEMPERATURE"),
         "TIMEOUT": _safe_float(env_getter("TIMEOUT", None), "120.0", "TIMEOUT"),
-        "CHANGE_NICKNAME": _parse_bool_str(_clean_env_value(env_getter("CHANGE_NICKNAME", None)), False),
-        "MAX_CONVERSATION_LENGTH": _safe_int(env_getter("MAX_CONVERSATION_LENGTH", None), "1000", "MAX_CONVERSATION_LENGTH"),
-        "MAX_TEXT_ATTACHMENT_SIZE": _safe_int(env_getter("MAX_TEXT_ATTACHMENT_SIZE", None), "20000", "MAX_TEXT_ATTACHMENT_SIZE"),
-        "MAX_FILE_SIZE": _safe_int(env_getter("MAX_FILE_SIZE", None), "2097152", "MAX_FILE_SIZE"),
         "MAX_ATTACHMENT_SIZE_MB": _safe_int(env_getter("MAX_ATTACHMENT_SIZE_MB", None), "25", "MAX_ATTACHMENT_SIZE_MB"),
         # RESOURCE / MEMORY MANAGEMENT — health-check RSS warning + reclaim
         "MEMORY_WARNING_THRESHOLD": _safe_int(env_getter("MEMORY_WARNING_THRESHOLD", None), "1200", "MEMORY_WARNING_THRESHOLD"),
@@ -284,20 +378,20 @@ def _build_config(env_getter: Callable[[str, str | None], str | None]) -> dict[s
         "REPLY_TRIGGERS": [s.strip() for s in env_getter("REPLY_TRIGGERS", "dm,mention,reply,bot_threads,owner,command_prefix").split(",") if s.strip()],
         # AMBIENT REPLY — opt-in unprompted replies (default off, very rare)
         "AMBIENT_REPLY_ENABLED": _parse_bool_str(_clean_env_value(env_getter("AMBIENT_REPLY_ENABLED", None)), False),
-        "AMBIENT_REPLY_PROBABILITY": float(env_getter("AMBIENT_REPLY_PROBABILITY", "0.002")),
+        "AMBIENT_REPLY_PROBABILITY": _safe_float(env_getter("AMBIENT_REPLY_PROBABILITY", None), "0.002", "AMBIENT_REPLY_PROBABILITY"),
         "AMBIENT_REPLY_MIN_CHARS": _safe_int(env_getter("AMBIENT_REPLY_MIN_CHARS", None), "12", "AMBIENT_REPLY_MIN_CHARS"),
         "AMBIENT_REPLY_CHANNEL_COOLDOWN_S": _safe_int(env_getter("AMBIENT_REPLY_CHANNEL_COOLDOWN_S", None), "1800", "AMBIENT_REPLY_CHANNEL_COOLDOWN_S"),
         "AMBIENT_REPLY_GLOBAL_COOLDOWN_S": _safe_int(env_getter("AMBIENT_REPLY_GLOBAL_COOLDOWN_S", None), "600", "AMBIENT_REPLY_GLOBAL_COOLDOWN_S"),
         "AMBIENT_REPLY_CHANNELS": _clean_env_value(env_getter("AMBIENT_REPLY_CHANNELS", "")) or "",
         "AMBIENT_REPLY_QUIET_HOURS": _clean_env_value(env_getter("AMBIENT_REPLY_QUIET_HOURS", "")) or "",
         "AMBIENT_REACT_ENABLED": _parse_bool_str(_clean_env_value(env_getter("AMBIENT_REACT_ENABLED", None)), False),
-        "AMBIENT_REACT_PROBABILITY": float(env_getter("AMBIENT_REACT_PROBABILITY", "0.03")),
+        "AMBIENT_REACT_PROBABILITY": _safe_float(env_getter("AMBIENT_REACT_PROBABILITY", None), "0.03", "AMBIENT_REACT_PROBABILITY"),
         "AMBIENT_REACT_MIN_CHARS": _safe_int(env_getter("AMBIENT_REACT_MIN_CHARS", None), "12", "AMBIENT_REACT_MIN_CHARS"),
         "AMBIENT_REACT_CHANNEL_COOLDOWN_S": _safe_int(env_getter("AMBIENT_REACT_CHANNEL_COOLDOWN_S", None), "300", "AMBIENT_REACT_CHANNEL_COOLDOWN_S"),
         "AMBIENT_REACT_GLOBAL_COOLDOWN_S": _safe_int(env_getter("AMBIENT_REACT_GLOBAL_COOLDOWN_S", None), "60", "AMBIENT_REACT_GLOBAL_COOLDOWN_S"),
         "AMBIENT_REACT_CHANNELS": _clean_env_value(env_getter("AMBIENT_REACT_CHANNELS", "")) or "",
         "AMBIENT_REACT_QUIET_HOURS": _clean_env_value(env_getter("AMBIENT_REACT_QUIET_HOURS", "")) or "",
-        "AMBIENT_REACT_TIMEOUT_S": float(env_getter("AMBIENT_REACT_TIMEOUT_S", "45")),
+        "AMBIENT_REACT_TIMEOUT_S": _safe_float(env_getter("AMBIENT_REACT_TIMEOUT_S", None), "45", "AMBIENT_REACT_TIMEOUT_S"),
         "AMBIENT_REACT_MODE": (_clean_env_value(env_getter("AMBIENT_REACT_MODE", "pileon")) or "pileon").lower(),
         "AMBIENT_REACT_MIN_COUNT": _safe_int(env_getter("AMBIENT_REACT_MIN_COUNT", None), "2", "AMBIENT_REACT_MIN_COUNT"),
         # EMBED FIX — SaucyBot-style link rewrites (x.com -> vxtwitter.com, ...)
@@ -318,16 +412,9 @@ def _build_config(env_getter: Callable[[str, str | None], str | None]) -> dict[s
         "VL_PROMPT_FILE": _clean_env_value(env_getter("VL_PROMPT_FILE", None)),
         # STT SETTINGS
         "STT_ENGINE": env_getter("STT_ENGINE", "faster-whisper"),
-        "STT_FALLBACK": env_getter("STT_FALLBACK", "whispercpp"),
         "WHISPER_MODEL_SIZE": env_getter("WHISPER_MODEL_SIZE", "medium-int8"),
-        "WHISPER_CPP_MODEL": env_getter("WHISPER_CPP_MODEL", "ggml-medium.bin"),
-        # WHISPER SETTINGS
-        "WHISPER_API_KEY": env_getter("WHISPER_API_KEY", None),
-        "WHISPER_API_BASE": env_getter("WHISPER_API_BASE", None),
-        "WHISPER_MODEL": env_getter("WHISPER_MODEL", "whisper-1"),
         # MEMORY SETTINGS
         "MAX_SERVER_MEMORY": _safe_int(env_getter("MAX_SERVER_MEMORY", None), "100", "MAX_SERVER_MEMORY"),
-        "MEMORY_SAVE_INTERVAL": _safe_int(env_getter("MEMORY_SAVE_INTERVAL", None), "30", "MEMORY_SAVE_INTERVAL"),
         "PERSISTENT_MEMORY_ENABLE": _parse_bool_str(env_getter("PERSISTENT_MEMORY_ENABLE", None), True),
         "PERSISTENT_MEMORY_SQLITE_PATH": env_getter("PERSISTENT_MEMORY_SQLITE_PATH", "./data/memory.db"),
         "PERSISTENT_MEMORY_QUEUE_MAX": _safe_int(
@@ -392,7 +479,6 @@ def _build_config(env_getter: Callable[[str, str | None], str | None]) -> dict[s
         "SERVER_ARCHIVE_DB_PATH": env_getter("SERVER_ARCHIVE_DB_PATH", "./data/server_archive.db"),
         "SERVER_ARCHIVE_QUEUE_MAX": _low_resource_int("SERVER_ARCHIVE_QUEUE_MAX", 1000, 200),
         "SERVER_ARCHIVE_BATCH_SIZE": _low_resource_int("SERVER_ARCHIVE_BATCH_SIZE", 100, 20),
-        "SERVER_ARCHIVE_DISTILL_INTERVAL_S": _low_resource_int("SERVER_ARCHIVE_DISTILL_INTERVAL_S", 900, 3600),
         "SERVER_ARCHIVE_SEARCH_LIMIT": _safe_int(
             env_getter("SERVER_ARCHIVE_SEARCH_LIMIT", None),
             "10",
@@ -461,7 +547,6 @@ def _build_config(env_getter: Callable[[str, str | None], str | None]) -> dict[s
             str(_max_context_messages),
             "AMBIENT_REPLY_CONTEXT_MESSAGES",
         ),
-        "MEM_MAX_MSGS": _safe_int(env_getter("MEM_MAX_MSGS", None), "40", "MEM_MAX_MSGS"),
         "MEM_MAX_CHARS": _safe_int(env_getter("MEM_MAX_CHARS", None), "8000", "MEM_MAX_CHARS"),
         "MEM_MAX_AGE_MIN": _safe_int(env_getter("MEM_MAX_AGE_MIN", None), "240", "MEM_MAX_AGE_MIN"),
         "MEM_FETCH_TIMEOUT_S": _safe_float(env_getter("MEM_FETCH_TIMEOUT_S", None), "5", "MEM_FETCH_TIMEOUT_S"),
@@ -477,7 +562,6 @@ def _build_config(env_getter: Callable[[str, str | None], str | None]) -> dict[s
         "USER_PROFILE_DIR": Path(env_getter("USER_PROFILE_DIR", "user_profiles")),
         "SERVER_PROFILE_DIR": Path(env_getter("SERVER_PROFILE_DIR", "server_profiles")),
         "USER_LOGS_DIR": Path(env_getter("USER_LOGS_DIR", "user_logs")),
-        "DM_LOGS_DIR": Path(env_getter("DM_LOGS_DIR", "dm_logs")),
         "TEMP_DIR": Path(env_getter("TEMP_DIR", "temp")),
         "LOGS_DIR": Path(env_getter("LOGS_DIR", "logs")),
         # TTS SETTINGS
@@ -536,22 +620,14 @@ def _build_config(env_getter: Callable[[str, str | None], str | None]) -> dict[s
             "VOICE_PUBLISHER_OPUS_COMP_LEVEL",
         ),
         # OPTIONAL SETTINGS
-        "TTS_PREFS_FILE": env_getter("TTS_PREFS_FILE", None),
         # Every reply spoken by default (read live by bot/tts/state.py) [CMV]
         "TTS_GLOBAL_DEFAULT": env_getter("TTS_GLOBAL_DEFAULT", "false"),
         "DEBUG": _parse_bool_str(_clean_env_value(env_getter("DEBUG", None)), False),
-        "MAX_CONVERSATION_LOG_SIZE": _safe_int(env_getter("MAX_CONVERSATION_LOG_SIZE", None), "1000", "MAX_CONVERSATION_LOG_SIZE"),
         # LEGACY COMPATIBILITY
-        "OPENAI_MODEL": env_getter("OPENAI_MODEL", "gpt-4"),
-        "DEFAULT_TIMEOUT": _safe_int(env_getter("DEFAULT_TIMEOUT", None), "30", "DEFAULT_TIMEOUT"),
-        "MAX_CONTEXT_LENGTH": _safe_int(env_getter("MAX_CONTEXT_LENGTH", None), "4000", "MAX_CONTEXT_LENGTH"),
         "MAX_RESPONSE_TOKENS": _safe_int(env_getter("MAX_RESPONSE_TOKENS", None), "1000", "MAX_RESPONSE_TOKENS"),
-        "TOP_P": _safe_float(env_getter("TOP_P", None), "0.9", "TOP_P"),
-        "FREQUENCY_PENALTY": _safe_float(env_getter("FREQUENCY_PENALTY", None), "0.0", "FREQUENCY_PENALTY"),
         "PRESENCE_PENALTY": _safe_float(env_getter("PRESENCE_PENALTY", None), "0.0", "PRESENCE_PENALTY"),
         "LOG_LEVEL": env_getter("LOG_LEVEL", "INFO"),
-        "OWNER_IDS": [int(id.strip()) for id in env_getter("OWNER_IDS", "").split(",") if id.strip()],
-        "LOG_FILE": env_getter("LOG_FILE", "logs/bot.jsonl"),
+        "OWNER_IDS": _safe_ids(env_getter("OWNER_IDS", None), "OWNER_IDS"),
         # ADMIN ALERT SYSTEM [CA][CMV]
         "ALERT_ENABLE": _clean_env_value(env_getter("ALERT_ENABLE", "false")),
         "ALERT_SESSION_TIMEOUT_S": _clean_env_value(env_getter("ALERT_SESSION_TIMEOUT_S", "1800")),
@@ -610,53 +686,21 @@ def _build_config(env_getter: Callable[[str, str | None], str | None]) -> dict[s
         "SEARCH_LOCALE": env_getter("SEARCH_LOCALE", ""),
         "DDG_API_ENDPOINT": env_getter("DDG_API_ENDPOINT", "https://html.duckduckgo.com/html/"),
         "DDG_FORCE_HTML": _parse_bool_str(_clean_env_value(env_getter("DDG_FORCE_HTML", None)), True),
-        "DDG_API_KEY": env_getter("DDG_API_KEY", None),
         "DDG_TIMEOUT_MS": _safe_int(env_getter("DDG_TIMEOUT_MS", None), "5000", "DDG_TIMEOUT_MS"),
-        "CUSTOM_SEARCH_API_ENDPOINT": env_getter("CUSTOM_SEARCH_API_ENDPOINT", ""),
-        "CUSTOM_SEARCH_API_KEY": env_getter("CUSTOM_SEARCH_API_KEY", ""),
-        "CUSTOM_SEARCH_HEADERS": env_getter("CUSTOM_SEARCH_HEADERS", ""),
-        "CUSTOM_SEARCH_TIMEOUT_MS": _safe_int(env_getter("CUSTOM_SEARCH_TIMEOUT_MS", None), "8000", "CUSTOM_SEARCH_TIMEOUT_MS"),
-        "CUSTOM_SEARCH_RESULT_PATHS": env_getter("CUSTOM_SEARCH_RESULT_PATHS", ""),
         "SEARCH_POOL_MAX_CONNECTIONS": _low_resource_int(
             "SEARCH_POOL_MAX_CONNECTIONS",
             10,
             3,
         ),
-        # Circuit breaker (search)
-        "SEARCH_BREAKER_FAILURE_WINDOW": _safe_int(
-            env_getter("SEARCH_BREAKER_FAILURE_WINDOW", None),
-            "5",
-            "SEARCH_BREAKER_FAILURE_WINDOW",
-        ),
-        "SEARCH_BREAKER_OPEN_MS": _safe_int(env_getter("SEARCH_BREAKER_OPEN_MS", None), "15000", "SEARCH_BREAKER_OPEN_MS"),
-        "SEARCH_BREAKER_HALFOPEN_PROB": _safe_float(
-            env_getter("SEARCH_BREAKER_HALFOPEN_PROB", None),
-            "0.25",
-            "SEARCH_BREAKER_HALFOPEN_PROB",
-        ),
         # X (Twitter) API Integration [CA][CMV][SFT]
         "X_API_ENABLED": _parse_bool_str(_clean_env_value(env_getter("X_API_ENABLED", None)), False),
-        "X_API_AUTH_MODE": env_getter("X_API_AUTH_MODE", "oauth2_app"),
         "X_API_BEARER_TOKEN": _clean_env_value(env_getter("X_API_BEARER_TOKEN", None)),
         "X_API_REQUIRE_API_FOR_TWITTER": _parse_bool_str(_clean_env_value(env_getter("X_API_REQUIRE_API_FOR_TWITTER", None)), False),
         "X_API_ALLOW_FALLBACK_ON_5XX": _parse_bool_str(_clean_env_value(env_getter("X_API_ALLOW_FALLBACK_ON_5XX", None)), True),
         "X_SYNDICATION_ENABLED": _parse_bool_str(_clean_env_value(env_getter("X_SYNDICATION_ENABLED", None)), True),
         "X_SKIP_GENERIC_ON_SYNDICATION_MISS": _parse_bool_str(_clean_env_value(env_getter("X_SKIP_GENERIC_ON_SYNDICATION_MISS", None)), True),
-        "X_TWITTER_STT_PROBE_FIRST": _parse_bool_str(_clean_env_value(env_getter("X_TWITTER_STT_PROBE_FIRST", None)), True),
         "X_API_ROUTE_PHOTOS_TO_VL": _parse_bool_str(_clean_env_value(env_getter("X_API_ROUTE_PHOTOS_TO_VL", None)), True),
         "X_API_TIMEOUT_MS": _safe_int(env_getter("X_API_TIMEOUT_MS", None), "8000", "X_API_TIMEOUT_MS"),
-        "X_API_RETRY_MAX_ATTEMPTS": _safe_int(env_getter("X_API_RETRY_MAX_ATTEMPTS", None), "5", "X_API_RETRY_MAX_ATTEMPTS"),
-        "X_API_BREAKER_FAILURE_WINDOW": _safe_int(
-            env_getter("X_API_BREAKER_FAILURE_WINDOW", None),
-            "5",
-            "X_API_BREAKER_FAILURE_WINDOW",
-        ),
-        "X_API_BREAKER_OPEN_MS": _safe_int(env_getter("X_API_BREAKER_OPEN_MS", None), "15000", "X_API_BREAKER_OPEN_MS"),
-        "X_API_BREAKER_HALFOPEN_PROB": _safe_float(
-            env_getter("X_API_BREAKER_HALFOPEN_PROB", None),
-            "0.25",
-            "X_API_BREAKER_HALFOPEN_PROB",
-        ),
         "X_TWEET_FIELDS": [
             s.strip()
             for s in env_getter(
@@ -702,7 +746,6 @@ def _build_config(env_getter: Callable[[str, str | None], str | None]) -> dict[s
         "STREAMING_ENABLE_SEARCH": _parse_bool_str(_clean_env_value(env_getter("STREAMING_ENABLE_SEARCH", None)), False),
         "STREAMING_ENABLE_RAG": _parse_bool_str(_clean_env_value(env_getter("STREAMING_ENABLE_RAG", None)), False),
         "STREAMING_ENABLE_MEDIA": _parse_bool_str(_clean_env_value(env_getter("STREAMING_ENABLE_MEDIA", None)), True),
-        "STT_ENABLE": _parse_bool_str(_clean_env_value(env_getter("STT_ENABLE", None)), True),
         "VISION_ENABLED": _ve,
         # Stitched video context: extract a still frame from transcribed videos
         # and describe it via the VL flow (audio + visual context). [PA]
@@ -746,12 +789,6 @@ def _build_config(env_getter: Callable[[str, str | None], str | None]) -> dict[s
         "VISION_ARTIFACTS_DIR": Path(env_getter("VISION_ARTIFACTS_DIR", "vision_data/artifacts")),
         "VISION_JOBS_DIR": Path(env_getter("VISION_JOBS_DIR", "vision_data/jobs")),
         "VISION_LEDGER_PATH": env_getter("VISION_LEDGER_PATH", "vision_data/ledger.jsonl"),
-        "VISION_INTENT_THRESHOLD": _safe_float(env_getter("VISION_INTENT_THRESHOLD", None), "0.7", "VISION_INTENT_THRESHOLD"),
-        "VISION_FORCE_OPENROUTER_THRESHOLD": _safe_float(
-            env_getter("VISION_FORCE_OPENROUTER_THRESHOLD", None),
-            "0.3",
-            "VISION_FORCE_OPENROUTER_THRESHOLD",
-        ),
         "VISION_MAX_CONCURRENT_JOBS": _low_resource_int("VISION_MAX_CONCURRENT_JOBS", 3, 1),
         "VISION_MAX_USER_CONCURRENT_JOBS": _safe_int(
             env_getter("VISION_MAX_USER_CONCURRENT_JOBS", None),
@@ -770,18 +807,10 @@ def _build_config(env_getter: Callable[[str, str | None], str | None]) -> dict[s
             "10",
             "VISION_MAX_TOTAL_ARTIFACTS_GB",
         ),
-        "VISION_LOG_LEVEL": env_getter("VISION_LOG_LEVEL", "INFO"),
-        "VISION_AUDIT_ENABLED": _parse_bool_str(_clean_env_value(env_getter("VISION_AUDIT_ENABLED", None)), True),
         "VISION_PROVIDER_TIMEOUT_MS": _safe_int(
             env_getter("VISION_PROVIDER_TIMEOUT_MS", None),
             "30000",
             "VISION_PROVIDER_TIMEOUT_MS",
-        ),
-        "VISION_PROVIDER_MAX_RETRIES": _safe_int(env_getter("VISION_PROVIDER_MAX_RETRIES", None), "3", "VISION_PROVIDER_MAX_RETRIES"),
-        "VISION_PROVIDER_RETRY_DELAY_MS": _safe_int(
-            env_getter("VISION_PROVIDER_RETRY_DELAY_MS", None),
-            "1000",
-            "VISION_PROVIDER_RETRY_DELAY_MS",
         ),
         "VL_NOTES_TIMEOUT_S": _safe_float(env_getter("VL_NOTES_TIMEOUT_S", None), "120.0", "VL_NOTES_TIMEOUT_S"),
         "VISION_PER_ITEM_BUDGET": _safe_float(env_getter("VISION_PER_ITEM_BUDGET", None), "120.0", "VISION_PER_ITEM_BUDGET"),
@@ -795,12 +824,6 @@ def _build_config(env_getter: Callable[[str, str | None], str | None]) -> dict[s
         "MULTIMODAL_PER_ITEM_BUDGET": _safe_float(env_getter("MULTIMODAL_PER_ITEM_BUDGET", None), "30.0", "MULTIMODAL_PER_ITEM_BUDGET"),
         "MULTIMODAL_TOTAL_BUDGET_S": _safe_float(env_getter("MULTIMODAL_TOTAL_BUDGET_S", None), "240.0", "MULTIMODAL_TOTAL_BUDGET_S"),
         "VL_REQUEST_TIMEOUT": _safe_float(env_getter("VL_REQUEST_TIMEOUT", None), "30.0", "VL_REQUEST_TIMEOUT"),
-        "VISION_PROGRESS_UPDATE_INTERVAL_S": _safe_int(
-            env_getter("VISION_PROGRESS_UPDATE_INTERVAL_S", None),
-            "10",
-            "VISION_PROGRESS_UPDATE_INTERVAL_S",
-        ),
-        "VISION_EPHEMERAL_RESPONSES": _parse_bool_str(_clean_env_value(env_getter("VISION_EPHEMERAL_RESPONSES", None)), True),
         "VISION_DRY_RUN_MODE": _parse_bool_str(_clean_env_value(env_getter("VISION_DRY_RUN_MODE", None)), False),
         # Conversational image editing (mention/reply img2img) [CMV]
         "VISION_CONVERSATIONAL_EDIT_ENABLED": _parse_bool_str(_clean_env_value(env_getter("VISION_CONVERSATIONAL_EDIT_ENABLED", None)), True),
@@ -818,14 +841,6 @@ def _build_config(env_getter: Callable[[str, str | None], str | None]) -> dict[s
         # defaults baked into bot/router_components/conversational_edit.py and
         # configs/vision_policy.json's intent_patterns.image_editing list.
         "VISION_EDIT_INTENT_KEYWORDS": env_getter("VISION_EDIT_INTENT_KEYWORDS", ""),
-        "STT_MODE": env_getter("STT_MODE", "single"),
-        "STT_ACTIVE_PROVIDERS": [s.strip() for s in env_getter("STT_ACTIVE_PROVIDERS", "local_whisper").split(",") if s.strip()],
-        "STT_CONFIDENCE_MIN": _safe_float(env_getter("STT_CONFIDENCE_MIN", None), "0.0", "STT_CONFIDENCE_MIN"),
-        "STT_CACHE_TTL": _safe_int(env_getter("STT_CACHE_TTL", None), "600", "STT_CACHE_TTL"),
-        "STT_LOCAL_CONCURRENCY": _low_resource_int("STT_LOCAL_CONCURRENCY", 2, 1),
-        "RAG_DISABLE_EAGER_LOAD": _low_resource_bool("RAG_DISABLE_EAGER_LOAD", False, True),
-        "TTS_SKIP_WARMUP": _low_resource_bool("TTS_SKIP_WARMUP", False, True),
-        "VL_MAX_TOTAL_BYTES": _low_resource_int("VL_MAX_TOTAL_BYTES", 20 * 1024 * 1024, 5 * 1024 * 1024),
         "SCREENSHOT_LOW_RESOURCE_WIDTH": _low_resource_int("SCREENSHOT_LOW_RESOURCE_WIDTH", 1920, 1280),
         "SCREENSHOT_LOW_RESOURCE_HEIGHT": _low_resource_int("SCREENSHOT_LOW_RESOURCE_HEIGHT", 1080, 720),
         "VISION_BUDGET_PER_JOB_USD": _safe_float(env_getter("VISION_BUDGET_PER_JOB_USD", None), "0.25", "VISION_BUDGET_PER_JOB_USD"),
@@ -837,34 +852,16 @@ def _build_config(env_getter: Callable[[str, str | None], str | None]) -> dict[s
             "0.02",
             "VISION_BUDGET_PARSE_FALLBACK_COST_USD",
         ),
-        "VISION_PARSE_FALLBACK_CHARGE": _low_resource_float("VISION_PARSE_FALLBACK_CHARGE", 0.01, 0.005),
         "VISION_LOW_RESOURCE_RETRIES": _low_resource_int("VISION_LOW_RESOURCE_RETRIES", 3, 2),
-        "MULTIMODAL_MAX_ITEMS": _low_resource_int("MULTIMODAL_MAX_ITEMS", 5, 2),
+        "MULTIMODAL_MAX_CONCURRENCY": _low_resource_int("MULTIMODAL_MAX_CONCURRENCY", 4, 1),
         "MULTIMODAL_MAX_TOTAL_BYTES": _low_resource_int("MULTIMODAL_MAX_TOTAL_BYTES", 50 * 1024 * 1024, 10 * 1024 * 1024),
-        "MULTIMODAL_CONCURRENCY": _low_resource_int("MULTIMODAL_CONCURRENCY", 3, 1),
         "IMAGE_MAX_DIMENSION": _low_resource_int("IMAGE_MAX_DIMENSION", 2048, 1024),
-        "PDF_MAX_PAGES": _low_resource_int("PDF_MAX_PAGES", 20, 5),
-        "VIDEO_MAX_DURATION_S": _low_resource_float("VIDEO_MAX_DURATION_S", 300.0, 60.0),
-        "TTS_MAX_CHARS": _low_resource_int("TTS_MAX_CHARS", 4000, 2000),
-        "TTS_SKIP_LONG_RESPONSES": _low_resource_bool("TTS_SKIP_LONG_RESPONSES", False, True),
         "VL_MAX_IMAGES": _low_resource_int("VL_MAX_IMAGES", 5, 2),
         "VL_MAX_IMAGE_DIMENSION": _low_resource_int("VL_MAX_IMAGE_DIMENSION", 2048, 1024),
-        "SCREENSHOT_MAX_BYTES": _low_resource_int("SCREENSHOT_MAX_BYTES", 5 * 1024 * 1024, 1 * 1024 * 1024),
         "STT_MAX_AUDIO_DURATION_S": _low_resource_float("STT_MAX_AUDIO_DURATION_S", 300.0, 60.0),
-        "RAG_DOCUMENT_WORKERS": _low_resource_int("RAG_DOCUMENT_WORKERS", 4, 1),
-        "HTTP_POOL_MAX_CONNECTIONS": _low_resource_int("HTTP_POOL_MAX_CONNECTIONS", 50, 10),
-        "URL_MAX_RESPONSE_BYTES": _low_resource_int("URL_MAX_RESPONSE_BYTES", 500 * 1024, 200 * 1024),
-        "HTTP_READ_TIMEOUT_S": _low_resource_float("HTTP_READ_TIMEOUT_S", 30.0, 15.0),
         "CONFIG_WATCH_DEBOUNCE_S": _low_resource_float("CONFIG_WATCH_DEBOUNCE_S", 1.0, 2.0),
-        "LOG_RATE_LIMIT_WINDOW_S": _safe_int(env_getter("LOG_RATE_LIMIT_WINDOW_S", None), "60", "LOG_RATE_LIMIT_WINDOW_S"),
-        "LOG_MAX_STRING_LENGTH": _low_resource_int("LOG_MAX_STRING_LENGTH", 1000, 300),
-        "PLAYWRIGHT_MAX_CONCURRENT": _low_resource_int("PLAYWRIGHT_MAX_CONCURRENT", 3, 1),
         # About 2 KB each. A reply chain that reaches further back costs a request per message. [PA]
         "DISCORD_MESSAGE_CACHE_MAX": _low_resource_int("DISCORD_MESSAGE_CACHE_MAX", 5000, 64),
-        "TTS_CONCURRENCY": _low_resource_int("TTS_CONCURRENCY", 4, 1),
-        "ROUTER_MAX_CONCURRENCY_LIGHT": _low_resource_int("ROUTER_MAX_CONCURRENCY_LIGHT", 8, 4),
-        "ROUTER_MAX_CONCURRENCY_NETWORK": _low_resource_int("ROUTER_MAX_CONCURRENCY_NETWORK", 32, 8),
-        "ROUTER_MAX_CONCURRENCY_HEAVY": _low_resource_int("ROUTER_MAX_CONCURRENCY_HEAVY", 2, 1),
         # MULTIMODAL STT FALLBACK CONFIGURATION [CA][REH]
         "STT_MULTIMODAL_FALLBACK_ENABLED": _parse_bool_str(_clean_env_value(env_getter("STT_MULTIMODAL_FALLBACK_ENABLED", None)), False),
         "STT_MULTIMODAL_FALLBACK_MODELS": env_getter(
@@ -921,19 +918,7 @@ def _build_config(env_getter: Callable[[str, str | None], str | None]) -> dict[s
         ),
     }
 
-    # Presence-sensitive budgets: injected ONLY when actually set. enhanced_retry
-    # derives the media timeout by branching on `is not None` (MEDIA_PROVIDER_TIMEOUT
-    # wins, else derive from MEDIA_PER_ITEM_BUDGET, else 100s), so registering a
-    # synthetic default here would silently change the unset path. A None value is
-    # not an option either: call sites do float(config.get(key, "120.0")), which a
-    # stored None would turn into a TypeError rather than the intended default. [REH]
-    for _budget_key in ("MEDIA_PROVIDER_TIMEOUT", "MEDIA_PER_ITEM_BUDGET"):
-        _raw = _clean_env_value(env_getter(_budget_key, None))
-        if _raw:
-            try:
-                config[_budget_key] = float(_raw)
-            except (TypeError, ValueError):
-                logger.warning("Invalid %s value '%s', ignoring", _budget_key, _raw)
+    config |= _only_what_is_set(env_getter)
 
     # Deprecation warnings for legacy config keys [SFT]
     if env_getter("TEXT_MODEL", None):

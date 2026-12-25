@@ -83,17 +83,8 @@ def main() -> int:
         "SEARCH_SAFE": cfg.get("SEARCH_SAFE"),
         "SEARCH_LOCALE": cfg.get("SEARCH_LOCALE"),
         "DDG_API_ENDPOINT": cfg.get("DDG_API_ENDPOINT"),
-        "DDG_API_KEY": cfg.get("DDG_API_KEY"),
         "DDG_TIMEOUT_MS": cfg.get("DDG_TIMEOUT_MS"),
-        "CUSTOM_SEARCH_API_ENDPOINT": cfg.get("CUSTOM_SEARCH_API_ENDPOINT"),
-        "CUSTOM_SEARCH_API_KEY": cfg.get("CUSTOM_SEARCH_API_KEY"),
-        "CUSTOM_SEARCH_HEADERS": cfg.get("CUSTOM_SEARCH_HEADERS"),
-        "CUSTOM_SEARCH_TIMEOUT_MS": cfg.get("CUSTOM_SEARCH_TIMEOUT_MS"),
-        "CUSTOM_SEARCH_RESULT_PATHS": cfg.get("CUSTOM_SEARCH_RESULT_PATHS"),
         "SEARCH_POOL_MAX_CONNECTIONS": cfg.get("SEARCH_POOL_MAX_CONNECTIONS"),
-        "SEARCH_BREAKER_FAILURE_WINDOW": cfg.get("SEARCH_BREAKER_FAILURE_WINDOW"),
-        "SEARCH_BREAKER_OPEN_MS": cfg.get("SEARCH_BREAKER_OPEN_MS"),
-        "SEARCH_BREAKER_HALFOPEN_PROB": cfg.get("SEARCH_BREAKER_HALFOPEN_PROB"),
         "SEARCH_INLINE_MAX_CONCURRENCY": os.getenv("SEARCH_INLINE_MAX_CONCURRENCY", ""),
     }
 
@@ -108,28 +99,17 @@ def main() -> int:
         "STREAMING_ENABLE_MEDIA": cfg.get("STREAMING_ENABLE_MEDIA"),
     }
 
-    stt = {
-        "STT_ENABLE": cfg.get("STT_ENABLE"),
-        "STT_MODE": cfg.get("STT_MODE"),
-        "STT_ACTIVE_PROVIDERS": ", ".join(cfg.get("STT_ACTIVE_PROVIDERS", []) or []),
-        "STT_CONFIDENCE_MIN": cfg.get("STT_CONFIDENCE_MIN"),
-        "STT_CACHE_TTL": cfg.get("STT_CACHE_TTL"),
-        "STT_LOCAL_CONCURRENCY": cfg.get("STT_LOCAL_CONCURRENCY"),
-    }
-
     x_twitter = {
         "X_API_ENABLED": cfg.get("X_API_ENABLED"),
         "X_API_REQUIRE_API_FOR_TWITTER": cfg.get("X_API_REQUIRE_API_FOR_TWITTER"),
         "X_API_ALLOW_FALLBACK_ON_5XX": cfg.get("X_API_ALLOW_FALLBACK_ON_5XX"),
         "X_SYNDICATION_ENABLED": cfg.get("X_SYNDICATION_ENABLED"),
-        "X_TWITTER_STT_PROBE_FIRST": cfg.get("X_TWITTER_STT_PROBE_FIRST"),
         "X_API_ROUTE_PHOTOS_TO_VL": cfg.get("X_API_ROUTE_PHOTOS_TO_VL"),
     }
 
     console.print(_kv_table("Screenshot API", screenshot))
     console.print(_kv_table("Search", search))
     console.print(_kv_table("Streaming Status Cards", streaming))
-    console.print(_kv_table("STT Orchestrator", stt))
     console.print(_kv_table("X / Twitter", x_twitter))
 
     return 0

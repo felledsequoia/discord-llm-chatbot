@@ -31,7 +31,6 @@ class TestImageOnlyTweetFlow:
             "VISION_OCR_MAX_CHARS": "500",
             "VISION_TAGS_ENABLE": "true",
             "VISION_SAFETY_FILTER": "true",
-            "REPLY_TONE": "neutral",
             "IMAGE_UPGRADE_REACTIONS": "🖼️,🔎,🏷️,🧠,↩️",
             "ECHO_TOXIC_USER_TERMS": "false",
             "TWITTER_NORMALIZE_EMPTY_TEXT": "true",

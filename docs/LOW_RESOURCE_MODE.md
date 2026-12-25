@@ -14,39 +14,20 @@ can be overridden by its own explicit environment variable.
 | `CONTEXT_MAX_MESSAGES` | 10 | 5 |
 | `CONTEXT_MAX_CHARS_PER_MESSAGE` | 2000 | 500 |
 | `CONTEXT_MAX_TOTAL_CHARS` | 8000 | 2000 |
-| `RAG_DISABLE_EAGER_LOAD` | False | True |
-| `RAG_DOCUMENT_WORKERS` | 4 | 1 |
 | `PERSISTENT_MEMORY_TOP_K` | 6 | 3 |
 | `PERSISTENT_MEMORY_WORKERS` | 1 | 1 |
 | `MEMORY_DISTILLER_INTERVAL_SECONDS` | 900 | 3600 |
-| `TTS_SKIP_WARMUP` | False | True |
-| `TTS_CONCURRENCY` | 4 | 1 |
-| `STT_LOCAL_CONCURRENCY` | 2 | 1 |
 | `VISION_MAX_CONCURRENT_JOBS` | 3 | 1 |
-| `PLAYWRIGHT_MAX_CONCURRENT` | 3 | 1 |
-| `HTTP_POOL_MAX_CONNECTIONS` | 50 | 10 |
 | `SEARCH_POOL_MAX_CONNECTIONS` | 10 | 3 |
-| `ROUTER_MAX_CONCURRENCY_LIGHT` | 8 | 4 |
-| `ROUTER_MAX_CONCURRENCY_NETWORK` | 32 | 8 |
-| `ROUTER_MAX_CONCURRENCY_HEAVY` | 2 | 1 |
 | `DISCORD_MESSAGE_CACHE_MAX` | 5000 | 64 |
 | `CONFIG_WATCH_DEBOUNCE_S` | 1.0 | 2.0 |
-| `LOG_MAX_STRING_LENGTH` | 1000 | 300 |
-| `MULTIMODAL_MAX_ITEMS` | 5 | 2 |
 | `MULTIMODAL_MAX_TOTAL_BYTES` | 50 MB | 10 MB |
-| `MULTIMODAL_CONCURRENCY` | 3 | 1 |
+| `MULTIMODAL_MAX_CONCURRENCY` | 4 | 1 |
 | `IMAGE_MAX_DIMENSION` | 2048 | 1024 |
-| `PDF_MAX_PAGES` | 20 | 5 |
-| `VIDEO_MAX_DURATION_S` | 300 | 60 |
-| `TTS_MAX_CHARS` | 4000 | 2000 |
-| `TTS_SKIP_LONG_RESPONSES` | False | True |
 | `VL_MAX_IMAGES` | 5 | 2 |
 | `VL_MAX_IMAGE_DIMENSION` | 2048 | 1024 |
 | `VISION_LOW_RESOURCE_RETRIES` | 3 | 2 |
-| `SCREENSHOT_MAX_BYTES` | 5 MB | 1 MB |
 | `STT_MAX_AUDIO_DURATION_S` | 300 | 60 |
-| `HTTP_READ_TIMEOUT_S` | 30 | 15 |
-| `URL_MAX_RESPONSE_BYTES` | 500 KiB | 200 KiB |
 
 ## Thread caps
 
@@ -96,10 +77,8 @@ uv run python utils/profile_resources.py
 
 ## Tradeoffs
 
-- First RAG/semantic query may be slower (models loaded on demand)
-- TTS warm-up skipped (first synthesis may be cold)
-- Reduced concurrency means sequential processing of media items
+- The links and files of a message are handled one after the other
 - Memory distiller runs less frequently (fewer inferred memories)
 - Smaller context window (less conversation history)
 - Vision requests use smaller images and fewer retries
-- HTTP connection pools are smaller (may increase latency under load)
+- The pool of connections for searches is smaller (may increase latency under load)

@@ -150,7 +150,7 @@ This project supports configurable memory systems to balance context quality, pe
    - Useful for shared knowledge (channels, norms, roles).
 
 -  **Optional paths and limits:**
-   - `USER_PROFILE_DIR`, `SERVER_PROFILE_DIR`, `DM_LOGS_DIR`, `TTS_PREFS_FILE`, `MAX_CONVERSATION_LOG_SIZE`, `DEBUG`.
+   - `USER_PROFILE_DIR`, `SERVER_PROFILE_DIR`, `DEBUG`.
 
 Example `.env`:
 
@@ -159,13 +159,9 @@ Example `.env`:
 MAX_CONTEXT_MESSAGES=30
 IN_MEMORY_CONTEXT_ONLY=false
 MAX_SERVER_MEMORY=100
-MEMORY_SAVE_INTERVAL=30
 # Optional paths and limits
 #USER_PROFILE_DIR=var/data/users
 #SERVER_PROFILE_DIR=var/data/servers
-#DM_LOGS_DIR=var/log/dm
-#TTS_PREFS_FILE=var/data/tts_prefs.json
-#MAX_CONVERSATION_LOG_SIZE=10000
 ```
 
 ## 4. Troubleshooting

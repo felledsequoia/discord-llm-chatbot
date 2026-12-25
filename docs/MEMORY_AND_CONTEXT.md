@@ -66,9 +66,8 @@ This guide explains how the bot manages conversation context (ephemeral), user m
 - **MAX_SERVER_MEMORY** (int)
   - Maximum stored server-level memories per guild. Default example: `100`.
 
-- **MEMORY_SAVE_INTERVAL** (seconds)
-  - Periodic interval to flush in-memory user/server profiles to persistent storage.
-  - Default example: `30` seconds.
+- **CONTEXT_AUTOSAVE_INTERVAL_SECONDS** (seconds)
+  - How often the chat history is saved, if it changed. Default: 20.
 
 ### Optional Paths and Limits
 
@@ -77,15 +76,6 @@ This guide explains how the bot manages conversation context (ephemeral), user m
 
 - **SERVER_PROFILE_DIR** (path)
   - Directory for server/guild profiles.
-
-- **DM_LOGS_DIR** (path)
-  - Directory for DM conversation logs when not using `IN_MEMORY_CONTEXT_ONLY`.
-
-- **TTS_PREFS_FILE** (path)
-  - File storing TTS user preferences (voice, speed, language) if your build supports TTS.
-
-- **MAX_CONVERSATION_LOG_SIZE** (int)
-  - Maximum bytes/lines per conversation log file to cap disk usage.
 
 - **DEBUG** (bool)
   - Enables extra diagnostics for memory/context components. Use cautiously in production.
@@ -107,7 +97,6 @@ This guide explains how the bot manages conversation context (ephemeral), user m
 
 - **Resource Management** [RM]
   - Enforce `MAX_*` limits strictly to prevent unbounded memory growth.
-  - Rotate/trim logs when `MAX_CONVERSATION_LOG_SIZE` is reached.
 
 ## Recommended Settings
 
@@ -115,13 +104,11 @@ This guide explains how the bot manages conversation context (ephemeral), user m
   - `MAX_CONTEXT_MESSAGES=30`
   - `IN_MEMORY_CONTEXT_ONLY=true`
   - `MAX_SERVER_MEMORY=100`
-  - `MEMORY_SAVE_INTERVAL=30`
 
 - Production:
   - `MAX_CONTEXT_MESSAGES=40-60` (task-complexity dependent)
   - `IN_MEMORY_CONTEXT_ONLY=false` (unless strict privacy mandates)
   - `MAX_SERVER_MEMORY=200-500` (depends on team size)
-  - `MEMORY_SAVE_INTERVAL=30-120`
 
 ## Example .env
 
@@ -130,14 +117,10 @@ This guide explains how the bot manages conversation context (ephemeral), user m
 MAX_CONTEXT_MESSAGES=30
 IN_MEMORY_CONTEXT_ONLY=false
 MAX_SERVER_MEMORY=100
-MEMORY_SAVE_INTERVAL=30
 
 # Optional paths and limits
 #USER_PROFILE_DIR=var/data/users
 #SERVER_PROFILE_DIR=var/data/servers
-#DM_LOGS_DIR=var/log/dm
-#TTS_PREFS_FILE=var/data/tts_prefs.json
-#MAX_CONVERSATION_LOG_SIZE=10000
 #DEBUG=false
 ```
 
@@ -145,7 +128,6 @@ MEMORY_SAVE_INTERVAL=30
 
 - Always enabled. No feature flag required.
 - Limits (env defaults):
-  - `MEM_MAX_MSGS=40`
   - `MEM_MAX_CHARS=8000`
   - `MEM_MAX_AGE_MIN=240`
   - `MEM_FETCH_TIMEOUT_S=5`
@@ -178,7 +160,7 @@ MEMORY_SAVE_INTERVAL=30
   - Lower `MAX_*` values or enable `IN_MEMORY_CONTEXT_ONLY=true`.
 
 - **High disk usage**
-  - Set/adjust `MAX_CONVERSATION_LOG_SIZE` and prune old logs.
+  - Lower `LOG_ROTATION_SIZE_MB` and `LOG_ROTATION_BACKUPS`.
 
 - **Unexpected persistence**
   - Ensure `IN_MEMORY_CONTEXT_ONLY` is correctly set and the process has no other log writers.

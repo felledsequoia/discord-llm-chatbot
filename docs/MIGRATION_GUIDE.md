@@ -52,7 +52,6 @@ uv pip install -e .
 #### Old `.env` format:
 ```bash
 DISCORD_TOKEN=your_token
-MEMORY_SAVE_INTERVAL=30 # How often to save profiles
 ```
 
 #### New `.env` format:
@@ -66,9 +65,6 @@ TEXT_BACKEND=openai
 OPENAI_API_KEY=your_key
 OPENAI_API_BASE=https://openrouter.ai/api/v1
 OPENAI_TEXT_MODEL=deepseek/deepseek-chat-v3-0324:free
-
-# ===== MEMORY & CONVERSATION MANAGEMENT =====
-MEMORY_SAVE_INTERVAL=300
 ```
 
 **Key Changes:**

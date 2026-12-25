@@ -51,17 +51,10 @@ async def close_search_client() -> None:
 
 def get_search_provider() -> SearchProvider:
     cfg = load_config()
+    from .providers.ddg import DDGSearchProvider  # local import to avoid cycle
+
     provider = cfg.get("SEARCH_PROVIDER", "ddg").lower()
-
-    if provider == "ddg":
-        from .providers.ddg import DDGSearchProvider  # local import to avoid cycle
-
-        return DDGSearchProvider()
-    if provider == "custom":
-        from .providers.custom import CustomSearchProvider  # type: ignore
-
-        return CustomSearchProvider()  # pragma: no cover (stubbed unless provided)
-    logger.warning(f"Unknown SEARCH_PROVIDER '{provider}', falling back to ddg")
-    from .providers.ddg import DDGSearchProvider
+    if provider != "ddg":
+        logger.warning(f"Unknown SEARCH_PROVIDER '{provider}', falling back to ddg")
 
     return DDGSearchProvider()

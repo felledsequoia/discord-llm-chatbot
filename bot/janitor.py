@@ -378,12 +378,12 @@ class Janitor:
             # A 24 h limit deleted them a day after each download, so 7 of 16 loads in 3
             # weeks waited 6 to 10 s for a new copy instead of 1 s. [PA]
             "stt_pcm": DirectoryPolicy(
-                path=Path(config.get("STT_PCM_CACHE_DIR", "cache/stt_pcm")),
+                path=Path("cache/stt_pcm"),
                 age_ttl_hours=12,
                 size_cap_mb=768,
             ),
             "stt_transcripts": DirectoryPolicy(
-                path=Path(config.get("STT_TRANSCRIPT_CACHE_DIR", "cache/stt_transcripts")),
+                path=Path("cache/stt_transcripts"),
                 age_ttl_hours=48,
                 size_cap_mb=256,
             ),

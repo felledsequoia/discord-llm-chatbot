@@ -290,7 +290,6 @@ EXPECTED_CONFIG_KEYS = {
     "TTS_BACKEND",
     "TTS_VOICE",
     "STT_ENGINE",
-    "STT_FALLBACK",
     "WHISPER_MODEL_SIZE",
     # Prompts
     "PROMPT_FILE",
@@ -298,8 +297,6 @@ EXPECTED_CONFIG_KEYS = {
     # Bot behaviour
     "TEMPERATURE",
     "TIMEOUT",
-    "CHANGE_NICKNAME",
-    "MAX_CONVERSATION_LENGTH",
     # Memory
     "MAX_SERVER_MEMORY",
     "PERSISTENT_MEMORY_ENABLE",
@@ -308,7 +305,6 @@ EXPECTED_CONFIG_KEYS = {
     "SERVER_PROFILE_DIR",
     # Logging
     "LOG_LEVEL",
-    "LOG_FILE",
     # Misc
     "DEBUG",
 }
@@ -332,7 +328,7 @@ class TestLoadConfigKeys:
     def test_key_values_are_reasonable(self, config) -> None:
         """Spot-check a few parsed types."""
         assert isinstance(config["TEMPERATURE"], float)
-        assert isinstance(config["MAX_CONVERSATION_LENGTH"], int)
+        assert isinstance(config["MAX_RESPONSE_TOKENS"], int)
         assert isinstance(config["VISION_ENABLED"], bool)
         assert isinstance(config["USER_PROFILE_DIR"], type(__import__("pathlib").Path(".")))
         assert isinstance(config["REPLY_TRIGGERS"], list)

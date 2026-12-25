@@ -3,7 +3,9 @@
 | Name | Default | Description |
 | --- | --- | --- |
 | `ALERT_ADMIN_USER_IDS` | `your_discord_user_id_here` | Comma-separated Discord user IDs authorized to use !alert |
+| `ALERT_ALLOW_EVERYONE_MENTIONS` | `true` | May an alert ping @everyone and @here? false = the words stay, nobody is pinged |
 | `ALERT_ENABLE` | `false` | Enable/disable the admin DM alert system |
+| `ALERT_REQUIRE_CONFIRM_ON_EVERYONE` | `true` | Ask for a yes before "!alert @everyone ..." goes to every server |
 | `ALERT_SESSION_TIMEOUT_S` | `1800` | Alert session timeout in seconds (30 minutes) |
 | `ALLOW_REPLY_TO_BOT_WITHOUT_MENTION` | `—` | Configuration for allow reply to bot without mention. |
 | `AMBIENT_REACT_CHANNELS` | `—` | Configuration for ambient react channels. |
@@ -13,16 +15,16 @@
 | `AMBIENT_REACT_MIN_CHARS` | `—` | Configuration for ambient react min chars. |
 | `AMBIENT_REACT_MIN_COUNT` | `—` | Configuration for ambient react min count. |
 | `AMBIENT_REACT_MODE` | `pileon` | Configuration for ambient react mode. |
-| `AMBIENT_REACT_PROBABILITY` | `0.03` | Configuration for ambient react probability. |
+| `AMBIENT_REACT_PROBABILITY` | `—` | Configuration for ambient react probability. |
 | `AMBIENT_REACT_QUIET_HOURS` | `—` | Configuration for ambient react quiet hours. |
-| `AMBIENT_REACT_TIMEOUT_S` | `45` | Timeout for ambient react in seconds. |
+| `AMBIENT_REACT_TIMEOUT_S` | `—` | Timeout for ambient react in seconds. |
 | `AMBIENT_REPLY_CHANNELS` | `—` | Configuration for ambient reply channels. |
 | `AMBIENT_REPLY_CHANNEL_COOLDOWN_S` | `—` | Configuration for ambient reply channel cooldown s. |
 | `AMBIENT_REPLY_CONTEXT_MESSAGES` | `—` | Configuration for ambient reply context messages. |
 | `AMBIENT_REPLY_ENABLED` | `—` | Enable or disable ambient reply. |
 | `AMBIENT_REPLY_GLOBAL_COOLDOWN_S` | `—` | Configuration for ambient reply global cooldown s. |
 | `AMBIENT_REPLY_MIN_CHARS` | `—` | Configuration for ambient reply min chars. |
-| `AMBIENT_REPLY_PROBABILITY` | `0.002` | Configuration for ambient reply probability. |
+| `AMBIENT_REPLY_PROBABILITY` | `—` | Configuration for ambient reply probability. |
 | `AMBIENT_REPLY_QUIET_HOURS` | `—` | Configuration for ambient reply quiet hours. |
 | `BOT_PREFIX` | `!` | What stands before a command's name. Commas between more than one: !,? |
 | `BOT_REPLY_ALLOWLIST` | `—` | Configuration for bot reply allowlist. |
@@ -32,7 +34,6 @@
 | `BOT_SPEAKS_ONLY_WHEN_SPOKEN_TO` | `—` | Configuration for bot speaks only when spoken to. |
 | `CAMOFOX_ACCESS_KEY` | `—` | Configuration for camofox access key. |
 | `CAMOFOX_URL` | `http://127.0.0.1:9377` | Self-hosted camofox browser (optional; Bearer key from its container env): |
-| `CHANGE_NICKNAME` | `False` | Should the bot auto-update its nickname? |
 | `CIRCUIT_COOLDOWN_S` | `60` | Configuration for circuit cooldown s. |
 | `CIRCUIT_PROBE_WINDOW_S` | `0.5` | Configuration for circuit probe window s. |
 | `CLOUDFLARE_ACCOUNT_ID` | `—` | Configuration for cloudflare account id. |
@@ -42,11 +43,6 @@
 | `CONTEXT_DERIVED_MAX_CHARS_PER_NOTE` | `1500` | transcript cannot explode prompt size; identity + head/tail are preserved. |
 | `CONTEXT_DERIVED_MAX_NOTES_PER_TURN` | `8` | Configuration for context derived max notes per turn. |
 | `CONTEXT_IGNORE_BOT_CONTINUATION_CHUNKS` | `—` | Configuration for context ignore bot continuation chunks. |
-| `CUSTOM_SEARCH_API_ENDPOINT` | `—` | API setting for custom search endpoint. |
-| `CUSTOM_SEARCH_API_KEY` | `—` | API setting for custom search key. |
-| `CUSTOM_SEARCH_HEADERS` | `—` | Configuration for custom search headers. |
-| `CUSTOM_SEARCH_RESULT_PATHS` | `—` | Configuration for custom search result paths. |
-| `CUSTOM_SEARCH_TIMEOUT_MS` | `8000` | Timeout for custom search in ms. |
 | `DASHBOARD_ALLOW_EVERYONE_MENTIONS` | `—` | Configuration for dashboard allow everyone mentions. |
 | `DASHBOARD_AUDIT_DB_PATH` | `./data/dashboard_audit.db` | Path to dashboard audit db. |
 | `DASHBOARD_AUDIT_RETENTION_DAYS` | `180` | Configuration for dashboard audit retention days. |
@@ -78,16 +74,13 @@
 | `DASHBOARD_STATIC_CACHE_SECONDS` | `—` | Configuration for dashboard static cache seconds. |
 | `DASHBOARD_SUPPRESS_MENTIONS` | `—` | Configuration for dashboard suppress mentions. |
 | `DDG_API_ENDPOINT` | `https://duckduckgo.com/html/` | API setting for ddg endpoint. |
-| `DDG_API_KEY` | `—` | API setting for ddg key. |
 | `DDG_FORCE_HTML` | `true` | Configuration for ddg force html. |
 | `DDG_TIMEOUT_MS` | `5000` | Timeout for ddg in ms. |
 | `DEAD_MODEL_COOLDOWN_S` | `—` | Configuration for dead model cooldown s. |
 | `DEBUG` | `—` | Configuration for debug. |
-| `DEFAULT_TIMEOUT` | `—` | Timeout for default in seconds. |
 | `DISCORD_LINK_MAX_CHARS` | `4000` | Cap linked-message text injected into a prompt |
 | `DISCORD_LINK_TIMEOUT_S` | `10.0` | Per-fetch timeout (channel/member/message) |
 | `DISCORD_TOKEN` | `your_discord_bot_token_here` | Configuration for discord token. |
-| `DM_LOGS_DIR` | `dm_logs` | Directory for dm logs. |
 | `DM_REQUIRE_MENTION` | `—` | Configuration for dm require mention. |
 | `DOT_EDIT_ENABLED` | `—` | Enable or disable dot edit. |
 | `DOT_EDIT_LOOKBACK` | `—` | Configuration for dot edit lookback. |
@@ -102,7 +95,6 @@
 | `EMBED_FIX_TRANSLATE_TO` | `en` | Configuration for embed fix translate to. |
 | `EMBED_FIX_UPLOAD_MEDIA` | `—` | Configuration for embed fix upload media. |
 | `ENABLE_RAG` | `true` | Enable/disable RAG system |
-| `FREQUENCY_PENALTY` | `—` | Configuration for frequency penalty. |
 | `GUARDIAN_API_KEY` | `—` | when unset -- article fallback drops to RSS, the digest simply won't fire. |
 | `HF_HOME` | `—` | Configuration for hf home. |
 | `HF_SPACE_EDIT_ENABLED` | `—` | Enable or disable hf space edit. |
@@ -127,23 +119,16 @@
 | `LADDER_RATELIMIT_SKIPS_RETRY` | `1` | Configuration for ladder ratelimit skips retry. |
 | `LADDER_TIMEOUT_SKIPS_RETRY` | `1` | Timeout for ladder skips retry in seconds. |
 | `LOGS_DIR` | `logs` | Directory for logs. |
-| `LOG_FILE` | `logs/bot.jsonl` | Configuration for log file. |
 | `LOG_JSONL_PATH` | `logs/bot.jsonl` | Path to log jsonl. |
 | `LOG_LEVEL` | `—` | Configuration for log level. |
-| `LOG_RATE_LIMIT_WINDOW_S` | `—` | Configuration for log rate limit window s. |
 | `LOG_ROTATION_BACKUPS` | `5` | Configuration for log rotation backups. |
 | `LOG_ROTATION_SIZE_MB` | `50` | Configuration for log rotation size mb. |
 | `LOW_RESOURCE_MODE` | `—` | Configuration for low resource mode. |
 | `MALLOC_ARENA_MAX` | `2` | No effect on non-glibc platforms (musl, macOS, Windows). |
 | `MAX_ATTACHMENT_SIZE_MB` | `—` | Maximum attachment size mb. |
-| `MAX_CONTEXT_LENGTH` | `—` | Maximum context length. |
 | `MAX_CONTEXT_MESSAGES` | `—` | Maximum context messages. |
-| `MAX_CONVERSATION_LENGTH` | `50` | Maximum conversation length. |
-| `MAX_CONVERSATION_LOG_SIZE` | `—` | Maximum conversation log size. |
-| `MAX_FILE_SIZE` | `—` | Maximum file size. |
 | `MAX_RESPONSE_TOKENS` | `—` | Maximum response tokens. |
 | `MAX_SERVER_MEMORY` | `—` | Maximum server memory. |
-| `MAX_TEXT_ATTACHMENT_SIZE` | `—` | Maximum text attachment size. |
 | `MEDIA_FALLBACK_MODELS` | `—` | Configuration for media fallback models. |
 | `MEDIA_FALLBACK_TIMEOUTS` | `—` | Configuration for media fallback timeouts. |
 | `MEDIA_PROBE_CACHE_TTL` | `300` | Configuration for media probe cache ttl. |
@@ -162,13 +147,11 @@
 | `MEMORY_PROFILE_MAX_FACTS` | `40` | Configuration for memory profile max facts. |
 | `MEMORY_PROFILE_TIMEOUT_S` | `120` | Timeout for memory profile in seconds. |
 | `MEMORY_PROFILE_TTL_DAYS` | `0` | Days before a learned fact expires; 0 = never (default) |
-| `MEMORY_SAVE_INTERVAL` | `30` | Configuration for memory save interval. |
 | `MEMORY_WARNING_THRESHOLD` | `1200` | text-only deployment, raise it if you run multiple large STT models. |
 | `MEM_FETCH_TIMEOUT_S` | `—` | Timeout for mem fetch in seconds. |
 | `MEM_LOG_SUBSYS` | `mem.ctx` | Configuration for mem log subsys. |
 | `MEM_MAX_AGE_MIN` | `—` | Configuration for mem max age min. |
 | `MEM_MAX_CHARS` | `—` | Configuration for mem max chars. |
-| `MEM_MAX_MSGS` | `—` | Configuration for mem max msgs. |
 | `MODEL_IDLE_UNLOAD_SECONDS` | `900` | while idle; next STT/TTS request reloads in a few seconds. 0 disables. |
 | `MULTIMODAL_PER_ITEM_BUDGET` | `45.0` | Configuration for multimodal per item budget. |
 | `MULTIMODAL_TOTAL_BUDGET_S` | `—` | Configuration for multimodal total budget s. |
@@ -193,7 +176,7 @@
 | `OLLAMA_TIMEOUT` | `60.0` | Timeout for ollama in seconds. |
 | `OPENAI_API_BASE` | `https://openrouter.ai/api/v1` | API setting for openai base. |
 | `OPENAI_API_KEY` | `your_o...here` | API setting for openai key. |
-| `OPENAI_MODEL` | `gpt-4` | Configuration for openai model. |
+| `OPENAI_MODEL` | `—` | Configuration for openai model. |
 | `OPENAI_TEXT_MODEL` | `deepseek/deepseek-chat-v3-0324:free` | Configuration for openai text model. |
 | `OPENROUTER_API_KEY` | `—` | API setting for openrouter key. |
 | `OPENROUTER_DEAD_MODEL_COOLDOWN_S` | `—` | Configuration for openrouter dead model cooldown s. |
@@ -278,14 +261,11 @@
 | `SCREENSHOT_PW_TIMEOUT_MS` | `15000` | Timeout for screenshot pw in ms. |
 | `SCREENSHOT_PW_USER_AGENT` | `—` | Configuration for screenshot pw user agent. |
 | `SCREENSHOT_PW_VIEWPORT` | `1280x1024` | Configuration for screenshot pw viewport. |
-| `SEARCH_BREAKER_FAILURE_WINDOW` | `5` | Configuration for search breaker failure window. |
-| `SEARCH_BREAKER_HALFOPEN_PROB` | `0.25` | Configuration for search breaker halfopen prob. |
-| `SEARCH_BREAKER_OPEN_MS` | `15000` | Configuration for search breaker open ms. |
 | `SEARCH_INLINE_MAX_CONCURRENCY` | `3` | Configuration for search inline max concurrency. |
 | `SEARCH_LOCALE` | `—` | Configuration for search locale. |
 | `SEARCH_MAX_RESULTS` | `5` | Configuration for search max results. |
 | `SEARCH_POOL_MAX_CONNECTIONS` | `10` | Configuration for search pool max connections. |
-| `SEARCH_PROVIDER` | `ddg` | ddg | custom |
+| `SEARCH_PROVIDER` | `ddg` | ddg is the only one there is |
 | `SEARCH_SAFE` | `moderate` | off|moderate|strict |
 | `SENTENCE_TRANSFORMERS_HOME` | `—` | Configuration for sentence transformers home. |
 | `SERVER_ARCHIVE_ADMIN_ONLY` | `true` | Configuration for server archive admin only. |
@@ -311,25 +291,18 @@
 | `STREAMING_ENABLE_TEXT` | `false` | true enables cards for pure text flows (default false) |
 | `STREAMING_MAX_STEPS` | `8` | Configuration for streaming max steps. |
 | `STREAMING_TICK_MS` | `750` | Configuration for streaming tick ms. |
-| `STT_ACTIVE_PROVIDERS` | `local_whisper` | Comma-separated list of active providers. Currently supported: local_whisper |
 | `STT_CACHE_DIR` | `stt/cache` | Directory for stt cache. |
-| `STT_CACHE_TTL` | `600` | Configuration for stt cache ttl. |
 | `STT_CLIP_LONG_MEDIA` | `true` | Configuration for stt clip long media. |
 | `STT_COMPUTE_TYPE` | `int8` | Configuration for stt compute type. |
-| `STT_CONFIDENCE_MIN` | `0.0` | Acceptance threshold for providers that emit confidence (0.0-1.0) |
 | `STT_DIRECT_DEMUX_ENABLED` | `true` | instead of downloading the whole video |
-| `STT_ENABLE` | `true` | Enable orchestrated STT pipeline (falls back to legacy STT when false) |
 | `STT_ENGINE` | `faster-whisper` | Configuration for stt engine. |
-| `STT_FALLBACK` | `whispercpp` | Configuration for stt fallback. |
 | `STT_FFMPEG_STALL_S` | `30` | Kill ffmpeg after this many seconds with no new PCM (consumer backpressure does not count) |
 | `STT_FFPROBE_TIMEOUT_S` | `20` | ffprobe header probe bound (seconds); on timeout the download duration is used |
 | `STT_INIT_TIMEOUT` | `8` | Timeout for stt init in seconds. |
-| `STT_LOCAL_CONCURRENCY` | `2` | Local provider concurrency limit |
 | `STT_LOCAL_ONLY` | `0` | Configuration for stt local only. |
 | `STT_MAX_RAM_MB` | `—` | Configuration for stt max ram mb. |
 | `STT_MEMORY_ABORT_THRESHOLD_MB` | `900` | partial transcript rather than continuing to completion. (bot/hear.py) |
 | `STT_MEMORY_GROWTH_FLOOR_MB` | `256` | the threshold aborts every job spuriously. (bot/hear.py) |
-| `STT_MODE` | `single` | single | cascade_primary_then_fallbacks | parallel_first_acceptable | parallel_best_of | hybrid_draft_then_finalize |
 | `STT_MODEL_CACHE_MAX` | `2` | Each additional cached variant pins tens-to-hundreds of MB. (bot/stt.py) |
 | `STT_MULTIMODAL_FALLBACK_ENABLED` | `false` | Enable multimodal fallback when primary STT fails |
 | `STT_MULTIMODAL_FALLBACK_MAX_RETRIES` | `1` | Maximum retry attempts for multimodal fallback |
@@ -365,15 +338,13 @@
 | `TOOLS_HEDGE_AFTER_S` | `5` | "nvidia|" model of its ladder and uses whichever replies first. 0 = off. |
 | `TOOLS_MAX_ITERATIONS` | `4` | Max model round-trips per message (search + read + answer needs 3) |
 | `TOOLS_MODEL` | `—` | Defaults to OPENAI_TEXT_MODEL |
-| `TOOLS_SCOUT_TIMEOUT_S` | `3` | Next to the first reply, the first `nvidia\|` model decides whether the message needs a lookup (price, news, link, ...). When it fails or is silent for 1 s, the next one is asked too. The bot waits for them this long at most. 0 = off. |
+| `TOOLS_SCOUT_TIMEOUT_S` | `3` | "nvidia|" model is asked too. The bot waits for them this long at most. 0 = off. |
 | `TOOLS_TIMEOUT_S` | `90.0` | Whole-loop wall clock (view_image alone may take ~45s) |
-| `TOP_P` | `—` | Configuration for top p. |
 | `TRANSFORMERS_CACHE` | `—` | Configuration for transformers cache. |
 | `TTS_BACKEND` | `pocket` | Configuration for tts backend. |
 | `TTS_ENGINE` | `pocket` | pocket | stub |
 | `TTS_GLOBAL_DEFAULT` | `false` | true = every reply is a voice message (users opt out with !tts off) |
 | `TTS_INCLUDE_TRANSCRIPT` | `true` | Configuration for tts include transcript. |
-| `TTS_PREFS_FILE` | `—` | Configuration for tts prefs file. |
 | `TTS_TIMEOUT_COLD_S` | `—` | Timeout for tts cold in seconds. |
 | `TTS_TIMEOUT_S` | `—` | Timeout for tts in seconds. |
 | `TTS_TIMEOUT_WARM_S` | `—` | Timeout for tts warm in seconds. |
@@ -399,7 +370,6 @@
 | `VISION_API_KEY` | `your_vision_api_key_here` | API key for Vision providers (Together.ai, Novita.ai) |
 | `VISION_ARTIFACTS_DIR` | `vision_data/artifacts` | Directory for generated artifacts (images, videos) |
 | `VISION_ARTIFACT_TTL_DAYS` | `7` | Artifact cache TTL in days |
-| `VISION_AUDIT_ENABLED` | `true` | Enable detailed audit logging for all Vision operations |
 | `VISION_AUTO_DISCOVERY` | `1` | VISION_FALLBACK_MODELS below is kept as the tail (last-resort) ladder. |
 | `VISION_BUDGET_DAILY_USD` | `5.00` | The most one person may spend on pictures per day, week and month, in USD |
 | `VISION_BUDGET_MONTHLY_USD` | `50.00` | Configuration for vision budget monthly usd. |
@@ -425,17 +395,13 @@
 | `VISION_DRY_RUN_MODE` | `false` | Enable dry run mode (no actual API calls, testing only) |
 | `VISION_EDIT_INTENT_KEYWORDS` | `—` | defaults (edit/remove/change/... plus "give him"/"make it"/... imperatives). |
 | `VISION_ENABLED` | `false` | Enable Vision generation features (text-to-image, image editing, video generation) |
-| `VISION_EPHEMERAL_RESPONSES` | `false` | Use ephemeral responses for slash commands (true/false) |
 | `VISION_FALLBACK_MODELS` | `moonshotai/kimi-vl-a3b-thinking:free,nvidia|nvidia/nemotron-3.5-super-vl-120b-a12b,nvidia|nvidia/nemotron-3-nano-omni-30b-a3b-reasoning` | Configuration for vision fallback models. |
 | `VISION_FALLBACK_TIMEOUTS` | `12.0,15.0,18.0` | VISION MODEL TIMEOUTS (seconds for each model above) |
-| `VISION_FORCE_OPENROUTER_THRESHOLD` | `—` | Configuration for vision force openrouter threshold. |
 | `VISION_IMAGE_FALLBACK_MODELS` | `"nvidia|black-forest-labs/flux.1-dev,nvidia|black-forest-labs/flux.2-klein-4b"` | and never respond, so it is deliberately not listed here. |
-| `VISION_INTENT_THRESHOLD` | `—` | Configuration for vision intent threshold. |
 | `VISION_JOBS_DIR` | `vision_data/jobs` | Directory for job state persistence |
 | `VISION_JOB_TIMEOUT_SECONDS` | `300` | Job timeout in seconds (5 minutes default) |
 | `VISION_LEDGER_FSYNC` | `false` | Configuration for vision ledger fsync. |
 | `VISION_LEDGER_PATH` | `vision_data/ledger.jsonl` | Path to budget and cost ledger file |
-| `VISION_LOG_LEVEL` | `INFO` | Log level for Vision system: DEBUG, INFO, WARNING, ERROR |
 | `VISION_MAX_ARTIFACT_SIZE_MB` | `50` | Maximum size per artifact in MB |
 | `VISION_MAX_CONCURRENT_JOBS` | `5` | Maximum concurrent Vision jobs across all users |
 | `VISION_MAX_TOTAL_ARTIFACTS_GB` | `5` | Maximum total artifacts storage in GB |
@@ -444,10 +410,7 @@
 | `VISION_ORCH_DEBUG` | `0` | Configuration for vision orch debug. |
 | `VISION_PER_ITEM_BUDGET` | `—` | Configuration for vision per item budget. |
 | `VISION_POLICY_PATH` | `configs/vision_policy.json` | Path to Vision safety policy configuration file |
-| `VISION_PROGRESS_UPDATE_INTERVAL_S` | `10` | Progress update interval for Discord messages in seconds |
-| `VISION_PROVIDER_MAX_RETRIES` | `2` | Maximum provider retry attempts |
 | `VISION_PROVIDER_QUOTA_COOLDOWN_S` | `—` | Configuration for vision provider quota cooldown s. |
-| `VISION_PROVIDER_RETRY_DELAY_MS` | `1000` | Base delay between retries in milliseconds |
 | `VISION_PROVIDER_TIMEOUT_MS` | `30000` | Provider API timeout in milliseconds |
 | `VISION_REPLY_IMAGE_FORCE_VL` | `—` | Configuration for vision reply image force vl. |
 | `VISION_T2I_ENABLED` | `—` | Enable or disable vision t2i. |
@@ -487,20 +450,11 @@
 | `WEBEX_TIER_D_TIMEOUT_S` | `90` | Timeout for webex tier d in seconds. |
 | `WEBEX_WAYBACK_TIMEOUT_S` | `10.0` | Timeout for webex wayback in seconds. |
 | `WEB_EXTRACT_TIMEOUT_S` | `30.0` | Timeout for web extract in seconds. |
-| `WHISPER_API_BASE` | `—` | API setting for whisper base. |
-| `WHISPER_API_KEY` | `—` | API setting for whisper key. |
-| `WHISPER_CPP_MODEL` | `ggml-medium.bin` | Configuration for whisper cpp model. |
-| `WHISPER_MODEL` | `whisper-1` | Configuration for whisper model. |
 | `WHISPER_MODEL_SIZE` | `base` | Configuration for whisper model size. |
 | `X_API_ALLOW_FALLBACK_ON_5XX` | `true` | Allow generic extraction fallback on 5xx/429 |
-| `X_API_AUTH_MODE` | `oauth2_app` | API setting for x auth mode. |
 | `X_API_BEARER_TOKEN` | `—` | API setting for x bearer token. |
-| `X_API_BREAKER_FAILURE_WINDOW` | `5` | API setting for x breaker failure window. |
-| `X_API_BREAKER_HALFOPEN_PROB` | `0.25` | API setting for x breaker halfopen prob. |
-| `X_API_BREAKER_OPEN_MS` | `15000` | API setting for x breaker open ms. |
 | `X_API_ENABLED` | `false` | Enable X API integration (requires bearer token) |
 | `X_API_REQUIRE_API_FOR_TWITTER` | `false` | If true, do not scrape/fallback when API fails (401/403/404/410) |
-| `X_API_RETRY_MAX_ATTEMPTS` | `5` | API setting for x retry max attempts. |
 | `X_API_ROUTE_PHOTOS_TO_VL` | `false` | Photo media routing to Vision-Language analysis (disabled by default) |
 | `X_API_TIMEOUT_MS` | `8000` | Timeout for x api in ms. |
 | `X_EXPANSIONS` | `author_id,attachments.media_keys,referenced_tweets.id,referenced_tweets.id.author_id` | Configuration for x expansions. |
@@ -511,7 +465,6 @@
 | `X_SYNDICATION_ENABLED` | `—` | Enable or disable x syndication. |
 | `X_SYNDICATION_VL_MAX_IMAGES` | `1` | Configuration for x syndication vl max images. |
 | `X_TWEET_FIELDS` | `id,text,created_at,author_id,public_metrics,possibly_sensitive,lang,attachments,entities,referenced_tweets,conversation_id` | Configuration for x tweet fields. |
-| `X_TWITTER_STT_PROBE_FIRST` | `true` | Fast probe: attempt STT on X URLs before API/syndication (helps video tweets route to STT) |
 | `X_USER_FIELDS` | `id,name,username,profile_image_url,verified,protected` | Configuration for x user fields. |
 | `YOUTUBE_TRANSCRIPT_PREFERRED_LANGS` | `—` | Configuration for youtube transcript preferred langs. |
 | `YTDLP_PROBE_CACHE_MAX_ENTRIES` | `—` | Configuration for ytdlp probe cache max entries. |
