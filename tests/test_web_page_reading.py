@@ -141,6 +141,29 @@ async def test_an_article_keeps_every_line(site, words: str) -> None:
     assert words in (await web.process_url(URL))["text"]
 
 
+async def test_an_article_is_read_for_a_search(site) -> None:
+    site(_html)
+    assert "hunt at dusk" in await web.read_article(URL, 5)
+
+
+@pytest.mark.parametrize("answer", [lambda _r: httpx.Response(404), _file(b"\x89PNG", "image/png"), _file(b"", "text/html")])
+async def test_no_article_is_no_error(site, answer) -> None:
+    site(answer)
+    assert await web.read_article(URL, 5) == ""
+
+
+async def test_a_cookie_question_is_not_the_page(site) -> None:
+    """Google sends every European visitor there first, and its text says nothing about the subject."""
+
+    def ask_first(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "example.com":
+            return httpx.Response(302, headers={"location": "https://consent.example.com/m?continue=x"})
+        return _html(request)
+
+    site(ask_first)
+    assert await web.read_article(URL, 5) == ""
+
+
 async def test_image_is_not_text(site) -> None:
     site(_file(b"\x89PNG", "image/png"))
     assert (await web.process_url(URL))["error"] == "unsupported_content_type"

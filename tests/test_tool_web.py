@@ -4,10 +4,19 @@ from __future__ import annotations
 
 from unittest.mock import AsyncMock, MagicMock
 
+import pytest
+
 from bot.search.types import SearchResult
 from bot.tools import ToolContext
-from bot.tools.builtins import web
+from bot.tools.builtins import web, web_sources
 from bot.tools.registry import execute_tool
+
+
+@pytest.fixture(autouse=True)
+def _no_network(monkeypatch):
+    """Every page and news site is empty, unless a test says otherwise."""
+    monkeypatch.setattr("bot.web.read_article", AsyncMock(return_value=""))
+    monkeypatch.setattr(web_sources, "_http", AsyncMock(return_value=None))
 
 
 def _ctx() -> ToolContext:
@@ -40,20 +49,13 @@ async def test_web_search_requires_query():
 
 
 async def test_web_search_no_results_is_not_an_error(monkeypatch):
-    from bot.tools.builtins import web_sources
-
     monkeypatch.setattr("bot.search.factory.get_search_provider", lambda: _provider([]))
-    monkeypatch.setattr(web, "_news_results", AsyncMock(return_value=[]))
-    monkeypatch.setattr(web_sources, "wikipedia_search", AsyncMock(return_value=[]))
     result = await execute_tool("web_search", {"query": "nothing"}, _ctx())
     assert result.ok and "No results" in result.content
 
 
 async def test_search_news_falls_back_to_guardian(monkeypatch):
     from bot.news.headlines import Headline
-    from bot.tools.builtins import web_sources
-
-    monkeypatch.setattr(web_sources, "google_news", AsyncMock(return_value=[]))
 
     fetch = AsyncMock(return_value=[Headline(title="Big story", url="https://g.com/a", published="2026-10-18T10:00Z")])
     monkeypatch.setattr("bot.news.headlines.fetch_headlines", fetch)
@@ -63,9 +65,6 @@ async def test_search_news_falls_back_to_guardian(monkeypatch):
 
 
 async def test_search_news_empty(monkeypatch):
-    from bot.tools.builtins import web_sources
-
-    monkeypatch.setattr(web_sources, "google_news", AsyncMock(return_value=[]))
     monkeypatch.setattr("bot.news.headlines.fetch_headlines", AsyncMock(return_value=[]))
     result = await execute_tool("search_news", {}, _ctx())
     assert result.ok and "web_search" in result.content

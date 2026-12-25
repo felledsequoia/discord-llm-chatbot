@@ -222,7 +222,7 @@ async def get_page(client: httpx.AsyncClient, url: str, timeout: float, browser:
     return await _get_page(client, url, browser, httpx.Timeout(timeout, read=timeout * 2 / 3))
 
 
-async def fetch_url_content(url: str, timeout: int = 15) -> tuple[bytes, str] | None:
+async def fetch_url_content(url: str, timeout: float = 15) -> tuple[bytes, str] | None:
     """Fetch a URL as (body, content type), or None. Never raises.
 
     Every address is checked before it is contacted, redirect targets included. [SFT]
@@ -237,6 +237,9 @@ async def fetch_url_content(url: str, timeout: int = 15) -> tuple[bytes, str] | 
     try:
         async with httpx.AsyncClient(headers=headers, cookies=_CONSENT_COOKIES, follow_redirects=True, event_hooks=GUARD_HOOKS) as client:
             page = await get_page(client, url, timeout)
+            if (urlparse(page.url).hostname or "").startswith("consent."):
+                logging.info(f"{url} only shows a cookie question.")
+                return None
             logging.info(f"Successfully fetched {url} with httpx.")
             return page.body, page.content_type
     except UrlSafetyError as exc:
@@ -456,6 +459,12 @@ def _read_page(body: bytes, content_type: str, url: str) -> dict[str, Any]:
         text = decode_page(body, content_type).strip()[:MAX_TEXT_CHARS]
         return {"text": text, "complete": True} if text else {"error": "empty_file"}
     return {"error": "unsupported_content_type"}
+
+
+async def read_article(url: str, timeout: float) -> str:
+    """The main text of a web page; "" when it has none, or none in *timeout* seconds. Never raises. [REH]"""
+    fetched = await fetch_url_content(url, timeout)
+    return (await asyncio.to_thread(_read_page, *fetched, url)).get("text") or "" if fetched else ""
 
 
 async def _read_pdf(body: bytes) -> dict[str, Any]:

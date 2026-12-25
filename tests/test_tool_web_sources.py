@@ -1,4 +1,4 @@
-"""Keyless search fallbacks: DDG, then Wikipedia with Google News, then camofox Google [REH][IV]."""
+"""Keyless search fallbacks: DDG, then Wikipedia with the news, then camofox Google [REH][IV]."""
 
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ from datetime import UTC, datetime
 from json import dumps
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
+from urllib.parse import quote
 
 import httpx
 import pytest
@@ -39,7 +40,7 @@ def test_parse_news_rss_dates_sources_and_cdata():
     assert items[0].title == "New offer brings together Nintendo Switch 2 and Super Mario Galaxy 2"
     assert items[0].source == "Nintendo" and items[0].published == datetime(2026, 4, 6, 7, tzinfo=UTC)
     assert items[1].title == "Galaxy 2 review & more" and items[1].published is None
-    assert "Nintendo, published 06 Apr 2026" in src.render_news(items)
+    assert src.news_as_results(items)[0].title.endswith("Super Mario Galaxy 2 (Nintendo, published 06 Apr 2026)")
 
 
 # -- Google through the browser -------------------------------------------------
@@ -144,6 +145,7 @@ def _patch_sources(monkeypatch, ddg=(), google=(), news=(), wiki=()):
 
         return run
 
+    monkeypatch.setattr("bot.web.read_article", AsyncMock(return_value=""))
     monkeypatch.setattr(web, "_ddg", track("ddg", ddg))
     monkeypatch.setattr(src, "camofox_google", track("google", google))
     monkeypatch.setattr(web, "_news_results", track("news", news))
@@ -166,11 +168,11 @@ async def test_refused_ddg_is_answered_by_wikipedia_and_news_without_google(monk
     order = _patch_sources(monkeypatch, google=[R], news=[NEWS_HIT], wiki=[WIKI_HIT])
     result = await execute_tool("web_search", {"query": "q"}, ToolContext(config={}))
     assert sorted(order) == ["ddg", "news", "wiki"]
-    assert "web search (wikipedia and google news)" in result.content
-    assert result.content.index("1. Article") < result.content.index("2. Headline")
+    assert "web search (news and wikipedia)" in result.content
+    assert result.content.index("1. Headline") < result.content.index("2. Article")
 
 
-@pytest.mark.parametrize(("found", "source"), [({"wiki": [WIKI_HIT]}, "wikipedia"), ({"news": [NEWS_HIT]}, "google news")])
+@pytest.mark.parametrize(("found", "source"), [({"wiki": [WIKI_HIT]}, "wikipedia"), ({"news": [NEWS_HIT]}, "news")])
 async def test_one_source_with_results_is_enough(monkeypatch, found, source):
     order = _patch_sources(monkeypatch, google=[R], **found)
     result = await execute_tool("web_search", {"query": "q"}, ToolContext(config={}))
@@ -191,7 +193,7 @@ async def test_wikipedia_and_news_are_asked_at_the_same_time(monkeypatch):
     monkeypatch.setattr(src, "wikipedia_search", meet)
     monkeypatch.setattr(web, "_news_results", meet)
     result = await execute_tool("web_search", {"query": "q"}, ToolContext(config={}))
-    assert result.ok and "web search (wikipedia and google news)" in result.content
+    assert result.ok and "web search (news and wikipedia)" in result.content
 
 
 async def test_google_is_asked_last_when_nobody_else_has_anything(monkeypatch):
@@ -210,25 +212,95 @@ async def test_all_sources_empty_says_so(monkeypatch):
 # -- search_news / lookup_wikipedia --------------------------------------------
 
 
-async def test_search_news_uses_google_news_first(monkeypatch):
-    items = src.parse_news_rss(RSS, 5)
-    gnews = AsyncMock(return_value=items)
-    guardian = AsyncMock()
-    monkeypatch.setattr(src, "google_news", gnews)
+def _bing_item(title, day, summary="", link="https://paper.example/story"):
+    wrapped = f"http://www.bing.com/news/apiclick.aspx?ref=FexRss&amp;aid=&amp;url={quote(link, safe='')}&amp;c=123"
+    return f"<item><title>{title}</title><link>{wrapped}</link><description>{summary}</description><pubDate>{day} Dec 2026 08:00:00 GMT</pubDate><News:Source>Paper</News:Source></item>"
+
+
+@pytest.fixture
+def news(monkeypatch):
+    """The news sites answer with these feeds; the pages behind the links stay closed. Returns the requests."""
+    asked: list[tuple[str, dict]] = []
+
+    def install(bing: str = "", google: str = "", bing_recent: str | None = None) -> list[tuple[str, dict]]:
+        async def http(_method, url, _total_s=8.0, **kwargs):
+            asked.append((url, kwargs["params"]))
+            feed = google if url != src.BING_NEWS_URL else bing_recent if "qft" in kwargs["params"] and bing_recent is not None else bing
+            return SimpleNamespace(text=f"<rss><channel>{feed}</channel></rss>")
+
+        monkeypatch.setattr(src, "_http", http)
+        monkeypatch.setattr("bot.web.read_article", AsyncMock(return_value=""))
+        return asked
+
+    return install
+
+
+async def _news(**arguments):
+    result = await execute_tool("search_news", arguments, ToolContext(config={}))
+    assert result.ok
+    return result.content
+
+
+async def test_news_have_the_articles_own_link_a_date_and_a_summary(news):
+    news(_bing_item("Verstappen wins in Abu Dhabi", "Sun, 06", "He beat Piastri by 1.6 seconds.", "https://paper.example/f1?id=1&page=2"))
+    content = await _news(topic="verstappen abu dhabi")
+    assert "Verstappen wins in Abu Dhabi (Paper, published 06 Dec 2026) -- https://paper.example/f1?id=1&page=2" in content
+    assert "by 1.6 seconds" in content
+
+
+async def test_news_about_something_else_are_left_out(news):
+    """Bing fills its list with whatever shares one word with the question."""
+    news(_bing_item("Horse wins Dubai race", "Tue, 22") + "".join(_bing_item(f"F1 race: Verstappen wins again {n}", f"Sun, 0{n}") for n in range(1, 4)))
+    content = await _news(topic="F1 race winner Verstappen")
+    assert "Horse" not in content and content.count("Verstappen wins again") == 3
+
+
+async def test_best_match_first_and_then_the_newest(news):
+    news(_bing_item("Zelda film rumour", "Tue, 01") + _bing_item("Zelda film cast", "Wed, 23") + _bing_item("Zelda film release date", "Wed, 02"))
+    content = await _news(topic="zelda film release")
+    assert content.index("release date") < content.index("cast") < content.index("rumour")
+
+
+async def test_older_news_fill_up_what_the_last_days_lack(news):
+    older = "".join(_bing_item(f"Race result {n}", "Sun, 06") for n in range(3))
+    asked = news(older, bing_recent=_bing_item("Race result today", "Thu, 24"))
+    content = await _news(topic="race result", days=2)
+    assert content.index("Race result today") < content.index("Race result 0")
+    assert [params.get("qft") for _, params in asked] == [None, 'interval="8"']
+
+
+async def test_google_news_only_help_out_when_bing_has_little(news):
+    google = RSS.split("<channel>")[1].split("</channel>")[0]
+    asked = news(_bing_item("Galaxy 2 on Switch 2", "Wed, 23"), google)
+    content = await _news(topic="galaxy 2 switch 2")
+    assert content.index("Galaxy 2 on Switch 2") < content.index("New offer brings together")
+    assert [url for url, _ in asked] == [src.BING_NEWS_URL, src.GOOGLE_NEWS_RSS_URL]
+
+    asked.clear()
+    news("".join(_bing_item(f"Galaxy 2 on Switch 2, part {n}", "Wed, 23") for n in range(src.ENOUGH_NEWS)), google)
+    await _news(topic="galaxy 2 switch 2")
+    assert [url for url, _ in asked] == [src.BING_NEWS_URL]
+
+
+async def test_news_subject_may_come_as_query(news):
+    """Written like that, the question used to be answered with the day's top stories."""
+    asked = news(_bing_item("Knicks win", "Wed, 23"))
+    assert "Knicks win" in await _news(query="knicks")
+    assert asked[0][1]["q"] == "knicks"
+
+
+async def test_top_stories_come_from_google_news(news):
+    asked = news(google=RSS)
+    assert "news search: top stories" in await _news()
+    assert len(asked) == 1 and "q" not in asked[0][1]
+
+
+async def test_guardian_is_asked_when_nobody_else_has_news(news, monkeypatch):
+    news()
+    guardian = AsyncMock(return_value=[])
     monkeypatch.setattr("bot.news.headlines.fetch_headlines", guardian)
-    result = await execute_tool("search_news", {"topic": "galaxy 2 switch 2", "days": 3}, ToolContext(config={}))
-    assert "published 06 Apr 2026" in result.content
-    assert gnews.await_args.kwargs["days"] == 3
-    guardian.assert_not_awaited()
-
-
-async def test_search_news_widens_window_then_falls_back_to_guardian(monkeypatch):
-    gnews = AsyncMock(return_value=[])
-    monkeypatch.setattr(src, "google_news", gnews)
-    monkeypatch.setattr("bot.news.headlines.fetch_headlines", AsyncMock(return_value=[]))
-    result = await execute_tool("search_news", {"topic": "obscure"}, ToolContext(config={}))
-    assert gnews.await_count == 2 and gnews.await_args_list[1].kwargs.get("days") is None
-    assert "No news articles found" in result.content
+    assert "No news articles found" in await _news(topic="obscure")
+    guardian.assert_awaited_once()
 
 
 async def test_lookup_wikipedia(monkeypatch):
