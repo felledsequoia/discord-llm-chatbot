@@ -533,10 +533,9 @@ class TaskManager:
     async def _start_vision_discovery(self) -> None:
         """Start the OpenRouter free vision-model discovery refresh loop. [REH]"""
         try:
-            from bot.vision.free_model_discovery import refresh_and_apply, start_discovery_refresh
+            from bot.vision.free_model_discovery import start_discovery_refresh
 
-            # Prime once now so the ladder is correct before the first image arrives.
-            await refresh_and_apply()
+            # Refreshes at once, in the background; until then the ladder holds the cached models. [PA]
             await start_discovery_refresh()
         except Exception as e:
             logger.error(f"Error starting vision model discovery: {e}", exc_info=True)
@@ -544,10 +543,9 @@ class TaskManager:
     async def _start_text_discovery(self) -> None:
         """Start the OpenRouter free text-model discovery refresh loop. [REH]"""
         try:
-            from bot.vision.free_text_discovery import refresh_and_apply, start_discovery_refresh
+            from bot.vision.free_text_discovery import start_discovery_refresh
 
-            # Prime once now so the ladder is correct before the first text call.
-            await refresh_and_apply()
+            # Refreshes at once, in the background; until then the ladder holds the cached models. [PA]
             await start_discovery_refresh()
         except Exception as e:
             logger.error(f"Error starting text model discovery: {e}", exc_info=True)
