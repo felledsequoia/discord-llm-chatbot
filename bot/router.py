@@ -34,6 +34,7 @@ from typing import (
 from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
 import discord
+from httpx import RequestError
 from discord import DMChannel, Message
 
 from .action import BotAction
@@ -99,7 +100,6 @@ from .router_components import (
     classify_stt_error_reason,
     classify_syndication_cache_hit,
     collect_x_candidate_urls,
-    compose_x_tweet_with_visual_facts,
     EDIT_FLAGS_HELP_TEXT,
     EditIntentResult,
     existing_url_payloads,
@@ -140,6 +140,8 @@ from .router_components import (
     is_twitter_url,
     load_router_runtime_compat,
     mentions_bot,
+    fxtwitter_gone_reason,
+    normalize_x_article,
     normalize_x_url,
     parse_dot_edit_command,
     parse_edit_flags,
@@ -166,7 +168,7 @@ from .search.factory import get_search_provider
 from .search.types import SafeSearch, SearchCategory, SearchQueryParams, SearchResult
 from .see import see_infer
 from .server_features import is_server_feature_enabled
-from .threads.x_thread_unroll import unroll_author_thread
+from .threads.x_thread import DEFAULT_MAX_CHARS, DEFAULT_MAX_POSTS, Thread, render_thread, thread_from_fx
 from .tts.state import apply_tts_preference
 from .router_components.ai_check_intent import is_ai_check_question
 from .router_components.say_command import parse_say_command
@@ -201,6 +203,7 @@ _DEFAULT_VIDEO_SPEEDUP = 1.5
 
 X_STT_MIN_TIMEOUT_S = 120.0
 X_TEXT_TIMEOUT_S = 8.0  # tweet text fetch for the video route
+X_POST_TIMEOUT_S = 5.0  # fxtwitter needs about 3.2 s for an X Article it has not cached
 X_STT_PADDING_S = 45.0
 X_STT_MAX_TIMEOUT_S = 900.0
 # Backstop allowance for the download stages, which bound themselves (yt-dlp
@@ -636,51 +639,47 @@ class Router:
             extract_primary_tweet_id=self._extract_primary_tweet_id,
         )
 
-    def _compose_x_tweet_with_visual_facts(
-        self,
-        *,
-        user_text: str | None,
-        tweet_caption: str | None,
-        vl_notes: str | None,
-    ) -> str:
-        return compose_x_tweet_with_visual_facts(
-            user_text=user_text,
-            tweet_caption=tweet_caption,
-            vl_notes=vl_notes,
-        )
-
     async def _x_tweet_data_for(self, url: str) -> dict[str, Any] | None:
-        """Tweet text (+ quoted text) for the video route, bounded. [REH]
+        """The post behind a video, for its words, quote and thread; bounded. [REH]
 
         The video route passed no tweet text, so a reaction GIF/clip's (often silent
-        or misheard) transcript was all the model saw (2026-10-25). Syndication
-        first (cached), then FxTwitter; None when both fail.
+        or misheard) transcript was all the model saw (2026-10-25). None when no
+        source has it.
         """
         tweet_id = XApiClient.extract_tweet_id(str(url or ""))
         if not tweet_id:
             return None
         with suppress(Exception):
             syn = await asyncio.wait_for(self._get_tweet_via_syndication(tweet_id), timeout=X_TEXT_TIMEOUT_S)
-            if isinstance(syn, dict) and (syn.get("text") or syn.get("full_text")):
+            if isinstance(syn, dict):
                 full = self._extract_syndication_text(syn)
                 if full:
                     syn = {**syn, "text": full, "full_text": full}
                 quoted = syn.get("quoted_tweet") if isinstance(syn.get("quoted_tweet"), dict) else None
                 return {**syn, "quoted_status": quoted} if quoted and "quoted_status" not in syn else syn
-        try:
-            import aiohttp
+        return None
 
-            timeout = aiohttp.ClientTimeout(total=X_TEXT_TIMEOUT_S)
-            async with aiohttp.ClientSession(timeout=timeout) as session, session.get(f"https://api.fxtwitter.com/status/{tweet_id}") as resp:
-                payload = await resp.json(content_type=None) if resp.status == 200 else {}
-        except Exception as exc:  # noqa: BLE001 - optional context
-            self.logger.debug(f"x.tweet_text.failed id={tweet_id} error={exc}")
+    async def _hear_x_video(self, url: str) -> dict[str, Any]:
+        """The transcript of a post's video. A silent one is an answer, not a failure. [REH]"""
+        try:
+            return await hear_infer_from_url(url)
+        except NoAudioStreamError:
+            return {"transcription": "", "error": "no_audio"}
+
+    async def _answer_without_x_video(self, url: str, reason: str, user_text: str, context: str, message: Message, notes: str | None = None) -> BotAction | None:
+        """Answer from the post's words and thread when its video gave none. [REH]
+
+        A failed transcription used to end in a warning although the post had words
+        (2 of 9 live). None when the post has none, so the warning is all there is.
+        """
+        post = await self._x_tweet_data_for(url) or {}
+        stt_res = build_x_video_stt_error_result_payload(url=url, stt_error=reason)
+        words = self._format_x_tweet_with_transcription(base_text=None, url=url, stt_res=stt_res, tweet_data=post)
+        shown = self._with_x_thread(words, post.get("thread"))
+        if not shown.strip():
             return None
-        tweet = payload.get("tweet") if isinstance(payload, dict) else None
-        if not isinstance(tweet, dict) or not tweet.get("text"):
-            return None
-        quote = tweet.get("quote") if isinstance(tweet.get("quote"), dict) else {}
-        return {"text": tweet["text"], "quoted_status": {"text": quote.get("text") or ""}}
+        content = with_reply_note(shown, strip_urls(user_text), include_user_text=True)
+        return await self._flow_process_text(content=content, context=context, message=message, perception_notes=notes)
 
     async def _resolve_x_base_text_for_url(self, url: str) -> str | None:
         """Resolve canonical tweet base text via API-first, then syndication fallback."""
@@ -801,6 +800,7 @@ class Router:
         stt_error: str | None,
         base_text: str | None = None,
         tweet_text: str | None = None,
+        tweet_data: dict[str, Any] | None = None,
     ) -> str:
         """Format video STT failure while preserving video modality context."""
         safe_base_text = resolve_video_stt_error_base_text(
@@ -815,6 +815,7 @@ class Router:
             base_text=safe_base_text,
             url=url,
             stt_res=stt_error_result,
+            tweet_data=tweet_data,
         )
 
     def _format_x_video_stt_probe_result(
@@ -828,12 +829,17 @@ class Router:
         emit_fail_event: bool = False,
         fail_media_kind: str = "video",
         msg_id: int | None = None,
+        tweet_data: dict[str, Any] | None = None,
     ) -> str:
-        """Format STT probe result for video routes, preserving video context on failure."""
+        """Format STT probe result for video routes, preserving video context on failure.
+
+        ``tweet_data`` brings the quoted post along; ``base_text`` holds only the caption.
+        """
         formatted = self._format_x_transcription_if_present(
             base_text=base_text,
             url=url,
             stt_res=stt_res,
+            tweet_data=tweet_data,
         )
         if formatted:
             return formatted
@@ -845,9 +851,10 @@ class Router:
             )
         return self._format_x_video_stt_error_result(
             url=url,
-            stt_error=stt_err,
+            stt_error=stt_err or (stt_res or {}).get("error"),
             base_text=base_text,
             tweet_text=tweet_text,
+            tweet_data=tweet_data,
         )
 
     async def _format_x_with_resolved_base_text(self, *, url: str, stt_res: Any) -> str:
@@ -975,6 +982,7 @@ class Router:
         base_text: str,
         url: str,
         stt_res: Any,
+        tweet_data: dict[str, Any] | None = None,
     ) -> str | None:
         """Format X transcription output only when STT contains transcription text."""
         if not self._stt_result_has_transcription(stt_res):
@@ -983,6 +991,7 @@ class Router:
             base_text=base_text,
             url=url,
             stt_res=stt_res,
+            tweet_data=tweet_data,
         )
 
     async def _maybe_hydrate_syndication_payload(
@@ -993,7 +1002,7 @@ class Router:
         allow_tco_pointer: bool = False,
     ) -> Any:
         """Hydrate syndication payload when tweet id and dict payload are available."""
-        if not tweet_id or not isinstance(payload, dict):
+        if not tweet_id or not isinstance(payload, dict) or payload.get("fx_complete"):
             return payload
         return await self._hydrate_syndication_article_if_needed(
             tweet_id,
@@ -1024,6 +1033,82 @@ class Router:
         except Exception as exc:  # noqa: BLE001
             logger.debug(f"Failed to hydrate syndication payload: {exc}")
         return fallback_text
+
+    async def _post_from_fxtwitter(self, tweet_id: str) -> dict[str, Any] | None:
+        """The whole post and its thread from one fxtwitter request. [REH][PA]
+
+        ``{"gone": reason}`` for a post nobody can read, None for a reply that makes
+        no sense. Raises httpx.RequestError when fxtwitter does not answer.
+        """
+        config = RequestConfig(connect_timeout=3.0, read_timeout=X_POST_TIMEOUT_S, total_timeout=X_POST_TIMEOUT_S, max_retries=0)
+        try:
+            http_client = await get_http_client()
+            resp = await http_client.get(f"https://api.fxtwitter.com/2/thread/{tweet_id}", config=config)
+            payload = resp.json()
+            if gone := fxtwitter_gone_reason(payload):
+                self.logger.info(f"x.post.gone | tweet_id={tweet_id} reason={gone}")
+                return {"gone": gone}
+            data = syndication_payload_from_fxtwitter(payload)
+            thread = thread_from_fx(payload, max_posts=int(self.config.get("TWITTER_UNROLL_MAX_TWEETS", DEFAULT_MAX_POSTS)))
+        except RequestError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - the CDN path takes over
+            self.logger.info(f"x.post.failed | tweet_id={tweet_id} error={type(exc).__name__}: {exc}")
+            return None
+        if data is None:
+            self.logger.info(f"x.post.empty | tweet_id={tweet_id} status={resp.status_code}")
+            return None
+        if thread is not None and self.config.get("TWITTER_UNROLL_ENABLED", False):
+            data["thread"] = thread
+        self.logger.info(f"x.post.ok | tweet_id={tweet_id} chars={len(data['text'])} posts={len(thread.posts) if thread else 1} article={'article' in data}")
+        return data
+
+    async def _tweet_from_cdn(self, tweet_id: str, usable: Callable[[Any], bool]) -> dict[str, Any] | None:
+        """The tweet from X's syndication CDN, or at least its text from X's oEmbed. [REH]
+
+        Stands in for fxtwitter. The CDN has refused every tweet since 2026-12-19, so
+        oEmbed must not depend on its answer. Returns {} when neither has the tweet,
+        None after a network error (noted, so the id cools down).
+        """
+        http_client = await get_http_client()
+        base, headers, params_variants = build_syndication_fetch_plan(tweet_id)
+        data, error = None, None
+        try:
+            for endpoint, params in params_variants:
+                self._metric_inc("x.syndication.fetch", build_syndication_fetch_metric_payload(endpoint))
+                resp = await http_client.get(build_syndication_endpoint_url(base, endpoint), headers=headers, params=params)
+                if resp.status_code != 200:
+                    self.logger.info(
+                        "Syndication non-200",
+                        extra=build_syndication_non_200_log_payload(tweet_id=tweet_id, status=resp.status_code, endpoint=endpoint),
+                    )
+                    self._metric_inc("x.syndication.non_200", build_syndication_non_200_metric_payload(status=resp.status_code, endpoint=endpoint))
+                    continue
+                try:
+                    data = resp.json()
+                except Exception:  # noqa: BLE001
+                    self._metric_inc("x.syndication.invalid_json", build_syndication_fetch_metric_payload(endpoint))
+                    continue
+                if usable(data):
+                    return data
+        except Exception as exc:  # noqa: BLE001
+            error = exc
+
+        oembed_url, oembed_variants = build_syndication_oembed_fallback_plan(tweet_id)
+        for endpoint, params in oembed_variants:
+            try:
+                self._metric_inc("x.syndication.fetch", build_syndication_fetch_metric_payload(endpoint))
+                if found := extract_oembed_payload_from_response(await http_client.get(oembed_url, headers=headers, params=params)):
+                    return found
+            except Exception as exc:  # noqa: BLE001
+                logger.debug(f"oEmbed fetch failed: {exc}")
+
+        if error is not None:
+            self.logger.info("Syndication fetch failed", extra=build_syndication_fetch_failed_payload(tweet_id=tweet_id, error=str(error)))
+            self._note_syndication_error(tweet_id, time.time())
+            self._metric_inc("x.syndication.error", None)
+            return None
+        return data or {}
 
     async def _syndication_from_fxtwitter(self, tweet_id: str) -> dict[str, Any] | None:
         """Whole-tweet fallback when every syndication endpoint fails. Never raises. [REH]
@@ -1249,9 +1334,11 @@ class Router:
             self._syn_error_until.clear()
 
     async def _get_tweet_via_syndication(self, tweet_id: str) -> dict[str, Any] | None:
-        """Fetch tweet via X/Twitter syndication CDN with TTL cache and per-ID concurrency.
-        Endpoint shape: https://cdn.syndication.twimg.com/widgets/tweet?id={id}
-        Returns parsed JSON dict on success or None on failure. [PA][REH].
+        """The post in syndication shape, with TTL cache and one fetch per id at a time.
+
+        Fxtwitter first: one request holds the text, media, quote, article and thread.
+        The syndication CDN and its gap-filling lookups run only when that fails.
+        Returns None on failure. [PA][REH]
         """
         if not tweet_id:
             return None
@@ -1288,8 +1375,6 @@ class Router:
                         self._metric_inc("x.syndication.cache_hit_locked", None)
                         return cached.get("data")
 
-                base, headers, params_variants = build_syndication_fetch_plan(tweet_id)
-                data = None
                 media_hint_keys = syndication_media_hint_keys()
 
                 def _has_usable_payload(node: Any) -> bool:
@@ -1299,81 +1384,21 @@ class Router:
                         media_hint_keys=media_hint_keys,
                     )
 
+                fx_answers = True
                 try:
-                    http_client = await get_http_client()
-                    for endpoint, params in params_variants:
-                        url = build_syndication_endpoint_url(base, endpoint)
-                        self._metric_inc(
-                            "x.syndication.fetch",
-                            build_syndication_fetch_metric_payload(endpoint),
-                        )
-                        resp = await http_client.get(url, headers=headers, params=params)
-                        if resp.status_code != 200:
-                            self.logger.info(
-                                "Syndication non-200",
-                                extra=build_syndication_non_200_log_payload(
-                                    tweet_id=tweet_id,
-                                    status=resp.status_code,
-                                    endpoint=endpoint,
-                                ),
-                            )
-                            self._metric_inc(
-                                "x.syndication.non_200",
-                                build_syndication_non_200_metric_payload(
-                                    status=resp.status_code,
-                                    endpoint=endpoint,
-                                ),
-                            )
-                            continue
-                        try:
-                            data = resp.json()
-                        except Exception:  # noqa: BLE001
-                            self._metric_inc(
-                                "x.syndication.invalid_json",
-                                build_syndication_fetch_metric_payload(endpoint),
-                            )
-                            continue
-                        # If the JSON lacks usable text, try oEmbed fallbacks before moving on
-                        if not _has_usable_payload(data):
-                            oembed_url, oembed_fallbacks = build_syndication_oembed_fallback_plan(tweet_id)
-                            for (
-                                metric_endpoint,
-                                oembed_params,
-                            ) in oembed_fallbacks:
-                                if _has_usable_payload(data):
-                                    break
-                                try:
-                                    self._metric_inc(
-                                        "x.syndication.fetch",
-                                        build_syndication_fetch_metric_payload(metric_endpoint),
-                                    )
-                                    resp_oe = await http_client.get(
-                                        oembed_url,
-                                        headers=headers,
-                                        params=oembed_params,
-                                    )
-                                    oembed_data = extract_oembed_payload_from_response(resp_oe)
-                                    if oembed_data:
-                                        data = oembed_data
-                                except Exception as exc:  # noqa: BLE001
-                                    logger.debug(f"oEmbed fetch failed: {exc}")
-                        # Break when we have usable data; otherwise continue to next variant
-                        if _has_usable_payload(data):
-                            break
-                except Exception as e:  # noqa: BLE001
-                    self.logger.info(
-                        "Syndication fetch failed",
-                        extra=build_syndication_fetch_failed_payload(
-                            tweet_id=tweet_id,
-                            error=str(e),
-                        ),
-                    )
-                    self._note_syndication_error(tweet_id, time.time())
-                    self._metric_inc("x.syndication.error", None)
+                    data = await self._post_from_fxtwitter(tweet_id)
+                except RequestError as exc:
+                    self.logger.info(f"x.post.no_answer | tweet_id={tweet_id} error={type(exc).__name__}: {exc}")
+                    data, fx_answers = None, False
+                if data and data.get("gone"):
+                    self._syn_cache[tweet_id] = {**build_syndication_negative_cache_entry(time.time()), "gone": data["gone"]}
                     return None
-
-                if not _has_usable_payload(data):
-                    data = await self._syndication_from_fxtwitter(tweet_id) or data
+                if data is None:
+                    data = await self._tweet_from_cdn(tweet_id, _has_usable_payload)
+                    if data is None:
+                        return None
+                    if fx_answers and not _has_usable_payload(data):
+                        data = await self._syndication_from_fxtwitter(tweet_id) or data
 
                 # Minimal validation: require text field
                 if not _has_usable_payload(data):
@@ -1396,8 +1421,9 @@ class Router:
                 # returns text/user-only payloads for tweets that DO have media,
                 # silently degrading them to text flow ("photos=0"). Backfill
                 # photos/video from the fxtwitter API before caching. [REH]
-                data = await self._hydrate_media_from_fxtwitter(tweet_id, data)
-                data = await self._hydrate_long_text_from_fxtwitter(tweet_id, data)
+                if fx_answers and not data.get("fx_complete"):
+                    data = await self._hydrate_media_from_fxtwitter(tweet_id, data)
+                    data = await self._hydrate_long_text_from_fxtwitter(tweet_id, data)
 
                 # Cache and return
                 self._syn_cache[tweet_id] = build_syndication_cache_entry(
@@ -1989,6 +2015,26 @@ class Router:
     def _is_tweet_media_url(url: str) -> bool:
         return is_tweet_media_url(url)
 
+    async def _x_media_from_post(self, urls: list[str]) -> dict[str, Any] | None:
+        """What the first linked post shows, from the request its text comes from too. [PA]
+
+        None when fxtwitter did not supply the post; its mirrors are asked then.
+        """
+        tweet_id = next((i for url in urls if (i := self._parse_twitter_status_id(url))), None)
+        if not tweet_id:
+            return None
+        post = await self._get_tweet_via_syndication(tweet_id)
+        if post is None and (self._syn_cache.get(tweet_id) or {}).get("gone"):
+            post = {"fx_complete": True}  # nobody can read it, so nobody has its media
+        if not (post and post.get("fx_complete")):
+            return None
+        for node in (post, post.get("quoted_tweet") or {}):
+            videos = [v["src"] for v in (node.get("video") or {}).get("variants") or []]
+            photos = [photo["url"] for photo in node.get("photos") or []]
+            if videos or photos:
+                return {"kind": "video" if videos else "image", "url": (videos or photos)[0], "images": photos, "src": "post"}
+        return {"kind": "unknown", "src": "post"}
+
     async def _resolve_x_media(
         self,
         urls: list[str],
@@ -2002,6 +2048,8 @@ class Router:
         - duration: seconds or None.
         """
         clean = [self._canonicalize_x_url(u) for u in urls or []]
+        if (known := await self._x_media_from_post(clean)) is not None:
+            return known
         frontend_hints = frontend_hints or {}
         primary_hints = primary_hints or {}
         http = None
@@ -2345,35 +2393,7 @@ class Router:
             if not isinstance(article, dict) or not article:
                 return None
 
-            normalized: dict[str, Any] = {}
-            article_id = str(article.get("id") or "").strip()
-            title = str(article.get("title") or "").strip()
-            preview_text = str(article.get("preview_text") or "").strip()
-            content = article.get("content") or {}
-            blocks = content.get("blocks") if isinstance(content, dict) else []
-            kept_blocks: list[dict[str, Any]] = []
-            if isinstance(blocks, list):
-                for block in blocks:
-                    if not isinstance(block, dict):
-                        continue
-                    btxt = str(block.get("text") or "").strip()
-                    if not btxt:
-                        continue
-                    kept_blocks.append({"text": btxt, "type": block.get("type")})
-
-            if article_id:
-                normalized["id"] = article_id
-                normalized["url"] = f"https://x.com/i/article/{article_id}"
-            if title:
-                normalized["title"] = title
-            if preview_text:
-                normalized["preview_text"] = preview_text
-            if kept_blocks:
-                normalized["content"] = {"blocks": kept_blocks}
-
-            if not (normalized.get("title") or normalized.get("preview_text") or kept_blocks):
-                return None
-            return normalized
+            return normalize_x_article(article)
         except Exception as e:  # noqa: BLE001
             self.logger.debug(f"x.article.resolve.failed id={status_id} err={e}")
             return None
@@ -4246,7 +4266,8 @@ class Router:
                         layer, x_urls = await self._gather_prioritized_x_urls(scope_case, message, reply_target)
                     except Exception:  # noqa: BLE001
                         layer, x_urls = "none", []
-                    if x_urls and not parsed_command:
+                    # This path answers about one post. The normal one reads each link of a message.
+                    if x_urls and not parsed_command and (len(x_urls) == 1 or layer == "tail"):
                         self.logger.info(
                             f"route.media: x/twitter url(s)={len(x_urls)} layer={layer}",
                             extra={
@@ -4293,7 +4314,7 @@ class Router:
                                     frontend_hints=frontend_hints,
                                     primary_hints=primary_hints,
                                 ),
-                                timeout=self._x_syn_timeout_s,
+                                timeout=X_POST_TIMEOUT_S + self._x_syn_timeout_s,
                             )
                         except Exception as e:  # noqa: BLE001
                             resolved = {"kind": "unknown", "reason": f"exception:{e}"}
@@ -4329,12 +4350,14 @@ class Router:
 
                         url_for_stt = (resolved or {}).get("url") or base_context_url
                         final_kind = kind
-                        if url_for_stt and kind == "video":
+                        # The post names its own media; only a mirror's guess needs checking.
+                        guessed = (resolved or {}).get("src") != "post"
+                        if guessed and url_for_stt and kind == "video":
                             verify_kind, verify_ct = await self._verify_media_kind(url_for_stt, default="video")
                             self._log_media_kind_checked(url_for_stt, verify_ct, verify_kind or "video")
                             if verify_kind == "image":
                                 final_kind = "image"
-                        elif kind == "image":
+                        elif guessed and kind == "image":
                             images_probe = (resolved or {}).get("images") or []
                             if images_probe:
                                 verify_kind, verify_ct = await self._verify_media_kind(images_probe[0], default="image")
@@ -4452,10 +4475,11 @@ class Router:
                                 # Persist the derived understanding (tweet text +
                                 # transcript) onto the stored turn so later
                                 # turns can refer back to this video. [REH]
+                                shown = self._with_x_thread(formatted, (tweet_data or {}).get("thread"))
                                 with suppress(Exception):
                                     await self._record_turn_derived(
                                         message,
-                                        [build_note("x_video", url_for_stt, formatted)],
+                                        [build_note("x_video", url_for_stt, shown)],
                                     )
                                 # Stitched context: transcript (audio) + VL still (visual) [PA]
                                 visual_notes = await self._maybe_video_still_notes(stt_res, message)
@@ -4471,7 +4495,7 @@ class Router:
                                 # The transcript bundle holds only the tweet, so pass the
                                 # user's own words along with it. [REH]
                                 return await self._flow_process_text(
-                                    content=with_reply_note(formatted, strip_urls(clean_content), include_user_text=True),
+                                    content=with_reply_note(shown, strip_urls(clean_content), include_user_text=True),
                                     context=context_str,
                                     message=message,
                                     perception_notes=visual_notes,
@@ -4490,6 +4514,8 @@ class Router:
                                             "msg_id": message.id,
                                         },
                                     )
+                                if reply := await self._answer_without_x_video(base_context_url, "timeout", clean_content, context_str, message):
+                                    return reply
                                 return BotAction(
                                     content=("⚠️ I couldn't transcribe this video before timing out. Please try again or use a shorter clip."),
                                     error=True,
@@ -4522,6 +4548,8 @@ class Router:
                                         extra={"event": "x.video.no_audio", "msg_id": message.id},
                                     )
                                     silent_notes = await self._silent_video_still_notes(e, message)
+                                    if reply := await self._answer_without_x_video(base_context_url, "no_audio", clean_content, context_str, message, silent_notes):
+                                        return reply
                                     if silent_notes:
                                         return await self._flow_process_text(
                                             content=("The user shared a video that has no audio track (silent video). Respond based on the visual context from its still frame."),
@@ -4554,6 +4582,8 @@ class Router:
                                             "msg_id": message.id,
                                         },
                                     )
+                                if reply := await self._answer_without_x_video(base_context_url, "error", clean_content, context_str, message):
+                                    return reply
                                 return BotAction(
                                     content=("⚠️ I couldn't transcribe this video. Please try again later or share a shorter clip."),
                                     error=True,
@@ -4586,51 +4616,17 @@ class Router:
                                         "detail": {"kind": "vl"},
                                     },
                                 )
-                            vl_notes = None
-                            if images:
-                                try:
-                                    vl_notes = await self._vl_describe_image_from_url(
-                                        images[0],
-                                        prompt=("Describe this image in detail, focusing on key visual elements, objects, text, and context."),
-                                    )
-                                    vl_notes = self._sanitize_perception_notes(vl_notes or "")
-                                except Exception:  # noqa: BLE001
-                                    vl_notes = None
-                            tweet_caption = ""
-                            try:
-                                caption_tweet_id = self._resolve_twitter_status_id(
-                                    base_context_url,
-                                    tweet_id=primary_selected,
-                                )
-                                if caption_tweet_id:
-                                    tweet_caption = await self._resolve_twitter_caption_from_syndication(caption_tweet_id)
-                                self.logger.info(
-                                    "x.image.caption.resolve",
-                                    extra={
-                                        "event": "x.image.caption.resolve",
-                                        "detail": {
-                                            "tweet_id": caption_tweet_id,
-                                            "chars": len(tweet_caption or ""),
-                                        },
-                                        "msg_id": message.id,
-                                    },
-                                )
-                            except Exception:  # noqa: BLE001
-                                tweet_caption = ""
-                            composed_input = self._compose_x_tweet_with_visual_facts(
-                                user_text=clean_content,
-                                tweet_caption=tweet_caption,
-                                vl_notes=vl_notes,
-                            )
+                            # Every photo, the quote and the thread. This branch used to describe
+                            # the first photo only. [CA]
+                            item = InputItem(source_type="url", payload=base_context_url, order_index=0)
+                            shown = await self._handle_general_url(item, message)
                             self.logger.info(f"🎯 Route: vl_from_x_images | msg_id={message.id}")
-                            # Persist tweet caption + VL description onto the
-                            # stored turn for later reference resolution. [REH]
+                            # Kept on the stored turn, so later turns can refer back to it. [REH]
                             with suppress(Exception):
-                                if vl_notes or tweet_caption:
-                                    await self._record_turn_derived(
-                                        message,
-                                        [build_note("image", (images or [base_context_url])[0], composed_input or "")],
-                                    )
+                                await self._record_turn_derived(
+                                    message,
+                                    [build_note("image", (images or [base_context_url])[0], shown)],
+                                )
                             with suppress(Exception):
                                 self.logger.info(
                                     "route.final",
@@ -4641,10 +4637,9 @@ class Router:
                                     },
                                 )
                             return await self._flow_process_text(
-                                content=with_reply_note(composed_input, strip_urls(clean_content)) if (vl_notes or tweet_caption) else (composed_input or clean_content),
+                                content=with_reply_note(shown, strip_urls(clean_content), include_user_text=True),
                                 context=context_str,
                                 message=message,
-                                perception_notes=None,
                             )
                         else:
                             reason = (resolved or {}).get("reason", "unknown")
@@ -6575,36 +6570,26 @@ class Router:
         )
         return f"{context_str}\n\n{wrapped}" if context_str else wrapped
 
-    async def _maybe_unroll_x_thread(self, url: str) -> str | None:
-        """Whole author thread for an X status URL, or None to handle it as one post. [CA][REH]
-
-        Off unless TWITTER_UNROLL_ENABLED is in config (true by default in
-        bot/config), so bare test configs never touch the network.
-        """
-        cfg = self.config or {}
-        if not cfg.get("TWITTER_UNROLL_ENABLED", False) or not self._is_twitter_status_url(url):
-            return None
-        from bot.threads.x_thread_page import ThreadFetchError, render_thread, unroll_thread
+    def _x_thread_evidence(self, thread: Thread, *, skip_linked: bool = False) -> str:
+        """The thread as numbered posts, fenced as untrusted, with how to read it. [SFT]"""
         from bot.url_safety import wrap_untrusted_content
 
-        timeout_s = float(cfg.get("TWITTER_UNROLL_TIMEOUT_S", 10.0))
-        t0 = time.monotonic()
-        try:
-            thread = await asyncio.wait_for(
-                unroll_thread(url, timeout_s=timeout_s, max_posts=int(cfg.get("TWITTER_UNROLL_MAX_TWEETS", 100))),
-                timeout=timeout_s * 2,
-            )
-        except (ThreadFetchError, TimeoutError) as exc:
-            self.logger.info(f"threads.x: unroll_failed url={url[:120]} err={exc}")
-            return None
-        ms = int((time.monotonic() - t0) * 1000)
-        if thread is None:
-            self.logger.info(f"threads.x: single_post url={url[:120]} ms={ms}")
-            return None
-        self.logger.info(f"threads.x: unroll_ok posts={len(thread.posts)} truncated={thread.truncated} ms={ms} url={url[:120]}")
-        rendered = render_thread(thread, max_chars=int(cfg.get("TWITTER_UNROLL_MAX_CHARS", 20000)))
-        note = "[Full X thread: every post by the author, in order. Cover the whole thread, not only the first post.]"
+        note = (
+            "[X thread: the author's posts in order. Cover the whole thread, not only the first post.]"
+            if thread.one_author
+            else "[X conversation, oldest first: the linked post and the posts it answers. The linked post is the one being shared.]"
+        )
+        max_chars = int((self.config or {}).get("TWITTER_UNROLL_MAX_CHARS", DEFAULT_MAX_CHARS))
+        self.logger.info(
+            f"threads.x: ok posts={len(thread.posts)} linked={thread.position} one_author={thread.one_author} url={thread.url}",
+            extra={"subsys": "threads.x", "event": "threads.x.ok", "detail": {"posts": len(thread.posts), "linked": thread.position}},
+        )
+        rendered = render_thread(thread, max_chars=max_chars, skip_linked=skip_linked)
         return f"X thread from {thread.url}:\n{note}\n{wrap_untrusted_content(rendered, source=thread.url)}"
+
+    def _with_x_thread(self, result: str, thread: Thread | None) -> str:
+        """A result about the linked post itself, plus the rest of its thread."""
+        return result if thread is None else f"{result}\n\n{self._x_thread_evidence(thread, skip_linked=True)}"
 
     async def _finalize_web_content(
         self,
@@ -6831,11 +6816,11 @@ class Router:
                 x_syn_call_timeout = float(
                     cfg.get(
                         "X_SYNDICATION_GROSS_TIMEOUT_S",
-                        max(getattr(self, "_x_syn_timeout_s", 3.0), 3.0) + 0.5,
+                        X_POST_TIMEOUT_S + max(getattr(self, "_x_syn_timeout_s", 3.0), 3.0) + 0.5,
                     ),
                 )
             except Exception:  # noqa: BLE001
-                x_syn_call_timeout = max(getattr(self, "_x_syn_timeout_s", 3.0), 3.0) + 0.5
+                x_syn_call_timeout = X_POST_TIMEOUT_S + max(getattr(self, "_x_syn_timeout_s", 3.0), 3.0) + 0.5
             try:
                 url_process_timeout = float(cfg.get("URL_PROCESS_TIMEOUT_S", 25.0))
             except Exception:  # noqa: BLE001
@@ -6910,77 +6895,6 @@ class Router:
                     except Exception as exc:  # noqa: BLE001
                         self.logger.debug(f"{tag}.fail logging failed: {exc}")
                     return None, "error"
-
-            # Optional: Twitter/X author self-reply thread unroll (feature-gated) [PA][REH]
-            # IMPORTANT: For X/Twitter status URLs we now defer unroll until after media detection,
-            # so images/video can take precedence. The early unroll remains available for non-X URLs.
-            try:
-                if bool(self.config.get("TWITTER_UNROLL_ENABLED", False)) and self._is_twitter_status_url(url) and False:
-                    # Emit a DEBUG start event so operators can see attempts when LOG_LEVEL=debug
-                    with suppress(Exception):
-                        self.logger.debug(
-                            "threads.x: unroll_start",
-                            extra={
-                                "subsys": "threads.x",
-                                "event": "unroll_start",
-                                "detail": {"url": url},
-                            },
-                        )
-                    t0 = time.time()
-                    ctx, reason = await unroll_author_thread(
-                        url,
-                        timeout_s=float(self.config.get("TWITTER_UNROLL_TIMEOUT_S", 15.0)),
-                        max_tweets=int(self.config.get("TWITTER_UNROLL_MAX_TWEETS", 30)),
-                        max_chars=int(self.config.get("TWITTER_UNROLL_MAX_CHARS", 6000)),
-                    )
-                    if ctx is not None and getattr(ctx, "joined_text", None):
-                        dt_ms = int((time.time() - t0) * 1000)
-                        with suppress(Exception):
-                            self.logger.info(
-                                f"threads.x: unroll_ok tweets={ctx.tweet_count} ms={dt_ms}",
-                                extra={
-                                    "subsys": "threads.x",
-                                    "event": "unroll_ok",
-                                    "detail": {
-                                        "tweets": ctx.tweet_count,
-                                        "ms": dt_ms,
-                                        "url": ctx.canonical_url,
-                                    },
-                                },
-                            )
-                        return ctx.joined_text
-                    with suppress(Exception):
-                        self.logger.info(
-                            "threads.x: unroll_fallback",
-                            extra={
-                                "subsys": "threads.x",
-                                "event": "unroll_fallback",
-                                "detail": {"reason": reason or "unroll_not_available"},
-                            },
-                        )
-            except Exception as e:  # noqa: BLE001
-                # Failure: include exception details for visibility, but keep flow moving [REH]
-                with suppress(Exception):
-                    self.logger.info(
-                        "threads.x: unroll_failed",
-                        extra={
-                            "subsys": "threads.x",
-                            "event": "unroll_failed",
-                            "detail": {
-                                "reason": "exception",
-                                "error": f"{e.__class__.__name__}: {e}",
-                                "url": url,
-                            },
-                        },
-                        exc_info=True,
-                    )
-
-            # Multi-post X thread -> the author's whole thread, read from X's own
-            # status page; a single post falls through to the flow below. [CA]
-            if self._is_twitter_url(url):
-                thread_text = await self._maybe_unroll_x_thread(url)
-                if thread_text is not None:
-                    return thread_text
 
             # Syndication-first for Twitter/X posts (API as last resort) [CA][SFT]
             if self._is_twitter_url(url):
@@ -7065,9 +6979,17 @@ class Router:
                         # Mixed media (video + images) must route to STT, not VL.
                         has_any_images = bool(photos) or bool(extracted_images)
                         is_image_only = has_any_images and (not _syn_has_video)
+
+                        # Words only: the thread says it all. Otherwise it follows the media or article below.
+                        thread = syn.get("thread")
+                        if thread is not None and not (has_any_images or _syn_has_video or syn.get("article")):
+                            return self._x_thread_evidence(thread)
+
                         # X Article posts often syndicate as a t.co pointer with no media metadata.
                         # Resolve article text early so they stay in text flow (not STT/VL fallbacks).
-                        if (not _syn_has_video) and (not has_any_images) and tweet_id and bool(re.search(r"https?://t\.co/[A-Za-z0-9]+", text or "")):
+                        # An fxtwitter payload already holds its article. [PA]
+                        pointer = not syn.get("fx_complete") and bool(re.search(r"https?://t\.co/[A-Za-z0-9]+", text or ""))
+                        if (not _syn_has_video) and (not has_any_images) and tweet_id and pointer:
                             article_data, _ = await _bounded(
                                 self._fetch_x_article_from_fxtwitter(tweet_id),
                                 min(
@@ -7101,27 +7023,8 @@ class Router:
                                 )
                         # Sparse syndication payloads (e.g., only text/user) can miss media metadata.
                         # In that case, defer final text fallback so Tier-2 API media checks can run.
-                        syn_media_hints = any(
-                            k in syn
-                            for k in (
-                                "media",
-                                "photos",
-                                "video",
-                                "video_info",
-                                "video_variants",
-                                "video_urls",
-                                "media_duration",
-                                "duration_ms",
-                                "extended_entities",
-                                "entities",
-                                "quoted_tweet",
-                                "quoted_status",
-                                "retweeted_status",
-                                "legacy",
-                                "card",
-                                "image",
-                            )
-                        )
+                        # An article says nothing about media, so it is not a hint here.
+                        syn_media_hints = syn.get("fx_complete") or any(k in syn for k in syndication_media_hint_keys() if k != "article")
 
                         # Log routing decision for observability [IV][REH]
                         try:
@@ -7161,7 +7064,7 @@ class Router:
                                 syn_for_images,
                                 allow_tco_pointer=True,
                             )
-                            return await self._handle_image_only_tweet(url, syn_for_images, source="syndication")
+                            return self._with_x_thread(await self._handle_image_only_tweet(url, syn_for_images, source="syndication"), thread)
 
                         # Compose evidence for text-only tweets through the standard bundle [CA]
                         base = self._compose_text_tweet_evidence(url, syn)
@@ -7183,12 +7086,12 @@ class Router:
                                     },
                                 )
                             stt_res, stt_err = await _bounded(
-                                hear_infer_from_url(url),
+                                self._hear_x_video(url),
                                 x_stt_probe_timeout,
                                 "x.syndication.stt",
                                 {"url": url},
                             )
-                            return self._format_x_video_stt_probe_result(
+                            described = self._format_x_video_stt_probe_result(
                                 base_text=base,
                                 url=url,
                                 stt_res=stt_res,
@@ -7197,7 +7100,9 @@ class Router:
                                 emit_fail_event=True,
                                 fail_media_kind="video",
                                 msg_id=(message.id if message else None),
+                                tweet_data=await self._x_tweet_data_for(url),
                             )
+                            return self._with_x_thread(described, thread)
 
                         # No video confirmed. Probe for images only when none were extracted yet.
                         if (not photos) and (not extracted_images):
@@ -7338,12 +7243,13 @@ class Router:
                             else:
                                 # Fall back to text-only ONLY when video was NOT confirmed by syndication [REH]
                                 # Prefer API text if available; otherwise fall back to syndication text or composed evidence [REH]
-                                return self._format_x_caption_only_fallback_result(
+                                described = self._format_x_caption_only_fallback_result(
                                     url=url,
                                     base_text=base,
                                     tweet_text=text,
                                     api_data=api_data,
                                 )
+                                return self._with_x_thread(described, thread)
 
                         if has_any_images:
                             # Images are present and no video is confirmed; route to unified syndication→VL handler.
@@ -7355,11 +7261,11 @@ class Router:
 
                             syn_for_vl = syn
                             syn_for_vl = await self._maybe_hydrate_syndication_payload(tweet_id, syn_for_vl, allow_tco_pointer=True)
-                            return await self._route_twitter_syndication_to_vl(
-                                syn_for_vl,
-                                url,
-                            )
+                            return self._with_x_thread(await self._route_twitter_syndication_to_vl(syn_for_vl, url), thread)
                             # Syndication handler returns final text; pass through as string for aggregator
+
+                    if gone := (self._syn_cache.get(tweet_id) or {}).get("gone"):
+                        return f"⚠️ This X post can't be read. {gone}."
 
                     # If syndication JSON failed to produce data, probe fx/vx for high-res photos [REH][PA]
                     if getattr(self, "_x_syn_probe_enabled", True) and self._is_twitter_status_url(url):
@@ -9849,7 +9755,8 @@ class Router:
                 return "⚠️ Could not process images from this tweet right now. Please try again later."
 
             # Compose final text with clear sections for tests and users
-            header = "📷 Image Analysis" if len(photos) == 1 else f"📷 Images Analysis ({len(photos)})"
+            # "Image Analysis" is what tells the model it did see the pictures; keep those words.
+            header = "📷 Image Analysis" if len(photos) == 1 else f"📷 Image Analysis ({len(photos)})"
             parts = [f"{header}{origin}"]
             for title, body in (("[Tweet Caption]", caption_text), ("[Quoted Tweet]", quoted_text)):
                 if body:

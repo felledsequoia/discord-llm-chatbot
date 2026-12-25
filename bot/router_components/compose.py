@@ -18,6 +18,16 @@ LOW_CONFIDENCE_STATUSES = frozenset({"low", "critical"})
 LOW_CONFIDENCE_MAX_CHARS = 120
 
 
+# What the model reads when a post has a video but no transcript. Without it the model
+# took the post for words only, or guessed what the video said. [REH]
+UNHEARD_VIDEO_NOTES = {
+    "no_audio": "The video in this post has no sound.",
+    "timeout": "The video in this post took too long to transcribe, so what is said in it is unknown. Go by the text.",
+    "error": "The video in this post could not be transcribed, so what is said in it is unknown. Go by the text.",
+}
+NOTHING_HEARD_NOTE = "No speech was made out in the video in this post. Go by the text."
+
+
 def format_x_tweet_with_transcription(
     *,
     base_text: str | None,
@@ -147,6 +157,8 @@ def format_x_tweet_with_transcription(
             # Caption-only: same relabeling for a consistent, human-readable section name.
             bundle.extra_sections[CAPTION_ONLY_LABEL] = bundle.caption_text.strip()
             bundle.caption_text = ""
+        if "transcription" in (stt_res or {}) and bundle.stt_no_speech and (bundle.extra_sections or bundle.quoted_text):
+            bundle.extra_sections["Video"] = UNHEARD_VIDEO_NOTES.get(stt_res.get("error") or "", NOTHING_HEARD_NOTE)
     except (AttributeError, TypeError, ValueError, KeyError) as exc:
         logger.debug(f"caption_transcript concatenation failed: {exc}")
 
@@ -257,34 +269,3 @@ def build_visual_analysis_anchor_prompt(base_system_prompt: str) -> str:
         "- Do not ask the user to resend or post the image; assume the VISUAL_FACTS reflect what was shown.\n"
         "- Keep persona, tone, and safety rules intact."
     )
-
-
-def compose_x_tweet_with_visual_facts(
-    *,
-    user_text: str | None,
-    tweet_caption: str | None,
-    vl_notes: str | None,
-) -> str:
-    """Compose text-flow input for image tweets with caption + VL facts."""
-    clean_user = (user_text or "").strip()
-    clean_caption = (tweet_caption or "").strip()
-    clean_vl = (vl_notes or "").strip()
-
-    if not clean_caption and not clean_vl:
-        return clean_user
-
-    lines: list[str] = []
-    if clean_user:
-        lines.append(clean_user)
-        lines.append("")
-
-    lines.append("VISUAL_FACTS:")
-    lines.append("tweet caption:")
-    lines.append(clean_caption or "—")
-
-    if clean_vl:
-        lines.append("")
-        lines.append("vl prompt output:")
-        lines.append(clean_vl)
-
-    return "\n".join(lines).strip()

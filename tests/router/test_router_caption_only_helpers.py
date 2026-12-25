@@ -296,6 +296,7 @@ def test_format_x_video_stt_probe_result_emits_and_formats_error_when_missing_tr
         "stt_error": "error",
         "base_text": "base",
         "tweet_text": "tweet",
+        "tweet_data": None,
     }
 
 

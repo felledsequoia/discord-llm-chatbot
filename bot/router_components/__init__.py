@@ -2,7 +2,6 @@
 
 from .compose import (
     build_visual_analysis_anchor_prompt,
-    compose_x_tweet_with_visual_facts,
     format_x_tweet_result,
     format_x_tweet_with_transcription,
     has_visual_facts_section,
@@ -386,6 +385,8 @@ from .x_routing import (
     normalize_x_api_text,
     normalize_x_host,
     normalize_x_path,
+    fxtwitter_gone_reason,
+    normalize_x_article,
     normalize_x_url,
     normalized_article_header_text,
     parse_image_host,
@@ -799,7 +800,6 @@ __all__ = [
     "compose_normalized_x_url",
     "compose_normalized_x_url_from_parsed",
     "compose_syndication_endpoint_url",
-    "compose_x_tweet_with_visual_facts",
     "copy_syndication_params",
     "existing_url_payloads",
     "extract_article_blocks",
@@ -947,6 +947,8 @@ __all__ = [
     "normalize_x_api_text",
     "normalize_x_host",
     "normalize_x_path",
+    "fxtwitter_gone_reason",
+    "normalize_x_article",
     "normalize_x_url",
     "normalized_article_header_text",
     "parse_edit_flags",

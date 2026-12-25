@@ -1,5 +1,4 @@
 from bot.router_components.compose import (
-    compose_x_tweet_with_visual_facts,
     format_x_tweet_with_transcription,
 )
 
@@ -41,16 +40,3 @@ def test_contract_transcript_only_when_no_caption() -> None:
     )
     assert "[Audio Transcript]" in out
     assert "spoken words" in out
-
-
-def test_contract_visual_facts_includes_caption_and_vl_blocks() -> None:
-    out = compose_x_tweet_with_visual_facts(
-        user_text="analyze this",
-        tweet_caption="caption body",
-        vl_notes="visual notes",
-    )
-    assert "VISUAL_FACTS:" in out
-    assert "tweet caption:" in out
-    assert "caption body" in out
-    assert "vl prompt output:" in out
-    assert "visual notes" in out

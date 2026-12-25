@@ -137,7 +137,7 @@ flowchart TD
 
     II_URL --> URL_CLASS["url_classifier → classified: twitter/video/general"]
     URL_CLASS --> X_ROUTE["x_routing: syndication probe → oembed → raw fetch"]
-    X_ROUTE --> X_UNROLL["x_thread_unroll: author self-reply chain"]
+    X_ROUTE --> X_UNROLL["x_thread: the thread around the post"]
     URL_CLASS --> VIDEO_ROUTE["video_ingest → yt-dlp → ffmpeg → whisper"]
     URL_CLASS --> WEB_ROUTE["web_extractor (Playwright/curl)"]
     URL_CLASS --> SS_ROUTE["screenshot → playwright_remote (PW_SERVER_URL)"]
@@ -461,16 +461,16 @@ uv run python -m bot.main
 
 ---
 
-### Twitter/X Thread Unroll (author self-replies)
+### Twitter/X posts and threads
 
 - Enabled by default. Toggle off with `TWITTER_UNROLL_ENABLED=false`.
-- Limits (env): `TWITTER_UNROLL_MAX_TWEETS` (default 30), `TWITTER_UNROLL_MAX_CHARS` (default 6000), `TWITTER_UNROLL_TIMEOUT_S` (default 15).
-- Behavior: When a `x.com/twitter.com` status URL is shared, the bot collects the author's self-reply chain (contiguous) and packages it as a single context block; on any failure, it silently falls back to existing single-tweet handling. Non-Twitter links unaffected.
-- Syndication probe: fxtwitter/vxtwitter tiers with image→VL routing for rich content extraction.
+- Limits (env): `TWITTER_UNROLL_MAX_TWEETS` (default 100), `TWITTER_UNROLL_MAX_CHARS` (default 20000). The linked post is always kept.
+- Behavior: one `api.fxtwitter.com/2/thread/<id>` request returns the post, its media, quote, X Article and thread. A text post gives the numbered thread; a post with media or an article gives its transcript, image analysis or article first, then the other posts. A reply also shows the posts it answers. If fxtwitter fails, X's syndication CDN and oEmbed are tried for the single post. Non-Twitter links unaffected.
+- A post that fxtwitter lists without media is never sent to speech-to-text.
 - Validate manually:
   - Post a long author thread → bot replies with consolidated context (count shown as [i/N] lines).
   - Post a single tweet → behavior unchanged.
-  - Interleaved replies by others → only author tweets included.
+  - Later replies by other people → left out; posts the linked one answers → included.
   - Toggle `TWITTER_UNROLL_ENABLED=false` → identical to prior behavior.
 
 ---

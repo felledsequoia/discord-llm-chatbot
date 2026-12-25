@@ -202,7 +202,7 @@ class TestImageOnlyTweetFlow:
                     )
 
                     # Verify both images were processed
-                    assert "📷 Images Analysis (2)" in result
+                    assert "📷 Image Analysis (2)" in result
                     assert "Mountain landscape with snow-capped peaks" in result
                     assert "Forest trail with autumn foliage" in result
                     assert "PEAK SUMMIT 2024" in result

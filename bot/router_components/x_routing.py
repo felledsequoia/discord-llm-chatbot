@@ -764,29 +764,67 @@ def _fx_media(node: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+def fxtwitter_gone_reason(payload: Any) -> str | None:
+    """Why nobody can read this post, when fxtwitter says so; None for any other reply.
+
+    A removed API route answers 404 too, but without a ``status`` key.
+    """
+    if not isinstance(payload, dict) or payload.get("code") != 404 or "status" not in payload:
+        return None
+    tombstone = payload["status"] if isinstance(payload["status"], dict) else {}
+    return str(tombstone.get("message") or "This post was deleted or never existed")
+
+
+def normalize_x_article(article: Any) -> dict[str, Any] | None:
+    """An fxtwitter article node cut down to id, title, preview and text blocks."""
+    if not isinstance(article, dict):
+        return None
+    content = article.get("content") if isinstance(article.get("content"), dict) else {}
+    blocks = [{"text": text, "type": b.get("type")} for b in content.get("blocks") or [] if isinstance(b, dict) and (text := str(b.get("text") or "").strip())]
+    title, preview = (str(article.get(k) or "").strip() for k in ("title", "preview_text"))
+    if not (title or preview or blocks):
+        return None
+    article_id = str(article.get("id") or "").strip()
+    out = {
+        "id": article_id,
+        "url": f"https://x.com/i/article/{article_id}" if article_id else "",
+        "title": title,
+        "preview_text": preview,
+        "content": {"blocks": blocks} if blocks else None,
+    }
+    return {k: v for k, v in out.items() if v}
+
+
+def _fx_content(node: Any) -> dict[str, Any]:
+    """What one fxtwitter post or quote says and shows; empty when it says nothing."""
+    if not isinstance(node, dict):
+        return {}
+    text, article = str(node.get("text") or "").strip(), normalize_x_article(node.get("article"))
+    found = {**_fx_media(node), **({"article": article} if article else {})}
+    return {"text": text, **found} if text or found else {}
+
+
 def syndication_payload_from_fxtwitter(payload: Any) -> dict[str, Any] | None:
     """Convert an api.fxtwitter.com status response into the syndication tweet-result shape.
 
-    Used when every syndication endpoint fails: since 2026-12 tweet-result 403s
-    without the embed widget's per-id obfuscated params, and widgets/tweet 404s.
-    Returns None when the response has no tweet text and no media. [REH]
+    Takes both the v1 (``tweet``) and v2 (``status``) replies. ``fx_complete`` marks
+    a post that needs no more lookups: fxtwitter lists every photo and video, so a
+    post without them has none. Returns None when the response has no post. [REH]
     """
     node = extract_fxtwitter_tweet_node(payload)
-    text = str(node.get("text") or "").strip()
-    media = _fx_media(node)
-    if not text and not media:
+    content = _fx_content(node)
+    if not content:
         return None
-    out: dict[str, Any] = {"__typename": "Tweet", "id_str": str(node.get("id") or ""), "text": text, **media}
-    if node.get("is_note_tweet") and text:
-        out["note_tweet"] = {"text": text}  # full body already; skips long-text hydration
+    out: dict[str, Any] = {"__typename": "Tweet", "id_str": str(node.get("id") or ""), "fx_complete": True, **content}
+    if node.get("is_note_tweet") and out["text"]:
+        out["note_tweet"] = {"text": out["text"]}  # full body already; skips long-text hydration
     for key in ("created_at", "lang"):
         if node.get(key):
             out[key] = node[key]
     if user := _fx_author(node):
         out["user"] = user
-    quote = node.get("quote")
-    if isinstance(quote, dict) and str(quote.get("text") or "").strip():
-        out["quoted_tweet"] = {"text": str(quote["text"]).strip(), "user": _fx_author(quote), **_fx_media(quote)}
+    if quoted := _fx_content(node.get("quote")):
+        out["quoted_tweet"] = {**quoted, "user": _fx_author(node["quote"])}
     return out
 
 

@@ -208,7 +208,7 @@ async def test_sparse_syndication_defers_to_api_video_stt(monkeypatch) -> None:
     stt_mock = AsyncMock(return_value={"transcription": "hello world"})
     monkeypatch.setattr(router_mod, "hear_infer_from_url", stt_mock)
 
-    def _fmt(_self, base_text, url, stt_res) -> str:
+    def _fmt(_self, base_text, url, stt_res, tweet_data=None) -> str:
         return f"STT:{(stt_res or {}).get('transcription', '')}"
 
     monkeypatch.setattr(Router, "_format_x_tweet_with_transcription", _fmt)
@@ -235,7 +235,7 @@ async def test_video_url_inference_error_degrades_to_caption_only_with_resolved_
     async def _fake_resolve_base(_self, _url) -> str:
         return "base text"
 
-    def _fmt(_self, base_text, url, stt_res) -> str:
+    def _fmt(_self, base_text, url, stt_res, tweet_data=None) -> str:
         return f"FMT:{base_text}|{(stt_res or {}).get('transcription', '')}"
 
     monkeypatch.setattr(Router, "_resolve_x_base_text_for_url", _fake_resolve_base)
@@ -279,7 +279,7 @@ async def test_sparse_syndication_without_api_uses_direct_media_probe_for_stt(
     stt_mock = AsyncMock(return_value={"transcription": "hello world"})
     monkeypatch.setattr(router_mod, "hear_infer_from_url", stt_mock)
 
-    def _fmt(_self, base_text, url, stt_res) -> str:
+    def _fmt(_self, base_text, url, stt_res, tweet_data=None) -> str:
         return f"STT:{(stt_res or {}).get('transcription', '')}"
 
     monkeypatch.setattr(Router, "_format_x_tweet_with_transcription", _fmt)
@@ -368,7 +368,7 @@ async def test_sparse_syndication_unknown_forces_stt_before_text_fallback(monkey
     stt_mock = AsyncMock(return_value={"transcription": "forced hello world"})
     monkeypatch.setattr(router_mod, "hear_infer_from_url", stt_mock)
 
-    def _fmt(_self, base_text, url, stt_res) -> str:
+    def _fmt(_self, base_text, url, stt_res, tweet_data=None) -> str:
         return f"STT:{(stt_res or {}).get('transcription', '')}"
 
     monkeypatch.setattr(Router, "_format_x_tweet_with_transcription", _fmt)
@@ -417,7 +417,7 @@ async def test_sparse_syndication_tco_article_resolves_to_text(monkeypatch) -> N
     stt_mock = AsyncMock(return_value={"transcription": "should not run"})
     monkeypatch.setattr(router_mod, "hear_infer_from_url", stt_mock)
 
-    def _fmt(_self, base_text, url, stt_res):
+    def _fmt(_self, base_text, url, stt_res, tweet_data=None):
         return base_text
 
     monkeypatch.setattr(Router, "_format_x_tweet_with_transcription", _fmt)

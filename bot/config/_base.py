@@ -705,7 +705,6 @@ def _build_config(env_getter: Callable[[str, str | None], str | None]) -> dict[s
         "TWITTER_UNROLL_ENABLED": _parse_bool_str(_clean_env_value(env_getter("TWITTER_UNROLL_ENABLED", None)), True),
         "TWITTER_UNROLL_MAX_TWEETS": _safe_int(env_getter("TWITTER_UNROLL_MAX_TWEETS", None), "100", "TWITTER_UNROLL_MAX_TWEETS"),
         "TWITTER_UNROLL_MAX_CHARS": _safe_int(env_getter("TWITTER_UNROLL_MAX_CHARS", None), "20000", "TWITTER_UNROLL_MAX_CHARS"),
-        "TWITTER_UNROLL_TIMEOUT_S": _safe_float(env_getter("TWITTER_UNROLL_TIMEOUT_S", None), "10", "TWITTER_UNROLL_TIMEOUT_S"),
         "STREAMING_ENABLE": _parse_bool_str(_clean_env_value(env_getter("STREAMING_ENABLE", None)), True),
         "STREAMING_EMBED_STYLE": env_getter("STREAMING_EMBED_STYLE", "compact"),
         "STREAMING_TICK_MS": _safe_int(env_getter("STREAMING_TICK_MS", None), "750", "STREAMING_TICK_MS"),
