@@ -98,15 +98,7 @@ async def main(bot_ref: dict[str, LLMBot] | None = None) -> NoReturn:
 
     intents = create_bot_intents()
 
-    # Discord message cache size — respect LOW_RESOURCE_MODE default
-    _max_msgs = int(config.get("DISCORD_MESSAGE_CACHE_MAX", 256))
-    bot = LLMBot(
-        config=config,
-        command_prefix=get_prefix,
-        intents=intents,
-        help_command=None,
-        max_messages=_max_msgs,
-    )
+    bot = LLMBot(config=config, command_prefix=get_prefix, intents=intents, help_command=None)
     if bot_ref is not None:
         bot_ref["bot"] = bot
 

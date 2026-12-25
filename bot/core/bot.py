@@ -194,9 +194,11 @@ class LLMBot(commands.Bot):
         # Text from a model or a user must not ping a whole server or role. A send that means
         # to passes its own allowed_mentions. [SFT]
         kwargs.setdefault("allowed_mentions", discord.AllowedMentions(everyone=False, roles=False))
+        self.config = config or {}
+        if "DISCORD_MESSAGE_CACHE_MAX" in self.config:
+            kwargs.setdefault("max_messages", self.config["DISCORD_MESSAGE_CACHE_MAX"])
 
         super().__init__(*args, **kwargs)
-        self.config = config or {}
         owner_ids = self.config.get("OWNER_IDS", [])
         try:
             self.owner_ids = {int(owner_id) for owner_id in owner_ids}

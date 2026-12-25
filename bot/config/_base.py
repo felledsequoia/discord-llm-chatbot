@@ -857,7 +857,8 @@ def _build_config(env_getter: Callable[[str, str | None], str | None]) -> dict[s
         "LOG_RATE_LIMIT_WINDOW_S": _safe_int(env_getter("LOG_RATE_LIMIT_WINDOW_S", None), "60", "LOG_RATE_LIMIT_WINDOW_S"),
         "LOG_MAX_STRING_LENGTH": _low_resource_int("LOG_MAX_STRING_LENGTH", 1000, 300),
         "PLAYWRIGHT_MAX_CONCURRENT": _low_resource_int("PLAYWRIGHT_MAX_CONCURRENT", 3, 1),
-        "DISCORD_MESSAGE_CACHE_MAX": _low_resource_int("DISCORD_MESSAGE_CACHE_MAX", 256, 64),
+        # About 2 KB each. A reply chain that reaches further back costs a request per message. [PA]
+        "DISCORD_MESSAGE_CACHE_MAX": _low_resource_int("DISCORD_MESSAGE_CACHE_MAX", 5000, 64),
         "TTS_CONCURRENCY": _low_resource_int("TTS_CONCURRENCY", 4, 1),
         "ROUTER_MAX_CONCURRENCY_LIGHT": _low_resource_int("ROUTER_MAX_CONCURRENCY_LIGHT", 8, 4),
         "ROUTER_MAX_CONCURRENCY_NETWORK": _low_resource_int("ROUTER_MAX_CONCURRENCY_NETWORK", 32, 8),
