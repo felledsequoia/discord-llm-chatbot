@@ -449,6 +449,19 @@ def _reasoning_extra_body(cfg: dict[str, Any]) -> dict[str, Any]:
         return {}
 
 
+def _answer_settings(cfg: dict[str, Any]) -> dict[str, Any]:
+    """The owner's settings for the model, the same as on the path without tools. [CMV]"""
+    settings = {
+        "max_tokens": cfg.get("MAX_RESPONSE_TOKENS", 1000),
+        "temperature": cfg.get("TEMPERATURE", 0.7),
+        "presence_penalty": cfg.get("PRESENCE_PENALTY", 0.0),
+        "stream": False,
+    }
+    if extra_body := _reasoning_extra_body(cfg):
+        settings["extra_body"] = extra_body
+    return settings
+
+
 def _assistant_turn(tool_calls: list[Any]) -> dict[str, Any]:
     """Echo the assistant's tool-call turn back into the transcript."""
     return {
@@ -609,8 +622,7 @@ async def _force_answer(
     client: Any,
     model: str,
     messages: list[dict[str, Any]],
-    max_tokens: int,
-    extra_body: dict[str, Any],
+    settings: dict[str, Any],
     deadline: float,
     ctx: ToolContext | None = None,
 ) -> str | None:
@@ -625,15 +637,7 @@ async def _force_answer(
     Given ``ctx``, that call is run once and the answer retried with its result,
     rather than discarding every result gathered so far. [REH]
     """
-    attempt = [*messages, {"role": "system", "content": FORCE_ANSWER_DIRECTIVE}]
-    kwargs: dict[str, Any] = {
-        "model": model,
-        "messages": attempt,
-        "max_tokens": max_tokens,
-        "stream": False,
-    }
-    if extra_body:
-        kwargs["extra_body"] = extra_body
+    kwargs = {**settings, "model": model, "messages": [*messages, {"role": "system", "content": FORCE_ANSWER_DIRECTIVE}]}
     try:
         response = await _bounded_create(client, kwargs, deadline, floor=LADDER_MIN_BUDGET_S)
     except TimeoutError:
@@ -653,7 +657,7 @@ async def _force_answer(
         logger.info("tools.force_answer_textual_calls names=%s", [c.name for c in written])
         results = await run_textual_calls(written, ctx)
         gathered = [*messages, {"role": "system", "content": f"MORE TOOL RESULTS:\n{results}"}, {"role": "system", "content": FINAL_ANSWER_DIRECTIVE}]
-        return await _force_answer(client, model, gathered, max_tokens, extra_body, deadline)
+        return await _force_answer(client, model, gathered, settings, deadline)
     logger.warning("tools.force_answer_still_deliberating")
     return None
 
@@ -662,8 +666,7 @@ async def _conclude(
     client: Any,
     models: list[str],
     messages: list[dict[str, Any]],
-    max_tokens: int,
-    extra_body: dict[str, Any],
+    settings: dict[str, Any],
     deadline: float,
     ctx: ToolContext,
 ) -> str | None:
@@ -678,7 +681,7 @@ async def _conclude(
             if ambient is not None and ambient - DISPATCH_RESERVE_S < LADDER_MIN_BUDGET_S:
                 break
             logger.info("tools.force_answer_next_model model=%s", candidate)
-        answer = await _force_answer(client, candidate, messages, max_tokens, extra_body, deadline, ctx)
+        answer = await _force_answer(client, candidate, messages, settings, deadline, ctx)
         if answer:
             return answer
     return None
@@ -725,17 +728,8 @@ async def run_tool_conversation(
     clock = await asked_time(prompt, ctx)
     messages = _build_messages(prompt, persona, context, clock, memories)
     base_size = _transcript_size(messages)
-    max_tokens = config.get("MAX_RESPONSE_TOKENS", 1000)
-    extra_body = _reasoning_extra_body(config)
-    request: dict[str, Any] = {
-        "messages": messages,
-        "tools": get_registry().schemas(),
-        "tool_choice": "auto",
-        "max_tokens": max_tokens,
-        "stream": False,
-    }
-    if extra_body:
-        request["extra_body"] = extra_body
+    settings = _answer_settings(config)
+    request = {**settings, "messages": messages, "tools": get_registry().schemas(), "tool_choice": "auto"}
 
     models = _model_candidates(config, model)
     if not models:
@@ -792,7 +786,7 @@ async def run_tool_conversation(
                 iteration,
                 bool(content),
             )
-            return await _conclude(client, [model, *(m for m in models if m != model)], messages, max_tokens, extra_body, deadline, ctx)
+            return await _conclude(client, [model, *(m for m in models if m != model)], messages, settings, deadline, ctx)
 
         messages.append(_assistant_turn(tool_calls))
         messages.extend(await _run_tool_calls(tool_calls, ctx))
@@ -800,10 +794,10 @@ async def run_tool_conversation(
         if _transcript_size(messages) - base_size > MAX_TOOL_OUTPUT_CHARS:
             # Enough gathered; answer from it rather than dropping the research. [REH]
             logger.info("tools.tool_output_budget_reached iteration=%d", iteration)
-            return await _conclude(client, [model, *(m for m in models if m != model)], messages, max_tokens, extra_body, deadline, ctx)
+            return await _conclude(client, [model, *(m for m in models if m != model)], messages, settings, deadline, ctx)
 
     logger.info("tools.max_iterations_reached max=%d; forcing an answer", max_iterations)
-    return await _conclude(client, [model, *(m for m in models if m != model)], messages, max_tokens, extra_body, deadline, ctx)
+    return await _conclude(client, [model, *(m for m in models if m != model)], messages, settings, deadline, ctx)
 
 
 async def answer_from_context(*, prompt: str, context: str, cfg: dict[str, Any] | None = None) -> str | None:
@@ -826,10 +820,9 @@ async def answer_from_context(*, prompt: str, context: str, cfg: dict[str, Any] 
         return None
     client = _routing_client(client, config, timeout_s)
     messages = _build_messages(prompt, _default_system_prompt(config), context)
-    max_tokens = config.get("MAX_RESPONSE_TOKENS", 1000)
-    extra_body = _reasoning_extra_body(config)
+    settings = _answer_settings(config)
     for candidate in _model_candidates(config, model) if model else []:
-        answer = await _force_answer(client, candidate, messages, max_tokens, extra_body, deadline)
+        answer = await _force_answer(client, candidate, messages, settings, deadline)
         if answer and not is_refusal(answer):
             return answer
     return None

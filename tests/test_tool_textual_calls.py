@@ -258,7 +258,7 @@ async def test_force_answer_runs_written_calls_only_once(monkeypatch):
     run = AsyncMock(return_value=SimpleNamespace(to_message_content=lambda: "stats..."))
     monkeypatch.setattr(inference, "execute_tool", run)
     client = SimpleNamespace(chat=SimpleNamespace(completions=_Completions([_response(written), _response(written)])))
-    out = await inference._force_answer(client, "m", [], 100, {}, 10**12, ToolContext())
+    out = await inference._force_answer(client, "m", [], {}, 10**12, ToolContext())
     assert out is None
     assert run.await_count == 1
 
@@ -311,7 +311,7 @@ async def test_conclude_moves_to_next_model_when_one_keeps_deliberating(monkeypa
     monkeypatch.setattr(inference, "execute_tool", run)
     completions = _Completions([_response(written), _response(written), _response("final answer")])
     client = SimpleNamespace(chat=SimpleNamespace(completions=completions))
-    out = await inference._conclude(client, ["a", "b"], [{"role": "user", "content": "q"}], 100, {}, 10**12, ToolContext())
+    out = await inference._conclude(client, ["a", "b"], [{"role": "user", "content": "q"}], {}, 10**12, ToolContext())
     assert out == "final answer"
     assert [c["model"] for c in completions.calls] == ["a", "a", "b"]
     assert run.await_count == 1
