@@ -198,10 +198,11 @@ class MessageStore(SqliteStore):
                 now = _now_iso()
 
                 # No unique key on the ID, so look first: every reopened DM is read again,
-                # and the bot edits its own messages while it answers. [REH]
+                # and the bot edits its own messages while it answers. Discord still has this
+                # message, so a copy that the time limit hid shows again. [REH]
                 known = conn.execute(
                     """UPDATE messages SET content = ?, content_redacted = ?, edited_at = COALESCE(?, edited_at),
-                        attachments_json = ?, embeds_json = ?
+                        attachments_json = ?, embeds_json = ?, deleted_at = NULL
                     WHERE discord_message_id = ?""",
                     (content, content_redacted, edited_at, attachments_json, embeds_json, discord_message_id),
                 )

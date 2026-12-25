@@ -68,7 +68,7 @@ All settings are controlled via environment variables in `.env`:
 | `DASHBOARD_REDACT_SECRETS` | `true` | Redact API keys, tokens, passwords from audit previews |
 | `DASHBOARD_REQUIRE_CSRF` | `true` | Require CSRF tokens for POST endpoints |
 | `DASHBOARD_MESSAGE_RETENTION_DAYS` | `180` | Soft-delete message store records older than this |
-| `DASHBOARD_DM_RETENTION_DAYS` | `180` | Soft-delete DM records older than this |
+| `DASHBOARD_DM_RETENTION_DAYS` | `180` | Soft-delete DM records older than this. Opening a DM copies its latest messages from Discord again |
 | `DASHBOARD_AUDIT_RETENTION_DAYS` | `180` | Delete audit records older than this |
 | `DASHBOARD_SESSION_TTL_HOURS` | `8` | Session lifetime in hours. Logins live in memory, so a restart ends them too |
 | `DASHBOARD_SHOW_MESSAGE_PREVIEWS` | `true` | Show message previews in audit log and DM viewer |

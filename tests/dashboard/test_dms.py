@@ -252,6 +252,17 @@ async def test_dms_follow_their_own_time_limit(tmp_path: Path) -> None:
     assert (await world.store.get_message_by_discord_id(2))["deleted_at"] is None
 
 
+async def test_an_old_talk_still_opens_after_the_cleanup(tmp_path: Path) -> None:
+    """The time limit hides old copies, but Discord still has the talk."""
+    world = _World(tmp_path)
+    world.dm.say(ANN, "long ago").created_at -= timedelta(days=60)
+    async with world.client() as client:
+        path = f"/api/dms/{DM_ID}/messages"
+        assert await _texts(client, path) == ["long ago"]
+        assert await world.store.cleanup_retention() == 1
+        assert await _texts(client, path) == ["long ago"]
+
+
 async def test_older_messages_copied_later_do_not_move_a_thread_back(tmp_path: Path) -> None:
     world = _World(tmp_path)
     older, newer = world.dm.say(ANN, "older"), world.dm.say(ANN, "newer")
