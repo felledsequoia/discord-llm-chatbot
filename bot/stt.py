@@ -16,7 +16,7 @@ import time
 from collections import OrderedDict
 from dataclasses import dataclass
 from functools import lru_cache
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from .utils.logging import get_logger
 
@@ -186,6 +186,10 @@ class STTManager:
         self._warm_default_async()
 
     # ------------------------------------------------------------------ Utils
+
+    def get_status(self) -> dict[str, Any]:
+        """For the status command. Idle models leave memory, so in_memory=False is normal."""
+        return {"available": self._available, "model": self._default_spec.size, "in_memory": bool(self._model_cache)}
 
     def _get_lock_for(self, spec: ModelSpec) -> threading.Lock:
         lock = self._model_locks.get(spec)

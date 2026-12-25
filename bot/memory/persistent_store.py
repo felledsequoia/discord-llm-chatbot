@@ -248,6 +248,19 @@ class PersistentMemoryStore:
             finally:
                 conn.close()
 
+    async def count_active(self) -> int:
+        """How many memories are neither deleted nor expired."""
+        return await asyncio.to_thread(self._count_active_sync)
+
+    def _count_active_sync(self) -> int:
+        with self._lock:
+            conn = self._connect()
+            try:
+                row = conn.execute("SELECT count(*) FROM curated_memories WHERE deleted_at IS NULL AND (expires_at IS NULL OR expires_at > ?)", (self._now_iso(),))
+                return int(row.fetchone()[0])
+            finally:
+                conn.close()
+
     async def list_memories(
         self,
         *,

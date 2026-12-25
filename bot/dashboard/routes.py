@@ -7,7 +7,6 @@ and CSRF protection (for POST endpoints).
 from __future__ import annotations
 
 import contextlib
-from datetime import UTC
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -16,6 +15,7 @@ from aiohttp import web
 
 from bot.utils.logging import get_logger
 from bot.utils.playwright_helpers import get_playwright_health
+from bot.utils.uptime import uptime_seconds
 
 from .audit_store import (
     EVENT_DASHBOARD_BACKFILL_FAILED,
@@ -115,18 +115,9 @@ class DashboardRoutes:
             {
                 "status": "ok" if running else "starting",
                 "enabled": config.enabled,
-                "uptime": self._get_uptime_simple(),
+                "uptime": uptime_seconds(),
             },
         )
-
-    def _get_uptime_simple(self) -> int:
-        """Get uptime in seconds, best-effort."""
-        bot = self._services.bot
-        if bot and hasattr(bot, "ready_at") and bot.ready_at:
-            from datetime import datetime
-
-            return int((datetime.now(UTC) - bot.ready_at).total_seconds())
-        return 0
 
     async def session_check(self, request: web.Request) -> web.Response:
         """Return current session info if authenticated, or null."""

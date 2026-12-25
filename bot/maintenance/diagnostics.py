@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import asyncio
 import os
+import shutil
 import sqlite3
-from pathlib import Path
+from typing import Any
 
 from bot.utils.logging import get_logger
 
 logger = get_logger(__name__)
+
+DISK_WARN_PCT = 90
 
 # ---------------------------------------------------------------------------
 # Size helpers
@@ -61,87 +64,21 @@ def _fmt_bytes(n: int) -> str:
 # ---------------------------------------------------------------------------
 
 
-async def get_storage_status() -> str:
-    """Return a concise multi-line storage report suitable for Discord.
-
-    Each field is capped under 200 characters.  All filesystem operations run
-    on a background thread via asyncio.to_thread to avoid blocking the event
-    loop.
-    """
-    # Project root — walk up from this file
-    proj_root = Path(__file__).resolve().parent.parent.parent
-    root_str = str(proj_root)
-
-    # Paths relative to project root
-    memory_db = Path(root_str) / "data" / "memory.sqlite3"
-    server_db = Path(root_str) / "data" / "server_archive.sqlite3"
-    chroma_dir = Path(root_str) / "chroma_db"
-    tts_cache = Path(root_str) / "tts_cache"
-    screenshot_cache = Path(root_str) / "screenshot_cache"
-    vision_ledger = Path(root_str) / "vision_data" / "ledger.jsonl"
-    logs_dir = Path(root_str) / "logs"
-
-    lines: list[str] = []
-
-    # --- memory DB -----------------------------------------------
-    if memory_db.exists():
-        wal_path = str(memory_db) + "-wal"
-        db_bytes = await _dir_size(str(memory_db))
-        wal_bytes = await _dir_size(wal_path) if os.path.exists(wal_path) else 0
-        lines.append(f"memory DB: {_fmt_bytes(db_bytes)}" + (f", WAL: {_fmt_bytes(wal_bytes)}" if wal_bytes else ""))
-    else:
-        lines.append("memory DB: not found")
-
-    # --- server archive DB ---------------------------------------
-    if server_db.exists():
-        lines.append(f"server archive DB: {_fmt_bytes(await _dir_size(str(server_db)))}")
-    else:
-        lines.append("server archive DB: not found")
-
-    # --- ChromaDB ------------------------------------------------
-    if chroma_dir.exists():
-        lines.append(f"ChromaDB: {_fmt_bytes(await _dir_size(str(chroma_dir)))}")
-    else:
-        lines.append("ChromaDB: not found")
-
-    # --- TTS cache -----------------------------------------------
-    if tts_cache.exists():
-        lines.append(f"TTS cache: {_fmt_bytes(await _dir_size(str(tts_cache)))}")
-    else:
-        lines.append("TTS cache: not found")
-
-    # --- screenshot cache ----------------------------------------
-    if screenshot_cache.exists():
-        lines.append(f"screenshot cache: {_fmt_bytes(await _dir_size(str(screenshot_cache)))}")
-    else:
-        lines.append("screenshot cache: not found")
-
-    # --- vision ledger -------------------------------------------
-    if vision_ledger.exists():
-        lines.append(f"vision ledger: {_fmt_bytes(await _dir_size(str(vision_ledger)))}")
-    else:
-        lines.append("vision ledger: not found")
-
-    # --- logs dir ------------------------------------------------
-    if logs_dir.exists():
-        lines.append(f"logs: {_fmt_bytes(await _dir_size(str(logs_dir)))}")
-    else:
-        lines.append("logs: not found")
-
-    # --- disk usage warning --------------------------------------
-    try:
-        usage = await asyncio.to_thread(os.statvfs, root_str)
-        total = usage.f_blocks * usage.f_frsize
-        free = usage.f_bavail * usage.f_frsize
-        if total > 0:
-            used_pct = ((total - free) / total) * 100
-            if used_pct >= 90:
-                lines.append(f"WARNING: volume {used_pct:.0f}% full (critical)")
-            elif used_pct >= 80:
-                lines.append(f"CAUTION: volume {used_pct:.0f}% full")
-    except (OSError, AttributeError, TypeError) as exc:
-        logger.debug(f"Failed to check disk usage: {exc}")
-
+async def get_storage_status(config: dict[str, Any]) -> str:
+    """Sizes of what the bot keeps on disk, one per line, and a warning when the disk is nearly full."""
+    places = {
+        "memory DB": config.get("PERSISTENT_MEMORY_SQLITE_PATH"),
+        "server archive DB": config.get("SERVER_ARCHIVE_DB_PATH"),
+        "ChromaDB": config.get("PERSISTENT_MEMORY_CHROMA_PATH"),
+        "vision data": "vision_data",
+        "speech models": os.getenv("STT_CACHE_DIR", "stt/cache"),
+        "logs": "logs",
+    }
+    lines = [f"{name}: {_fmt_bytes(await _dir_size(str(path)))}" for name, path in places.items() if path and os.path.exists(path)]
+    disk = await asyncio.to_thread(shutil.disk_usage, ".")
+    used_pct = 100 * (disk.total - disk.free) / disk.total
+    if used_pct >= DISK_WARN_PCT:
+        lines.append(f"⚠️ disk {used_pct:.0f}% full, {_fmt_bytes(disk.free)} left")
     return "\n".join(lines)
 
 

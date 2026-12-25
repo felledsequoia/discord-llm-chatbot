@@ -2012,12 +2012,6 @@ class LLMBot(commands.Bot):
                         exc_info=True,
                     )
                     raise  # Re-raise other HTTP exceptions
-            finally:
-                sent = getattr(self, "_last_sent_message_for_finalize", None)
-                self.logger.debug(
-                    f"dispatch:finalize | sent={(sent is not None)}",
-                    extra={**base_extra, "event": "dispatch.send.finalize"},
-                )
 
     async def _send_chunked_reply(
         self,
@@ -2737,9 +2731,7 @@ class LLMBot(commands.Bot):
                 self.logger.debug("⏭️ Skipping RAG setup during tests")
                 return
 
-            # Check if RAG is configured and eager loading is enabled
-            rag_enabled = self.config.get("rag_enabled", True)
-            if not rag_enabled:
+            if os.getenv("ENABLE_RAG", "true").lower() != "true":
                 self.logger.info("⚠️  RAG system disabled via configuration")
                 return
 
@@ -3017,13 +3009,6 @@ class LLMBot(commands.Bot):
             # Close the database connection
             if hasattr(self, "db") and self.db.is_connected:
                 self.db.close()
-
-            # Close any other resources
-            if hasattr(self, "rag_system"):
-                try:
-                    await asyncio.wait_for(self.rag_system.close(), timeout=2.0)
-                except TimeoutError:
-                    self.logger.warning("RAG system close timed out")
 
             # Cancel remaining tasks with aggressive timeout
             current_task = asyncio.current_task()

@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING, Any
 import discord
 
 from bot.utils.logging import get_logger
+from bot.utils.uptime import format_uptime, uptime_seconds
 
 from .audit_store import (
     EVENT_DASHBOARD_REPLY_FAILURE,
@@ -137,7 +138,7 @@ class DashboardServices:
 
         try:
             bot_user = bot.user
-            uptime = _uptime(bot)
+            uptime = uptime_seconds()
             guild_count = len(bot.guilds) if bot.guilds else 0
 
             # Estimate total visible users
@@ -206,7 +207,7 @@ class DashboardServices:
                 "bot_id": str(bot_user.id) if bot_user else None,
                 "bot_avatar_url": avatar_url,
                 "uptime_seconds": uptime,
-                "uptime_human": _format_uptime(uptime),
+                "uptime_human": format_uptime(uptime),
                 "guild_count": guild_count,
                 "channel_count": channel_count,
                 "dm_count": dm_count,
@@ -899,31 +900,6 @@ class DashboardServices:
                 )
         except (sqlite3.Error, AttributeError, TypeError, ValueError) as e:
             logger.warning("Failed to archive DM message: %s", e)
-
-
-def _uptime(bot) -> int:
-    """Calculate bot uptime in seconds."""
-    if bot and hasattr(bot, "ready_at") and bot.ready_at:
-        return int((datetime.now(UTC) - bot.ready_at).total_seconds())
-    return 0
-
-
-def _format_uptime(seconds: int) -> str:
-    """Format uptime as human-readable string."""
-    if seconds < 0:
-        return "0s"
-    days, remainder = divmod(seconds, 86400)
-    hours, remainder = divmod(remainder, 3600)
-    minutes, secs = divmod(remainder, 60)
-    parts = []
-    if days:
-        parts.append(f"{days}d")
-    if hours:
-        parts.append(f"{hours}h")
-    if minutes:
-        parts.append(f"{minutes}m")
-    parts.append(f"{secs}s")
-    return " ".join(parts)
 
 
 def _iso(moment: datetime | None) -> str | None:

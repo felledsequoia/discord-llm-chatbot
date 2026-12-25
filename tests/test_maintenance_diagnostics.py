@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sqlite3
+from types import SimpleNamespace
 from typing import TYPE_CHECKING
 
 import pytest
@@ -13,46 +14,16 @@ if TYPE_CHECKING:
     from pathlib import Path
 
 
-class TestGetStorageStatus:
-    """Tests for get_storage_status()."""
-
-    @pytest.mark.asyncio
-    async def test_returns_string_with_expected_fields_missing_dirs(self, tmp_path: Path) -> None:
-        """When project dirs don't exist, get_storage_status reports 'not found'."""
-        # We can't easily relocate the project root, so we mock the paths
-        # indirectly by creating a minimal real scenario and checking the
-        # output contains expected field labels.
-        result = await get_storage_status()
-        assert isinstance(result, str)
-        assert len(result) > 0
-        # Every report should contain these field labels
-        for field in (
-            "memory DB",
-            "server archive DB",
-            "ChromaDB",
-            "TTS cache",
-            "screenshot cache",
-            "vision ledger",
-            "logs",
-        ):
-            assert field in result, f"Expected '{field}' in storage status output"
-
-    @pytest.mark.asyncio
-    async def test_shows_found_when_files_exist(self, tmp_path: Path) -> None:
-        """When the data directory with sqlite3 files exists, sizes are shown."""
-        # This test verifies the function works with real paths that actually
-        # exist in the project. The project already has data/server_archive.sqlite3.
-        result = await get_storage_status()
-        assert "server archive DB" in result
-        # Since the file exists in the project, should NOT say 'not found'
-        # (unless the path was moved)
-
-    @pytest.mark.asyncio
-    async def test_disk_usage_percentage_format(self) -> None:
-        """Verify output is under 200 chars per line (Discord-safe)."""
-        result = await get_storage_status()
-        for line in result.splitlines():
-            assert len(line) < 200, f"Line too long ({len(line)} chars): {line}"
+async def test_storage_status_measures_the_configured_places(tmp_path: Path, monkeypatch) -> None:
+    """The paths were fixed in the code, and two of them were wrong."""
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "elsewhere.db").write_bytes(b"x" * 2048)
+    disk = SimpleNamespace(total=1000, free=20)
+    monkeypatch.setattr("bot.maintenance.diagnostics.shutil.disk_usage", lambda path: disk)
+    report = await get_storage_status({"PERSISTENT_MEMORY_SQLITE_PATH": str(tmp_path / "elsewhere.db"), "SERVER_ARCHIVE_DB_PATH": "gone.db"})
+    assert report.splitlines() == ["memory DB: 2.0 KB", "⚠️ disk 98% full, 20 B left"]
+    disk.free = 500
+    assert "disk" not in await get_storage_status({})
 
 
 class TestCheckpointWAL:

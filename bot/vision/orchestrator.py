@@ -439,7 +439,8 @@ class VisionOrchestrator:
                         fallback = self.config.get("VISION_BUDGET_PARSE_FALLBACK_COST_USD", 0.02)
                         actual_cost_money = Money(f"{fallback}")
                         self.logger.warning(
-                            "vision:cost_zero_no_parser provider=unknown fallback_cost=%.4f",
+                            "vision:cost_zero_no_parser provider=%s fallback_cost=%.4f",
+                            response.provider.value,
                             fallback,
                         )
 

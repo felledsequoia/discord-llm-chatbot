@@ -1,7 +1,6 @@
 from __future__ import annotations
 
-import sys
-from queue import Queue
+import dataclasses
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -9,6 +8,8 @@ import discord
 import pytest
 
 from bot.commands.operator_commands import OperatorCommands
+from bot.memory.persistent_store import MemoryRecord, PersistentMemoryStore
+from bot.memory.service import CuratedMemoryService
 
 
 @pytest.fixture
@@ -16,14 +17,10 @@ def mock_bot():
     bot = MagicMock()
     bot.config = {
         "TEXT_BACKEND": "openrouter",
-        "rag_enabled": True,
     }
     bot.add_cog = AsyncMock()
-    bot._boot_time = 1_700_000_000.0
     bot._active_long_running_tasks = {}
-    bot._user_queues = {}
     bot.tts_manager = None
-    bot.web_extraction_service = None
     return bot
 
 
@@ -64,83 +61,43 @@ async def test_help_command_returns_capability_embed(operator_cog, mock_ctx) -> 
     assert "!search" in all_field_values
 
 
-@pytest.mark.asyncio
-async def test_status_command_reports_core_health_fields(operator_cog, mock_ctx, monkeypatch) -> None:
-    fake_psutil = SimpleNamespace(Process=lambda: SimpleNamespace(memory_info=lambda: SimpleNamespace(rss=128 * 1024 * 1024)))
-    monkeypatch.setitem(sys.modules, "psutil", fake_psutil)
-    monkeypatch.setattr(
-        "bot.commands.operator_commands.stt_manager",
-        SimpleNamespace(available=True, default_spec=SimpleNamespace(size="small")),
-    )
-    monkeypatch.setattr(
-        "bot.commands.operator_commands.get_server_feature_toggles",
-        lambda guild_id: {
-            "stt": True,
-            "tts": True,
-            "vision": True,
-            "image_generation": True,
-            "web_extraction": True,
-            "x_twitter_extraction": True,
-            "rag": True,
-        },
-    )
-
-    tts_manager = SimpleNamespace(
-        get_status=lambda: {"available": True, "engine": "edge"},
-        _file_cache={"a": object(), "b": object()},
-        _cache_max=8,
-    )
-    operator_cog.bot.tts_manager = tts_manager
-    operator_cog.bot.web_extraction_service = SimpleNamespace(_tier_b_available=True)
-    operator_cog.bot._active_long_running_tasks = {1: object()}
-    queue = Queue()
-    queue.put("queued")
-    operator_cog.bot._user_queues = {42: queue}
-
-    await operator_cog.status_command.callback(operator_cog, mock_ctx)
-
-    mock_ctx.reply.assert_called_once()
-    embed = mock_ctx.reply.call_args.kwargs["embed"]
-    fields = {field.name: field.value for field in embed.fields}
-    assert fields["Uptime"].endswith("s") or "m" in fields["Uptime"]
-    assert isinstance(fields["Active backend"], str)
-    assert "openrouter" in fields["Active backend"]
-    assert "enabled" in fields["RAG"]
-    assert "loaded=True" in fields["STT"]
-    assert "cache=2/8" in fields["TTS"]
-    assert "configured=" in fields["Playwright"]
-    assert "backpressure=yes" in fields["Queue / backpressure"]
-
-
-@pytest.mark.asyncio
-async def test_status_command_gracefully_handles_missing_optional_fields(mock_bot, monkeypatch) -> None:
-    cog = OperatorCommands(mock_bot)
-    ctx = MagicMock()
-    ctx.guild = None
-    ctx.reply = AsyncMock()
-
-    monkeypatch.setattr(
-        "bot.commands.operator_commands.stt_manager",
-        SimpleNamespace(available=False, default_spec=None),
-    )
-    monkeypatch.delitem(sys.modules, "psutil", raising=False)
-    monkeypatch.setattr(
-        "bot.commands.operator_commands.get_server_feature_toggles",
-        lambda guild_id: {
-            "stt": False,
-            "tts": False,
-            "vision": False,
-            "image_generation": False,
-            "web_extraction": False,
-            "x_twitter_extraction": False,
-            "rag": False,
-        },
-    )
-
+async def _status(cog, ctx) -> dict[str, str]:
     await cog.status_command.callback(cog, ctx)
-
     embed = ctx.reply.call_args.kwargs["embed"]
-    fields = {field.name: field.value for field in embed.fields}
-    assert fields["RAG"]
-    assert "manager=missing" in fields["TTS"]
-    assert "configured=" in fields["Playwright"]
+    return {field.name: field.value for field in embed.fields}
+
+
+async def test_status_reports_what_is_really_running(operator_cog, mock_ctx, monkeypatch, tmp_path) -> None:
+    """Vision, memory, storage and speech were read under names nothing sets, so they always said "missing"."""
+    monkeypatch.setenv("ENABLE_RAG", "false")
+    service = CuratedMemoryService.__new__(CuratedMemoryService)
+    service.enabled, service.store = True, PersistentMemoryStore(tmp_path / "memory.db")
+    await service.store.initialize()
+    blank = dict.fromkeys(field.name for field in dataclasses.fields(MemoryRecord))
+    now = "2026-12-25T00:00:00+00:00"
+    known = {"memory_id": "1", "user_id": "1", "context_type": "user", "text": "likes ferries", "summary": "", "importance": 1.0, "confidence": 1.0}
+    await service.store.upsert_memory(MemoryRecord(**blank | known | {"created_at": now, "updated_at": now, "source": "test", "metadata_json": "{}"}))
+    monkeypatch.setattr("bot.commands.operator_commands.get_memory_service", AsyncMock(return_value=service))
+    bot = operator_cog.bot
+    bot.config["PERSISTENT_MEMORY_SQLITE_PATH"] = str(tmp_path / "memory.db")
+    bot.vision_orchestrator = SimpleNamespace(gateway=SimpleNamespace(adapter=SimpleNamespace(providers={"cloudflare": object()})))
+    bot.tts_manager = SimpleNamespace(get_status=lambda: {"available": True, "engine": "edge", "warmup_status": "done"})
+    bot._active_long_running_tasks = {"a": object()}
+
+    fields = await _status(operator_cog, mock_ctx)
+
+    assert "cloudflare" in fields["Vision"]
+    assert "1 memories" in fields["Memory"]
+    assert "disabled" in fields["RAG"]
+    assert "model=" in fields["STT"] and "unknown" not in fields["STT"]
+    assert "engine=edge" in fields["TTS"]
+    assert fields["Running jobs"] == "1"
+    assert "memory DB: " in fields["Storage"]
+
+
+async def test_status_works_when_parts_are_off(operator_cog, mock_ctx, monkeypatch) -> None:
+    monkeypatch.setattr("bot.commands.operator_commands.get_memory_service", AsyncMock(return_value=SimpleNamespace(enabled=False)))
+    operator_cog.bot.vision_orchestrator = None
+    mock_ctx.guild = None
+    fields = await _status(operator_cog, mock_ctx)
+    assert "not running" in fields["Vision"] and "not running" in fields["TTS"] and "off" in fields["Memory"]

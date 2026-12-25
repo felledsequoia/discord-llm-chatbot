@@ -180,7 +180,7 @@ from .types import Command, ParsedCommand
 from .utils.attachment_text import read_attachment_text
 from .utils.file_utils import download_file
 from .utils.logging import get_logger
-from .vision.types import VisionError, VisionErrorType
+from .vision.types import FREE_PROVIDERS, VisionError, VisionErrorType
 from .core.output import safe_edit, safe_reply, safe_send
 from .vl.postprocess import sanitize_model_output, sanitize_vl_reply_text
 from .web import process_url
@@ -9745,7 +9745,7 @@ class Router:
                         self.logger.info(f"✅ Vision job completed successfully - job_id: {updated_job.job_id[:8]}")
                         return await self._handle_vision_success(updated_job, progress_msg, original_msg)
                     self.logger.warning(f"❌ Vision job failed - job_id: {updated_job.job_id[:8]}, state: {updated_job.state.value}")
-                    return await self._handle_vision_failure(updated_job, progress_msg)
+                    return await self._handle_vision_failure(updated_job, progress_msg, original_msg)
                 # Should not happen with proper watcher implementation
                 self.logger.error(f"🔴 Vision job watcher returned non-terminal job - job_id: {updated_job.job_id[:8]}")
                 return BotAction(content="Unexpected job monitoring result", error=True)
@@ -10698,11 +10698,10 @@ class Router:
             self.logger.error(f"❌ Vision success handling failed: {e}", exc_info=True)
             # Use unified failure card instead of legacy text
             try:
-                user = progress_msg.author if hasattr(progress_msg, "author") else None
                 failure_embed = self._build_vision_status_embed(
                     state="FAILED",
                     job=job,
-                    user=user,
+                    user=original_msg.author,
                     prompt=job.request.prompt if hasattr(job, "request") and hasattr(job.request, "prompt") else "",
                     response=None,
                     error_reason=f"Upload failed: {str(e)[:200]}...",
@@ -10713,17 +10712,14 @@ class Router:
                 await safe_edit(progress_msg, content="❌ Vision generation failed")
             return BotAction(content="Generation completed with upload issues", error=True)
 
-    async def _handle_vision_failure(self, job, progress_msg) -> BotAction:
+    async def _handle_vision_failure(self, job, progress_msg, original_msg: Message) -> BotAction:
         """Handle failed Vision generation with unified card system [REH]."""
         try:
-            # Get user from progress message for footer
-            user = progress_msg.author if hasattr(progress_msg, "author") else None
-
             # Build unified failure card
             failure_embed = self._build_vision_status_embed(
                 state="FAILED",
                 job=job,
-                user=user,
+                user=original_msg.author,
                 prompt=job.request.prompt if hasattr(job, "request") and hasattr(job.request, "prompt") else "",
                 response=None,
                 error_reason=job.error.user_message if job.error else "Unknown error occurred",
@@ -10917,9 +10913,7 @@ class Router:
                 timestamp=discord.utils.utcnow(),
             )
 
-            if hasattr(job, "error_message") and job.error_message:
-                reason = job.error_message[:512] + "..." if len(job.error_message) > 512 else job.error_message
-                embed.add_field(name="Reason", value=reason, inline=False)
+            embed.add_field(name="Reason", value=error_reason[:1024] or "unknown", inline=False)
 
             footer_text = f"Requested by {user.display_name} • Session: {job.job_id[:8]}"
             embed.set_footer(text=footer_text[:2048])
@@ -10957,13 +10951,10 @@ class Router:
                 inline=True,
             )
 
-            # Cost calculation
-            cost_str = "N/A"
-            if hasattr(response, "cost_info") and response.cost_info:
-                try:
-                    cost_str = f"${response.cost_info.total:.4f}"
-                except Exception:  # noqa: BLE001
-                    cost_str = "N/A"
+            if response.provider in FREE_PROVIDERS:
+                cost_str = "Free"
+            else:
+                cost_str = response.actual_cost.to_display_string(3) if response.actual_cost else "N/A"
             embed.add_field(name="Cost", value=cost_str, inline=True)
 
             # Results field
@@ -11002,8 +10993,8 @@ class Router:
 
         # Footer with user and session info
         footer_text = f"Requested by {user.display_name}"
-        if state == "COMPLETED" and response and hasattr(response, "model_name") and response.model_name:
-            footer_text += f" • Model: {response.model_name}"
+        if state == "COMPLETED" and response and response.model_used:
+            footer_text += f" • Model: {response.model_used}"
         else:
             footer_text += " • Model: —"
         footer_text += f" • Session: {job.job_id[:8]}"
