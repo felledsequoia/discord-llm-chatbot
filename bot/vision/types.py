@@ -64,6 +64,11 @@ class VisionProvider(Enum):
     HFSPACE = "hfspace"
 
 
+# These never bill: Cloudflare's free plan refuses when its daily allowance is
+# used up, and the public Space costs nothing. A zero cost from them is real.
+FREE_PROVIDERS = frozenset({VisionProvider.CLOUDFLARE, VisionProvider.HFSPACE})
+
+
 class VisionJobState(Enum):
     """Job state machine for orchestration."""
 

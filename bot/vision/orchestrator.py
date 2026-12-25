@@ -32,6 +32,7 @@ from .pricing_loader import get_pricing_table
 from .safety_filter import VisionSafetyFilter
 from .types import (
     EXPECTED_VISION_ERRORS,
+    FREE_PROVIDERS,
     VisionError,
     VisionErrorType,
     VisionJob,
@@ -398,7 +399,9 @@ class VisionOrchestrator:
 
                 # Determine actual cost via usage parser chain when available [REH]
                 actual_cost_money: Money
-                if hasattr(self, "usage_parser") and self.usage_parser:
+                if response.provider in FREE_PROVIDERS:
+                    actual_cost_money = Money.zero()
+                elif hasattr(self, "usage_parser") and self.usage_parser:
                     try:
                         usage_data = self.usage_parser.extract_usage_from_response(
                             provider=response.provider,
