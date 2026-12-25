@@ -610,6 +610,14 @@ class LLMBot(commands.Bot):
                         "x.syndication.hit",
                         "Syndication: final tier hit (produced text)",
                     )
+                    self.metrics.define_counter(
+                        "x.syndication.error_cooldown_hit",
+                        "Syndication: call skipped shortly after an error",
+                    )
+                    self.metrics.define_counter(
+                        "x.generic_fallback.skipped",
+                        "X post unreadable on every tier; generic page read skipped",
+                    )
                     # Vision routing counters [CMV][REH]
                     self.metrics.define_counter(
                         "vision.route.vl_only_bypass_t2i",

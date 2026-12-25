@@ -135,11 +135,8 @@ class GracefulShutdown:
                 exc_info=True,
             )
         finally:
-            # Force exit if needed
-            if self.bot.is_closed():
-                logger.debug("✅ Bot connection already closed")
-            else:
-                logger.warning("⚠️ Bot connection still open after shutdown")
+            # Last on purpose: the steps above save state while the connection is still up.
+            if not self.bot.is_closed():
                 await self.bot.close()
 
     async def _execute_shutdown_tasks(self) -> None:
