@@ -5938,7 +5938,7 @@ class Router:
 
         # Vision modalities need model override from provider ladder
         if modality in (InputModality.SINGLE_IMAGE, InputModality.MULTI_IMAGE):
-            return await self._handle_image_with_model(item, model_override=provider_config.model, message=message)
+            return await self._handle_image_with_model(item, model_override=f"{provider_config.name}|{provider_config.model}", message=message)
 
         handler = handlers.get(modality, self._handle_unknown)
         return await handler(item, message=message)

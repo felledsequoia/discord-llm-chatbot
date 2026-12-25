@@ -200,8 +200,11 @@ def _nim_reasoning_extra_body(provider: str | None, config: dict[str, Any] | Non
     unset) sends top-level reasoning_effort when an effort is set. Measured:
     super-vl honours it (low ~half the reasoning, high +25%), ultra honours high,
     lightning ignores it; step-5 ignores enable_thinking entirely.
+
+    Cloudflare Workers AI takes the same switch. Live 2026-12-25, five pictures:
+    gemma-4-26b 11.7s thinking vs 4.2s not, same facts found.
     """
-    if str(provider or "").strip().lower() != "nvidia":
+    if str(provider or "").strip().lower() not in ("nvidia", "cloudflare"):
         return {}
     cfg = config if config is not None else load_config()
     effort = _reasoning_effort(cfg)
@@ -443,6 +446,10 @@ def _atexit_close_clients() -> None:
 atexit.register(_atexit_close_clients)
 
 
+# Workers AI speaks the OpenAI chat format at this path. [CMV]
+_CLOUDFLARE_AI_BASE = "https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/v1"
+
+
 def _resolve_openai_compatible_endpoint(provider_name: str | None, config: dict[str, Any]) -> tuple[str | None, str | None, str]:
     """Resolve API key/base URL for OpenAI-compatible ladders."""
     provider = str(provider_name or "openrouter").strip().lower()
@@ -457,6 +464,12 @@ def _resolve_openai_compatible_endpoint(provider_name: str | None, config: dict[
             config.get("OPENROUTER_API_KEY") or config.get("OPENAI_API_KEY") or config.get("VISION_API_KEY"),
             "https://openrouter.ai/api/v1",
             "openrouter",
+        )
+    if provider == "cloudflare":
+        return (
+            config.get("CLOUDFLARE_API_TOKEN"),
+            _CLOUDFLARE_AI_BASE.format(account_id=config.get("CLOUDFLARE_ACCOUNT_ID") or ""),
+            "cloudflare",
         )
     return (
         config.get("OPENAI_API_KEY"),
@@ -1437,9 +1450,12 @@ async def _generate_vl_response_with_retry(
 
     # Fallback: single-provider path (non-OpenRouter base or model_override specified)
     # Use model_override if provided, else first model from VL_MODEL ladder or default
+    provider_hint = ""
     if model_override:
-        model_name = model_override.strip()
-        logger.info(f"[VL] Using model_override={model_name} (single-provider mode)")
+        # "provider|model", as in the ladders. Without the provider a NIM rung was
+        # asked at OpenRouter: 400 "not a valid model ID", every time. [REH]
+        provider_hint, _, model_name = model_override.strip().rpartition("|")
+        logger.info(f"[VL] Using model_override={model_override.strip()} (single-provider mode)")
     else:
         ladder = get_vl_model_ladder()
         if not ladder:
@@ -1453,7 +1469,7 @@ async def _generate_vl_response_with_retry(
         timeout_seconds = 30.0
 
     single_api_key, single_base_url, single_provider = _resolve_openai_compatible_endpoint(
-        "nvidia" if "nvidia.com" in base_url.lower() else "openrouter" if "openrouter" in base_url.lower() else "openai",
+        provider_hint or ("nvidia" if "nvidia.com" in base_url.lower() else "openrouter" if "openrouter" in base_url.lower() else "openai"),
         config,
     )
     client = _make_openai_async_client(

@@ -124,6 +124,31 @@ def _discovered_vision_ladder(timeouts_env: str | None) -> list["ProviderConfig"
     return ladder
 
 
+def _with_cloudflare_vision(ladder: list["ProviderConfig"], config: dict[str, Any]) -> list["ProviderConfig"]:
+    """Put Cloudflare's free vision model first when its keys are set. [REH][PA]
+
+    2026-12-18..25 NVIDIA answered every picture with 503 "content safety screening
+    is temporarily unavailable" while OpenRouter's shared free Google quota was full:
+    all rungs down, pictures unread for a week. Cloudflare hosts the same gemma-4-26b
+    on a quota of our own: ~4s and ~13 of the 10,000 free daily neurons per picture.
+
+    Left alone when auto-discovery is off (then the env ladder is exact) or when the
+    env ladder already places a "cloudflare|..." rung.
+    """
+    model = str(config.get("CLOUDFLARE_VISION_MODEL") or "").strip()
+    if model.lower() in ("", "0", "off", "none", "false") or any(pc.name == "cloudflare" for pc in ladder):
+        return ladder
+    if not (config.get("CLOUDFLARE_ACCOUNT_ID") and config.get("CLOUDFLARE_API_TOKEN")):
+        return ladder
+    try:
+        from bot.vision.free_model_discovery import is_enabled
+    except ImportError:  # package half-imported at start-up; refresh_from_env() runs again later
+        return ladder
+    if not is_enabled():
+        return ladder
+    return [ProviderConfig("cloudflare", model, timeout=DISCOVERED_VISION_TIMEOUT_S), *ladder]
+
+
 # Default per-attempt timeout for auto-discovered text rungs (seconds). [CMV]
 DISCOVERED_TEXT_TIMEOUT_S = 25.0
 
@@ -178,7 +203,8 @@ def _discovered_text_ladder(timeouts_env: str | None) -> list["ProviderConfig"]:
 # providers (ollama, internal) cost nothing and are always allowed. NVIDIA NIM
 # (integrate.api.nvidia.com) is not here: its API catalog is free and only
 # rate-limited, and it is the off-OpenRouter fallback once the shared free
-# daily quota is spent. [SFT][CMV]
+# daily quota is spent. Nor is Cloudflare: its free plan refuses once the daily
+# neurons are gone, it does not bill. [SFT][CMV]
 _BILLABLE_PROVIDERS: frozenset[str] = frozenset({"openrouter", "openai", "novita", "together"})
 _ENV_ALLOW_PAID_VISION = "VISION_ALLOW_PAID_FALLBACK"
 
@@ -680,6 +706,7 @@ class EnhancedRetryManager:
         # Keep a concise vision ladder for predictable fallbacks in tests
         if not self.provider_configs.get("vision"):
             self.provider_configs["vision"] = default_vision[:2]
+        self.provider_configs["vision"] = _with_cloudflare_vision(self.provider_configs["vision"], config)
 
         # Log parsed ladders
         try:
@@ -992,6 +1019,7 @@ class EnhancedRetryManager:
         budget_exhausted = False
 
         quota_skipped = 0
+        rejected_keys: set[str] = set()  # providers that refused our key during this call
 
         self._ensure_probe_when_all_circuits_open(providers)
 
@@ -1006,6 +1034,10 @@ class EnhancedRetryManager:
                     logger.info(f"⚡ Skipping OpenRouter :free rungs (daily free quota spent, resets in {openrouter_quota.remaining_s():.0f}s)")
                 quota_skipped += 1
                 fallback_occurred = True
+                continue
+
+            if provider_config.name in rejected_keys:
+                logger.info(f"⚡ Skipping {provider_key} (same rejected key)")
                 continue
 
             # Check circuit breaker
@@ -1103,8 +1135,8 @@ class EnhancedRetryManager:
                         breaker.status = ProviderStatus.CIRCUIT_OPEN
                         breaker.cooldown_duration = max(float(breaker.cooldown_duration or 0.0), 60.0, dead_model_cooldown)
                         break
-                    # Auth failures should short-circuit the entire ladder: trying more models
-                    # with the same bad credentials just burns budget and latency.
+                    # A rejected key rules out every model behind that key, and only those:
+                    # the other providers have keys of their own. [REH]
                     if not self._is_retryable_error(e):
                         msg_lower = f"{type(e).__name__}: {e}".lower()
                         if any(
@@ -1118,16 +1150,10 @@ class EnhancedRetryManager:
                                 "bad api key",
                             )
                         ) and ("401" in msg_lower or "403" in msg_lower) and "502" not in msg_lower:
-                            logger.error(f"❌ Authentication failure for {provider_key}; aborting ladder: {type(e).__name__}: {e}", exc_info=True)
-                            total_time = time.time() - start_time
-                            return RetryResult(
-                                success=False,
-                                error=e,
-                                attempts=total_attempts,
-                                total_time=total_time,
-                                provider_used=provider_key,
-                                fallback_occurred=fallback_occurred or provider_idx > 0,
-                            )
+                            logger.error(f"❌ Authentication failure for {provider_key}; skipping its other models: {type(e).__name__}: {e}", exc_info=True)
+                            rejected_keys.add(provider_config.name)
+                            last_exception = e
+                            break
 
                     logger.warning(f"⚠️ Attempt {attempt + 1} failed with {provider_key}: {type(e).__name__}: {e}")
                     # Keep track of the last exception so callers can inspect specifics (e.g., Retry-After)

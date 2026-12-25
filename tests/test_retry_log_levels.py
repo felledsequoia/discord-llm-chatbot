@@ -4,7 +4,7 @@ A non-retryable provider error and a 404/no-endpoints model are both *handled*
 routing decisions — the ladder benches that provider and moves to the next one.
 Logging them via `logger.exception` printed a full traceback at ERROR, which
 reads as a crash in the console and buries the genuinely fatal cases (auth
-failure, which aborts the whole ladder and stays at ERROR).
+failure, which rules out every model behind that key and stays at ERROR).
 """
 
 from __future__ import annotations
@@ -61,7 +61,7 @@ class TestLadderLogLevels:
         assert not _records(caplog, logging.ERROR)
 
     async def test_auth_failure_still_logs_error_with_traceback(self, caplog) -> None:
-        """Aborts the whole ladder and needs operator action — stays loud."""
+        """Rules out the whole provider and needs operator action — stays loud."""
         caplog.set_level(logging.WARNING, logger="bot.enhanced_retry")
         mgr, factory = _ladder(APIError("Error code: 401 - invalid api key"))
 
