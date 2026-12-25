@@ -17,7 +17,7 @@ def log_command(
 
     Args:
         ctx: The command context from discord.py.
-        event: A string describing the event (e.g., 'add_memory').
+        event: A string describing the event (e.g., 'server_memory_add').
         detail: An optional dictionary for additional structured details.
         success: A boolean indicating if the command was successful.
 

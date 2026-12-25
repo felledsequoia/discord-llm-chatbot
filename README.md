@@ -40,7 +40,7 @@
   * **Native voice publishing** for Discord voice channels.
 * **Memory & Archival**
   * Persistent user/server profiles with auto-save.
-  * Curated memory service with semantic memory (explicit + inferred).
+  * Curated memory: short facts per person (explicit + inferred), in one SQLite file; nothing to index, and deleted means erased.
   * Memory distiller: background mining of archived chat (idle while the profile extractor is on).
   * Server Archive: SQLite-backed message archival with distillation and search.
 * **Ops**
@@ -276,7 +276,7 @@ flowchart TD
     %% ── Background Tasks ───────────────────────────────────────
     subgraph Background["Background Tasks (spawn_background_tasks)"]
         MEM_SAVE["memory_profiler autosave (periodic .json)"]
-        MEM_SERVICE["curated memory service (semantic store)"]
+        MEM_SERVICE["curated memory service (data/memory.db)"]
         DISTILLER["memory distiller (archive summarization)"]
         ARCH_SERVICE["server archive service (SQLite ingestion)"]
         JANITOR["janitor (cache/log cleanup, periodic)"]
@@ -330,7 +330,7 @@ flowchart TD
         CACHE_STT_FILES["cache/stt_* + cache/video_audio + cache/youtube_transcripts"]
         PROF["user_profiles/ + server_profiles/"]
         VDATA["vision_data/ + logs/"]
-        MEMDB["memory/ (semantic store JSON)"]
+        MEMDB["data/memory.db (saved memories, SQLite)"]
         ARCHDB["archive/ (SQLite)"]
     end
 
@@ -522,7 +522,7 @@ Python port of [SaucyBot](https://github.com/Sn0wCrack/saucybot-discord)'s link 
 * Screenshot: `!ss <url>`
 * Video transcription: `!watch <url>` (aliases `!transcribe`, `!listen`)
 * TTS and speech: `!tts <text>` / `!tts on|off` / `!say <text>` / `!speak <text>`
-* Memory: `!memory add <content>`, `!memory list`, `!memory clear`
+* Memory: `!memory add <content>`, `!memory list`, `!memory-search <query>`, `!memory-del <id or words>`, `!memory clear`
 * Context & privacy: `!context_reset`, `!context_stats`, `!privacy_optout`, `!privacy_optin`
 * Admin/Config: `!reload-config`, `!config-status`, `!alert`, `!rag <subcommand>`
 * Janitor: `!janitor run`, `!janitor status`

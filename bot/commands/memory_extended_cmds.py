@@ -13,8 +13,11 @@ from discord.ext import commands
 from bot.config import load_config
 from bot.core.output import safe_send
 from bot.memory import get_memory_service
+from bot.memory.service import SEARCH_READ_LIMIT
 
 logger = logging.getLogger(__name__)
+
+MAX_LISTED = 25  # the most fields one Discord embed can have
 
 
 class ExtendedMemoryCommands(commands.Cog):
@@ -50,9 +53,6 @@ class ExtendedMemoryCommands(commands.Cog):
                 queue_size = service.queue.qsize()
                 embed.add_field(name="Queue Depth", value=str(queue_size), inline=True)
 
-                chroma_status = "ready" if service.semantic_store.collection is not None else "initializing"
-                embed.add_field(name="Vector Store", value=chroma_status, inline=True)
-
                 store_status = "ready" if service.store.initialized else "initializing"
                 embed.add_field(name="SQLite Store", value=store_status, inline=True)
             else:
@@ -73,11 +73,11 @@ class ExtendedMemoryCommands(commands.Cog):
         """Review your recent curated memories with context.
 
         Args:
-            limit: Number of memories to review (default: 10, max: 50)
+            limit: Number of memories to review (default: 10, max: 25)
 
         """
         try:
-            limit = min(max(1, int(limit)), 50)
+            limit = min(max(1, int(limit)), MAX_LISTED)
             service = await get_memory_service(self.bot)
 
             if not service or not service.enabled:
@@ -92,7 +92,7 @@ class ExtendedMemoryCommands(commands.Cog):
                 return
 
             embed = discord.Embed(
-                title=f"Your Curated Memories ({len(records)} shown)",
+                title="Your newest memories",
                 color=discord.Color.blue(),
             )
 
@@ -109,7 +109,7 @@ class ExtendedMemoryCommands(commands.Cog):
                     inline=False,
                 )
 
-            await ctx.send(embed=embed)
+            await safe_send(ctx, embed=embed)
 
         except Exception as e:
             logger.error(f"Error in memory-review: {e}", exc_info=True)
@@ -117,11 +117,8 @@ class ExtendedMemoryCommands(commands.Cog):
 
     @staticmethod
     def _parse_memory_ids(raw: str) -> list[str]:
-        """Split whitespace-separated IDs, preserving order and de-duping."""
-        seen: dict[str, None] = {}
-        for token in (raw or "").split():
-            seen.setdefault(token, None)
-        return list(seen)
+        """The IDs in the text, in order and once each. People paste them with commas and backticks."""
+        return list(dict.fromkeys((raw or "").lower().replace(",", " ").replace("`", " ").split()))
 
     @staticmethod
     def _resolve_memory_target(owned: list, raw_id: str) -> tuple[object | None, str | None]:
@@ -204,7 +201,7 @@ class ExtendedMemoryCommands(commands.Cog):
                 return
 
             requester_id = str(ctx.author.id)
-            owned = await service.list_user_memories(requester_id, limit=500)
+            owned = await service.list_user_memories(requester_id, limit=SEARCH_READ_LIMIT)
             targets, errors = self._resolve_memory_targets(owned, raw_ids)
 
             if errors:
@@ -241,7 +238,7 @@ class ExtendedMemoryCommands(commands.Cog):
             from bot.core.permissions import is_admin_user
 
             if ctx.guild and not await is_admin_user(ctx.author, self.bot):
-                await ctx.send("🔒 In guilds, only owners/admins can disable memory.")
+                await ctx.send("🔒 In a server only admins can use this. Send me `!memory-disable` in a DM: there it works for everyone.")
                 return
 
             if self._set_memory_enabled(str(ctx.author.id), enabled=False):
@@ -255,7 +252,7 @@ class ExtendedMemoryCommands(commands.Cog):
 
     @commands.command(name="memory-enable", aliases=["mem-enable"])
     async def memory_enable(self, ctx) -> None:
-        """ "Re-enable memory ingestion for your profile.
+        """Re-enable memory ingestion for your profile.
 
         Same permission rules as memory-disable.
         """
@@ -263,7 +260,7 @@ class ExtendedMemoryCommands(commands.Cog):
             from bot.core.permissions import is_admin_user
 
             if ctx.guild and not await is_admin_user(ctx.author, self.bot):
-                await ctx.send("🔒 In guilds, only owners/admins can enable memory.")
+                await ctx.send("🔒 In a server only admins can use this. Send me `!memory-enable` in a DM: there it works for everyone.")
                 return
 
             if self._set_memory_enabled(str(ctx.author.id), enabled=True):
@@ -295,7 +292,7 @@ class ExtendedMemoryCommands(commands.Cog):
                 return
 
             user_id = str(ctx.author.id)
-            records = await service.list_user_memories(user_id, limit=50)
+            records = await service.list_user_memories(user_id, limit=SEARCH_READ_LIMIT)
 
             if not records:
                 await ctx.send("You don't have any memories to export.")
@@ -342,11 +339,11 @@ class ExtendedMemoryCommands(commands.Cog):
         """Show your most recent stored memories.
 
         Args:
-            limit: Number of memories to show (default: 5, max: 50)
+            limit: Number of memories to show (default: 5, max: 25)
 
         """
         try:
-            limit = min(max(1, int(limit)), 50)
+            limit = min(max(1, int(limit)), MAX_LISTED)
             service = await get_memory_service(self.bot)
             if not service or not service.enabled:
                 await ctx.send("❌ Memory service is not enabled.")
@@ -360,7 +357,7 @@ class ExtendedMemoryCommands(commands.Cog):
                 return
 
             embed = discord.Embed(
-                title=f"🧠 Your Memories ({len(records)} total, showing {limit})",
+                title="🧠 Your newest memories",
                 color=discord.Color.purple(),
             )
 
@@ -376,7 +373,7 @@ class ExtendedMemoryCommands(commands.Cog):
                 )
 
             embed.set_footer(text="Use !memories-show <n> for more, !memory-forget <id> to delete")
-            await ctx.send(embed=embed)
+            await safe_send(ctx, embed=embed)
 
         except Exception as e:
             logger.error(f"Error in memories-show: {e}", exc_info=True)

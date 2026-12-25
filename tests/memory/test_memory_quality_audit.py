@@ -6,15 +6,13 @@ stored in data/memory.db and then surfaced in unrelated replies.
 
 from __future__ import annotations
 
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import MagicMock
 
 import pytest
 
 from bot.memory.archive_distiller import MemoryArchiveDistiller
 from bot.memory.curator import CuratedMemoryCurator, strip_user_mentions
-from bot.memory.persistent_store import MemoryRecord
-from bot.memory.semantic_store import cosine_from_l2
-from bot.memory.service import MEMORY_BLOCK_HEADER, CuratedMemoryService, render_memory_block
+from bot.memory.service import MEMORY_BLOCK_HEADER, render_memory_block
 
 BOT_ID = 1111
 
@@ -95,35 +93,6 @@ def test_distiller_checks_raw_content_not_clean_content() -> None:
     assert distiller._curate_candidate(kept) is None
 
 
-@pytest.mark.parametrize(("distance", "expected"), [(0.0, 1.0), (2.0, 0.0), (1.0, 0.5), (4.0, 0.0), (None, 0.0)])
-def test_cosine_from_l2(distance, expected) -> None:
-    assert cosine_from_l2(distance) == pytest.approx(expected)
-
-
-def _memory_record(memory_id: str) -> MemoryRecord:
-    return MemoryRecord(
-        memory_id=memory_id,
-        user_id="1",
-        guild_id="g",
-        channel_id=None,
-        thread_id=None,
-        source_message_id=None,
-        context_type="user_preference",
-        text=f"fact {memory_id}",
-        summary=f"fact {memory_id}",
-        importance=0.9,
-        confidence=0.95,
-        created_at="2026-10-01T00:00:00+00:00",
-        updated_at="2026-10-01T00:00:00+00:00",
-        last_accessed_at=None,
-        expires_at=None,
-        source="inferred_curated",
-        deleted_at=None,
-        chroma_id=None,
-        metadata_json="{}",
-    )
-
-
 def _record(memory_id: str, summary: str) -> dict:
     return {"memory_id": memory_id, "summary": summary, "text": summary}
 
@@ -133,22 +102,3 @@ def test_render_memory_block_dedupes_and_frames_as_background() -> None:
     block = render_memory_block(items, max_chars=1000)
     assert block == f"{MEMORY_BLOCK_HEADER}\n- Prefers dark mode"
     assert render_memory_block([], max_chars=1000) == ""
-
-
-async def test_low_relevance_hits_are_dropped_and_scope_is_owner_filtered() -> None:
-    svc = CuratedMemoryService(bot=None)
-    svc.enabled = True
-    svc.min_relevance = 0.25
-    hits = [
-        {"memory_id": "near", "document": "d", "metadata": {"user_id": "1", "guild_id": "g"}, "semantic_score": 0.6},
-        {"memory_id": "far", "document": "d", "metadata": {"user_id": "1", "guild_id": "g"}, "semantic_score": 0.15},
-    ]
-    svc.semantic_store = MagicMock(query=AsyncMock(return_value=hits))
-    svc.store = MagicMock(
-        initialize=AsyncMock(),
-        fetch_active_by_ids=AsyncMock(side_effect=lambda ids: [_memory_record(i) for i in ids]),
-    )
-    out = await svc.semantic_search("yo", user_id="1", guild_id="g", channel_id=None, thread_id=None)
-    assert [item["memory_id"] for item in out] == ["near"]
-    wheres = [call.kwargs.get("where") for call in svc.semantic_store.query.await_args_list]
-    assert {"$and": [{"guild_id": "g"}, {"user_id": "1"}]} in wheres

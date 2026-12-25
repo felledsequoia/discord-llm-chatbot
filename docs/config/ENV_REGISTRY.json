@@ -489,17 +489,6 @@
       "valid_values": null
     },
     {
-      "key": "MAX_MEMORIES",
-      "group": "CORE",
-      "description": "",
-      "required": false,
-      "sensitive": false,
-      "type": "unknown",
-      "default": null,
-      "all_defaults": [],
-      "valid_values": null
-    },
-    {
       "key": "MAX_RESPONSE_TOKENS",
       "group": "CORE",
       "description": "",
@@ -533,20 +522,6 @@
       "default": "'20000'",
       "all_defaults": [
         "'20000'"
-      ],
-      "valid_values": null
-    },
-    {
-      "key": "MAX_USER_MEMORY",
-      "group": "CORE",
-      "description": "",
-      "required": false,
-      "sensitive": false,
-      "type": "int",
-      "default": "'10'",
-      "all_defaults": [
-        "'10'",
-        "100"
       ],
       "valid_values": null
     },

@@ -14,71 +14,7 @@ from bot.memory.scoring import combined_score, recency_score
 from bot.memory.service import MEMORY_BLOCK_HEADER, CuratedMemoryService
 
 
-def _flat_where(where):
-    """Flatten Chroma's {"$and": [{...}, {...}]} into one equality dict."""
-    if where and "$and" in where:
-        merged = {}
-        for clause in where["$and"]:
-            merged.update(clause)
-        return merged
-    return where or {}
-
-
-class FakeSemanticStore:
-    def __init__(self, records=None) -> None:
-        self.records = records or {}
-        self.calls = []
-        self.upserts = []
-        self.deleted = []
-        self.deleted_many = []
-        self.initialized = False
-
-    async def initialize(self) -> None:
-        self.initialized = True
-
-    async def upsert(self, memory_id, document, metadata):
-        self.upserts.append((memory_id, document, metadata))
-        self.records[memory_id] = {
-            "memory_id": memory_id,
-            "document": document,
-            "metadata": metadata,
-        }
-        return memory_id
-
-    async def delete(self, memory_id) -> None:
-        self.deleted.append(memory_id)
-        self.records.pop(memory_id, None)
-
-    async def delete_many(self, memory_ids) -> None:
-        self.deleted_many.append(list(memory_ids))
-        for memory_id in memory_ids:
-            self.records.pop(memory_id, None)
-
-    async def query(self, query, top_k=6, where=None, where_document=None):
-        self.calls.append(
-            {
-                "query": query,
-                "top_k": top_k,
-                "where": where,
-                "where_document": where_document,
-            },
-        )
-        results = []
-        for payload in self.records.values():
-            metadata = payload["metadata"]
-            if any(metadata.get(key) != value for key, value in _flat_where(where).items()):
-                continue
-            if query.lower() not in (payload["document"] or "").lower():
-                continue
-            results.append(
-                {
-                    "memory_id": payload["memory_id"],
-                    "document": payload["document"],
-                    "metadata": payload["metadata"],
-                    "semantic_score": 0.92,
-                },
-            )
-        return results[:top_k]
+PLACE = {"guild_id": "guild-1", "channel_id": "channel-1", "thread_id": None}
 
 
 class DummyQueue:
@@ -88,13 +24,6 @@ class DummyQueue:
     async def enqueue(self, candidate) -> bool:
         self.enqueued.append(candidate)
         return True
-
-
-@pytest.fixture
-async def persistent_store(tmp_path):
-    store = PersistentMemoryStore(tmp_path / "memory.db")
-    await store.initialize()
-    return store
 
 
 @pytest.fixture
@@ -130,14 +59,24 @@ def make_record():
 
 @pytest.fixture
 def service(tmp_path):
-    store = PersistentMemoryStore(tmp_path / "memory.db")
-    fake_semantic = FakeSemanticStore()
     svc = CuratedMemoryService(bot=None)
     svc.enabled = True
-    svc.store = store
-    svc.semantic_store = fake_semantic
+    svc.store = PersistentMemoryStore(tmp_path / "memory.db")
     svc.queue = DummyQueue()
     return svc
+
+
+@pytest.fixture
+def alike(monkeypatch):
+    """Decide how close the word model finds any two texts."""
+
+    def _alike(score: float) -> None:
+        async def closeness(query, texts):
+            return [score] * len(texts)
+
+        monkeypatch.setattr("bot.memory.service.closeness", closeness)
+
+    return _alike
 
 
 @pytest.mark.asyncio
@@ -159,8 +98,7 @@ async def test_schema_bootstrap_is_idempotent(tmp_path) -> None:
     assert table_exists is not None
 
 
-@pytest.mark.asyncio
-async def test_explicit_memory_add_stores_sqlite_and_semantic(service) -> None:
+async def test_explicit_memory_add_is_stored(service) -> None:
     record = await service.add_explicit_memory(
         user_id="user-1",
         text="I prefer dark mode",
@@ -172,361 +110,49 @@ async def test_explicit_memory_add_stores_sqlite_and_semantic(service) -> None:
 
     stored = await service.store.get_memory(record.memory_id)
     assert stored is not None
+    assert (stored.user_id, stored.source_message_id) == ("user-1", "msg-1")
     assert stored.summary == "They said: I prefer dark mode"
-    assert service.semantic_store.upserts
-    memory_id, document, metadata = service.semantic_store.upserts[0]
-    assert memory_id == record.memory_id
-    assert document == record.summary
-    assert metadata["user_id"] == "user-1"
 
 
-@pytest.mark.asyncio
-async def test_delete_and_wipe_remove_from_retrieval(tmp_path) -> None:
-    store = PersistentMemoryStore(tmp_path / "memory.db")
-    await store.initialize()
-    now = datetime.now(UTC).isoformat()
-    active = MemoryRecord(
-        memory_id="mem-active",
-        user_id="user-1",
-        guild_id="guild-1",
-        channel_id="channel-1",
-        thread_id=None,
-        source_message_id=None,
-        context_type="user_preference",
-        text="I prefer dark mode",
-        summary="prefers dark mode",
-        importance=0.9,
-        confidence=0.95,
-        created_at=now,
-        updated_at=now,
-        last_accessed_at=None,
-        expires_at=None,
-        source="explicit_memory_command",
-        deleted_at=None,
-        chroma_id=None,
-        metadata_json="{}",
-    )
-    wiped = MemoryRecord(**{**active.to_dict(), "memory_id": "mem-wipe", "summary": "likes tea"})
-    await store.upsert_memory(active)
-    await store.upsert_memory(wiped)
+async def test_delete_and_wipe_remove_from_the_prompt(service, make_record) -> None:
+    await service.store.upsert_memory(make_record(memory_id="mem-active"))
+    await service.store.upsert_memory(make_record(memory_id="mem-wipe", summary="likes tea"))
+    ask = {"user_id": "user-1", "query": "anything", **PLACE}
+    assert "prefers dark mode" in await service.build_prompt_block(**ask)
 
-    fake_semantic = FakeSemanticStore(
-        {
-            "mem-active": {
-                "memory_id": "mem-active",
-                "document": "prefers dark mode",
-                "metadata": {
-                    "user_id": "user-1",
-                    "guild_id": "guild-1",
-                    "channel_id": "channel-1",
-                    "context_type": "user_preference",
-                    "created_at": now,
-                    "importance": 0.9,
-                    "confidence": 0.95,
-                },
-            },
-            "mem-wipe": {
-                "memory_id": "mem-wipe",
-                "document": "likes tea",
-                "metadata": {
-                    "user_id": "user-1",
-                    "guild_id": "guild-1",
-                    "channel_id": "channel-1",
-                    "context_type": "user_preference",
-                    "created_at": now,
-                    "importance": 0.9,
-                    "confidence": 0.95,
-                },
-            },
-        },
-    )
-    svc = CuratedMemoryService(bot=None)
-    svc.enabled = True
-    svc.store = store
-    svc.semantic_store = fake_semantic
-    svc.queue = DummyQueue()
+    await service.delete_memory("mem-active")
+    after_delete = await service.build_prompt_block(**ask)
+    assert "prefers dark mode" not in after_delete and "likes tea" in after_delete
 
-    before = await svc.build_prompt_block(
-        user_id="user-1",
-        guild_id="guild-1",
-        channel_id="channel-1",
-        thread_id=None,
-        query="dark mode",
-        top_k=6,
-        max_chars=200,
-    )
-    assert "prefers dark mode" in before
-
-    await svc.delete_memory("mem-active")
-    after_delete = await svc.build_prompt_block(
-        user_id="user-1",
-        guild_id="guild-1",
-        channel_id="channel-1",
-        thread_id=None,
-        query="dark mode",
-        top_k=6,
-        max_chars=200,
-    )
-    assert "prefers dark mode" not in after_delete
-    assert "mem-active" in fake_semantic.deleted
-
-    wiped_count = await svc.wipe_user_memories("user-1")
-    assert wiped_count == 1
-    assert fake_semantic.deleted_many
-    after_wipe = await svc.build_prompt_block(
-        user_id="user-1",
-        guild_id="guild-1",
-        channel_id="channel-1",
-        thread_id=None,
-        query="tea",
-        top_k=6,
-        max_chars=200,
-    )
-    assert after_wipe == ""
+    assert await service.wipe_user_memories("user-1") == 1
+    assert await service.build_prompt_block(**ask) == ""
 
 
-@pytest.mark.asyncio
-async def test_expired_memories_are_not_returned(tmp_path) -> None:
-    store = PersistentMemoryStore(tmp_path / "memory.db")
-    await store.initialize()
+async def test_expired_memories_are_not_returned(service, make_record) -> None:
     past = (datetime.now(UTC) - timedelta(days=1)).isoformat()
-    record = MemoryRecord(
-        memory_id="mem-expired",
-        user_id="user-1",
-        guild_id="guild-1",
-        channel_id="channel-1",
-        thread_id=None,
-        source_message_id=None,
-        context_type="temporary_context",
-        text="Temporary note",
-        summary="temporary note",
-        importance=0.4,
-        confidence=0.8,
-        created_at=past,
-        updated_at=past,
-        last_accessed_at=None,
-        expires_at=past,
-        source="inferred_curated",
-        deleted_at=None,
-        chroma_id=None,
-        metadata_json="{}",
-    )
-    await store.upsert_memory(record)
-    fake_semantic = FakeSemanticStore(
-        {
-            "mem-expired": {
-                "memory_id": "mem-expired",
-                "document": "temporary note",
-                "metadata": {
-                    "user_id": "user-1",
-                    "guild_id": "guild-1",
-                    "channel_id": "channel-1",
-                    "context_type": "temporary_context",
-                    "created_at": past,
-                    "expires_at": past,
-                    "importance": 0.4,
-                    "confidence": 0.8,
-                },
-            },
-        },
-    )
-    svc = CuratedMemoryService(bot=None)
-    svc.enabled = True
-    svc.store = store
-    svc.semantic_store = fake_semantic
-    svc.queue = DummyQueue()
-
-    block = await svc.build_prompt_block(
-        user_id="user-1",
-        guild_id="guild-1",
-        channel_id="channel-1",
-        thread_id=None,
-        query="temporary",
-        top_k=6,
-        max_chars=200,
-    )
-    assert block == ""
+    await service.store.upsert_memory(make_record(summary="temporary note", expires_at=past))
+    assert await service.build_prompt_block(user_id="user-1", query="temporary note", **PLACE) == ""
+    assert await service.search_user_memories("user-1", "temporary note") == []
 
 
-@pytest.mark.asyncio
-async def test_retrieval_filters_by_scope(tmp_path) -> None:
-    store = PersistentMemoryStore(tmp_path / "memory.db")
-    await store.initialize()
-    now = datetime.now(UTC).isoformat()
-    rec_user = MemoryRecord(
-        memory_id="mem-user",
-        user_id="user-1",
-        guild_id="guild-1",
-        channel_id="channel-1",
-        thread_id=None,
-        source_message_id=None,
-        context_type="user_preference",
-        text="I prefer dark mode fact",
-        summary="prefers dark mode fact",
-        importance=0.9,
-        confidence=0.95,
-        created_at=now,
-        updated_at=now,
-        last_accessed_at=None,
-        expires_at=None,
-        source="explicit_memory_command",
-        deleted_at=None,
-        chroma_id=None,
-        metadata_json="{}",
-    )
-    rec_guild = MemoryRecord(
-        **{
-            **rec_user.to_dict(),
-            "memory_id": "mem-guild",
-            "user_id": "user-2",
-            "summary": "guild fact",
-            "text": "guild fact",
-        },
-    )
-    rec_channel = MemoryRecord(
-        **{
-            **rec_user.to_dict(),
-            "memory_id": "mem-channel",
-            "user_id": "user-2",
-            "channel_id": "channel-9",
-            "summary": "channel fact",
-            "text": "channel fact",
-        },
-    )
-    await store.upsert_memory(rec_user)
-    await store.upsert_memory(rec_guild)
-    await store.upsert_memory(rec_channel)
-
-    fake_semantic = FakeSemanticStore(
-        {
-            "mem-user": {
-                "memory_id": "mem-user",
-                "document": "prefers dark mode fact",
-                "metadata": {
-                    "user_id": "user-1",
-                    "guild_id": "guild-1",
-                    "channel_id": "channel-1",
-                    "context_type": "user_preference",
-                    "created_at": now,
-                    "importance": 0.9,
-                    "confidence": 0.95,
-                },
-            },
-            "mem-guild": {
-                "memory_id": "mem-guild",
-                "document": "guild fact",
-                "metadata": {
-                    "user_id": "user-2",
-                    "guild_id": "guild-1",
-                    "channel_id": "channel-1",
-                    "context_type": "server_fact",
-                    "created_at": now,
-                    "importance": 0.9,
-                    "confidence": 0.95,
-                },
-            },
-            "mem-channel": {
-                "memory_id": "mem-channel",
-                "document": "channel fact",
-                "metadata": {
-                    "user_id": "user-2",
-                    "guild_id": "guild-1",
-                    "channel_id": "channel-9",
-                    "context_type": "server_fact",
-                    "created_at": now,
-                    "importance": 0.9,
-                    "confidence": 0.95,
-                },
-            },
-        },
-    )
-    svc = CuratedMemoryService(bot=None)
-    svc.enabled = True
-    svc.store = store
-    svc.semantic_store = fake_semantic
-    svc.queue = DummyQueue()
-
-    block = await svc.build_prompt_block(
-        user_id="user-1",
-        guild_id="guild-1",
-        channel_id="channel-1",
-        thread_id=None,
-        query="fact",
-        top_k=6,
-        max_chars=400,
-    )
-    # owner-scoped memory is returned
+async def test_other_peoples_facts_from_the_same_server_stay_out(service, make_record) -> None:
+    await service.store.upsert_memory(make_record(memory_id="mine", summary="prefers dark mode fact"))
+    await service.store.upsert_memory(make_record(memory_id="same-channel", user_id="user-2", summary="guild fact"))
+    await service.store.upsert_memory(make_record(memory_id="elsewhere", user_id="user-2", channel_id="channel-9", summary="channel fact"))
+    block = await service.build_prompt_block(user_id="user-1", query="fact", **PLACE)
     assert "prefers dark mode fact" in block
-    # guild-scoped memory from user-2 must NOT leak to user-1 (strict owner-scope)
-    assert "guild fact" not in block
-    # channel-scoped memory in a different channel must also not appear
-    assert "channel fact" not in block
+    assert "guild fact" not in block and "channel fact" not in block
 
 
-@pytest.mark.asyncio
-async def test_top_k_and_max_prompt_chars_are_enforced(tmp_path) -> None:
-    store = PersistentMemoryStore(tmp_path / "memory.db")
-    await store.initialize()
-    now = datetime.now(UTC).isoformat()
-    records = {}
+async def test_top_k_and_max_prompt_chars_are_enforced(service, make_record) -> None:
     for idx in range(10):
-        memory_id = f"mem-{idx}"
-        record = MemoryRecord(
-            memory_id=memory_id,
-            user_id="user-1",
-            guild_id="guild-1",
-            channel_id="channel-1",
-            thread_id=None,
-            source_message_id=None,
-            context_type="project_fact",
-            text=f"fact {idx}",
-            summary=f"fact {idx} " + ("x" * 110),
-            importance=0.9,
-            confidence=0.95,
-            created_at=now,
-            updated_at=now,
-            last_accessed_at=None,
-            expires_at=None,
-            source="inferred_curated",
-            deleted_at=None,
-            chroma_id=None,
-            metadata_json="{}",
-        )
-        await store.upsert_memory(record)
-        records[memory_id] = {
-            "memory_id": memory_id,
-            "document": record.summary,
-            "metadata": {
-                "user_id": "user-1",
-                "guild_id": "guild-1",
-                "channel_id": "channel-1",
-                "context_type": "project_fact",
-                "created_at": now,
-                "importance": 0.9,
-                "confidence": 0.95,
-            },
-        }
+        await service.store.upsert_memory(make_record(memory_id=f"mem-{idx}", summary=f"fact {idx} " + "x" * 110))
+    assert len(await service.search_user_memories("user-1", "fact", limit=20)) == 8
 
-    fake_semantic = FakeSemanticStore(records)
-    svc = CuratedMemoryService(bot=None)
-    svc.enabled = True
-    svc.store = store
-    svc.semantic_store = fake_semantic
-    svc.queue = DummyQueue()
-
-    block = await svc.build_prompt_block(
-        user_id="user-1",
-        guild_id="guild-1",
-        channel_id="channel-1",
-        thread_id=None,
-        query="fact",
-        top_k=20,
-        max_chars=300,
-    )
-    assert fake_semantic.calls[0]["top_k"] == 8
+    block = await service.build_prompt_block(user_id="user-1", query="fact", top_k=20, max_chars=300, **PLACE)
     assert len(block) <= 300
     assert block.startswith(MEMORY_BLOCK_HEADER)
-    assert block.count("\n- ") <= 1
+    assert block.count("\n- ") == 1
 
 
 @pytest.mark.asyncio
@@ -810,223 +436,60 @@ async def test_dedupe_repeated_preference_updates_existing(service) -> None:
     assert r1.memory_id != r2.memory_id
 
 
-@pytest.mark.asyncio
-async def test_dedupe_inferred_exact_normalized_match(tmp_path) -> None:
-    store = PersistentMemoryStore(tmp_path / "memory.db")
-    await store.initialize()
-
-    fake_semantic = FakeSemanticStore()
-    svc = CuratedMemoryService(bot=None)
-    svc.enabled = True
-    svc.store = store
-    svc.semantic_store = fake_semantic
-    svc.queue = DummyQueue()
-
-    curator = CuratedMemoryCurator()
-
-    first = curator.curate_inferred_candidate(
-        user_id="u",
-        guild_id="g",
-        channel_id="c",
-        text="I prefer short answers",
-    )
-    assert first is not None
-    first.memory_id = "mem-a"
-
-    # Persist first
-    await svc._persist_batch([first])
-
-    # Insert second candidate with the same normalized summary via the curator
-    second = curator.curate_inferred_candidate(
-        user_id="u",
-        guild_id="g",
-        channel_id="c",
-        text="I prefer short answers",
-    )
-    assert second is not None
-    second.memory_id = "mem-b"
-
-    await svc._persist_batch([second])
-
-    # Check: only one memory with this summary should exist (merged)
-    mems = await store.list_memories(user_id="u", guild_id="g", limit=10)
-    short_answer_mems = [m for m in mems if "short answers" in (m.summary or "")]
-    assert len(short_answer_mems) == 1, "Duplicate inferred memory should be merged, not inserted"
+def _inferred(text: str, memory_id: str):
+    candidate = CuratedMemoryCurator().curate_inferred_candidate(user_id="u", guild_id="g", channel_id="c", text=text)
+    assert candidate is not None
+    candidate.memory_id = memory_id
+    return candidate
 
 
-@pytest.mark.asyncio
-async def test_dedupe_semantic_high_similarity_merges(tmp_path) -> None:
-    store = PersistentMemoryStore(tmp_path / "memory.db")
-    await store.initialize()
-
-    class SimilarSemanticStore(FakeSemanticStore):
-        async def query(self, query, top_k=6, where=None, where_document=None):
-            self.calls.append(
-                {
-                    "query": query,
-                    "top_k": top_k,
-                    "where": where,
-                    "where_document": where_document,
-                },
-            )
-            query_lower = (query or "").lower()
-            if "prefer" not in query_lower:
-                return []
-            for payload in self.records.values():
-                if "prefer" in (payload["document"] or "").lower():
-                    return [
-                        {
-                            "memory_id": payload["memory_id"],
-                            "document": payload["document"],
-                            "metadata": payload["metadata"],
-                            "semantic_score": 0.91,
-                        },
-                    ]
-            return []
-
-    fake_semantic = SimilarSemanticStore()
-    svc = CuratedMemoryService(bot=None)
-    svc.enabled = True
-    svc.store = store
-    svc.semantic_store = fake_semantic
-    svc.queue = DummyQueue()
-
-    curator = CuratedMemoryCurator()
-
-    first = curator.curate_inferred_candidate(
-        user_id="u",
-        guild_id="g",
-        channel_id="c",
-        text="I prefer concise replies",
-    )
-    assert first is not None
-    first.memory_id = "mem-c1"
-
-    await svc._persist_batch([first])
-
-    # Second candidate is semantically similar, but not an exact normalized duplicate.
-    second = curator.curate_inferred_candidate(
-        user_id="u",
-        guild_id="g",
-        channel_id="c",
-        text="I prefer short replies",
-    )
-    assert second is not None
-    second.memory_id = "mem-c2"
-
-    await svc._persist_batch([second])
-
-    # Expect merged: only one memory with this theme
-    mems = await store.list_memories(user_id="u", guild_id="g", limit=10)
-    concise_mems = [m for m in mems if "replies" in (m.summary or "").lower()]
-    assert len(concise_mems) == 1, "Semantically similar inferred memory should be merged"
+async def _saved_ids(service) -> set[str]:
+    return {m.memory_id for m in await service.store.list_memories(user_id="u", guild_id="g", limit=10)}
 
 
-@pytest.mark.asyncio
-async def test_dedupe_unrelated_memories_insert_separately(tmp_path) -> None:
-    store = PersistentMemoryStore(tmp_path / "memory.db")
-    await store.initialize()
-
-    fake_semantic = FakeSemanticStore()
-    svc = CuratedMemoryService(bot=None)
-    svc.enabled = True
-    svc.store = store
-    svc.semantic_store = fake_semantic
-    svc.queue = DummyQueue()
-
-    curator = CuratedMemoryCurator()
-
-    m1 = curator.curate_inferred_candidate(
-        user_id="u",
-        guild_id="g",
-        channel_id="c",
-        text="I prefer short replies",
-    )
-    assert m1 is not None
-    m1.memory_id = "mem-d1"
-
-    m2 = curator.curate_inferred_candidate(
-        user_id="u",
-        guild_id="g",
-        channel_id="c",
-        text="discord-bot must never expose raw tokens",
-    )
-    assert m2 is not None
-    m2.memory_id = "mem-d2"
-
-    await svc._persist_batch([m1, m2])
-
-    mems = await store.list_memories(user_id="u", guild_id="g", limit=10)
-    # Both unrelated memories should exist
-    assert len(mems) == 2, "Unrelated inferred memories should be stored separately"
+async def test_the_same_inferred_memory_twice_is_kept_once(service) -> None:
+    await service._persist_batch([_inferred("I prefer short answers", "mem-a")])
+    assert await service._persist_batch([_inferred("I prefer short answers", "mem-b")]) == {"attempted": 1, "inserted": 0, "merged": 1}
+    assert await _saved_ids(service) == {"mem-a"}
 
 
-@pytest.mark.asyncio
-async def test_no_raw_transcript_is_injected_into_prompt(tmp_path) -> None:
-    store = PersistentMemoryStore(tmp_path / "memory.db")
-    await store.initialize()
-    now = datetime.now(UTC).isoformat()
+async def test_an_inferred_memory_that_means_the_same_is_merged(service, alike) -> None:
+    alike(0.91)
+    await service._persist_batch([_inferred("I prefer concise replies", "mem-c1")])
+    before = await service.store.get_memory("mem-c1")
+    await service._persist_batch([_inferred("I prefer short replies", "mem-c2")])
+    assert await _saved_ids(service) == {"mem-c1"}
+    after = await service.store.get_memory("mem-c1")
+    assert after.confidence > before.confidence and after.updated_at > before.updated_at
+
+
+async def test_only_your_own_inferred_memories_are_merged_into(service, alike) -> None:
+    """Not another person's, and not one that somebody saved on purpose."""
+    alike(1.0)
+    await service.add_explicit_memory(user_id="u", text="I prefer concise replies", guild_id="g")
+    other = _inferred("I prefer concise replies", "mem-other")
+    other.user_id = "someone-else"
+    await service._persist_batch([other])
+    await service._persist_batch([_inferred("I prefer short replies", "mem-new")])
+    assert "mem-new" in await _saved_ids(service)
+
+
+async def test_unrelated_inferred_memories_are_kept_apart(service, alike) -> None:
+    alike(0.9)  # close, but not the same fact
+    await service._persist_batch([_inferred("I prefer short replies", "mem-d1"), _inferred("discord-bot must never expose raw tokens", "mem-d2")])
+    assert await _saved_ids(service) == {"mem-d1", "mem-d2"}
+
+
+async def test_no_raw_transcript_is_injected_into_prompt(service, make_record) -> None:
     raw_transcript = "USER RAW TRANSCRIPT: I said a lot of details that should not be injected."
-    record = MemoryRecord(
-        memory_id="mem-raw",
-        user_id="user-1",
-        guild_id="guild-1",
-        channel_id="channel-1",
-        thread_id=None,
-        source_message_id=None,
-        context_type="user_preference",
-        text=raw_transcript,
-        summary="prefers concise answers",
-        importance=0.9,
-        confidence=0.95,
-        created_at=now,
-        updated_at=now,
-        last_accessed_at=None,
-        expires_at=None,
-        source="explicit_memory_command",
-        deleted_at=None,
-        chroma_id=None,
-        metadata_json="{}",
-    )
-    await store.upsert_memory(record)
-    fake_semantic = FakeSemanticStore(
-        {
-            "mem-raw": {
-                "memory_id": "mem-raw",
-                "document": record.summary,
-                "metadata": {
-                    "user_id": "user-1",
-                    "guild_id": "guild-1",
-                    "channel_id": "channel-1",
-                    "context_type": "user_preference",
-                    "created_at": now,
-                    "importance": 0.9,
-                    "confidence": 0.95,
-                },
-            },
-        },
-    )
-    svc = CuratedMemoryService(bot=None)
-    svc.enabled = True
-    svc.store = store
-    svc.semantic_store = fake_semantic
-    svc.queue = DummyQueue()
-
-    block = await svc.build_prompt_block(
-        user_id="user-1",
-        guild_id="guild-1",
-        channel_id="channel-1",
-        thread_id=None,
-        query="concise",
-        top_k=6,
-        max_chars=400,
-    )
+    await service.store.upsert_memory(make_record(text=raw_transcript, summary="prefers concise answers"))
+    block = await service.build_prompt_block(user_id="user-1", query="concise", **PLACE)
     assert "prefers concise answers" in block
     assert raw_transcript not in block
 
 
 @pytest.mark.asyncio
-async def test_bot_message_handling_does_not_await_slow_chroma_writes(monkeypatch) -> None:
+async def test_bot_message_handling_does_not_await_slow_memory_writes(monkeypatch) -> None:
     bot = LLMBot.__new__(LLMBot)
     bot.enhanced_context_manager = AsyncMock()
     bot._message_is_command = AsyncMock(return_value=False)

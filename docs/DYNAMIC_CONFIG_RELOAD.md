@@ -28,7 +28,7 @@ The system provides detailed logging of configuration changes:
 📊 Configuration changes detected:
   ➕ Added: {'NEW_SETTING': 'value'}
   ➖ Removed: {'OLD_SETTING': 'removed_value'}
-  🔄 Modified: MAX_USER_MEMORY = 20 → 30
+  🔄 Modified: MAX_SERVER_MEMORY = 20 → 30
   📈 Total: +1 -1 ~1 =45
 ✅ Configuration reload complete [version: abc123 → def456]
 ```
@@ -97,7 +97,7 @@ The file watcher monitors `.env` for changes with:
 
 Most settings take effect immediately upon reload:
 - Model settings (`TEXT_MODEL`, `OPENAI_TEXT_MODEL`, etc.)
-- Memory limits (`MAX_USER_MEMORY`, `MAX_SERVER_MEMORY`, etc.)
+- Memory limits (`MAX_SERVER_MEMORY`, `MEMORY_PROFILE_MAX_FACTS`, etc.)
 - TTS/STT engine settings
 - Log levels and debug flags
 - API endpoints and configurations
@@ -125,13 +125,13 @@ Comprehensive test coverage in `tests/test_config_reload.py`:
 Edit `.env`:
 ```bash
 OPENAI_TEXT_MODEL=gpt-4-turbo
-MAX_USER_MEMORY=50
+MAX_SERVER_MEMORY=50
 ```
 
 The bot automatically detects the change and logs:
 ```
 🔄 Modified: OPENAI_TEXT_MODEL = gpt-4 → gpt-4-turbo
-🔄 Modified: MAX_USER_MEMORY = 20 → 50
+🔄 Modified: MAX_SERVER_MEMORY = 20 → 50
 ```
 
 ### 2. Manual Reload via Discord

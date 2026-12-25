@@ -200,12 +200,24 @@ class ProfileExtractor:
                 if self._buffers.get(user_id):
                     self._schedule(user_id, delay=self.idle_s)
 
+    async def forget(self, user_id: str) -> None:
+        """Drop what still waits to be learned from this person, and stop a pass that is under way. [SFT]"""
+        uid = str(user_id)
+        self._buffers.pop(uid, None)
+        await self._cancel([self._timers.pop(uid, None), self._running.get(uid)])
+
     async def stop(self) -> None:
-        tasks = [*self._timers.values()]
-        for task in tasks:
-            task.cancel()
-        await asyncio.gather(*tasks, return_exceptions=True)
+        self._buffers.clear()  # or the pass that is stopped here sets a new timer for them
+        # A running pass is not among the timers once a newer message has set its own.
+        await self._cancel([*self._timers.values(), *self._running.values()])
         self._timers.clear()
+
+    @staticmethod
+    async def _cancel(tasks: list[asyncio.Task | None]) -> None:
+        live = {task for task in tasks if task is not None}
+        for task in live:
+            task.cancel()
+        await asyncio.gather(*live, return_exceptions=True)
 
     # --- one pass ----------------------------------------------------------
 
@@ -278,9 +290,10 @@ class ProfileExtractor:
     ) -> ExtractResult:
         result = ExtractResult()
         new: list[MemoryCandidate] = []
+        gone: list[str] = []
         for key in ops["remove"]:
             if isinstance(key, str) and key in mutable:
-                await self.service.delete_memory(mutable.pop(key).memory_id, owner_id=user_id)
+                gone.append(mutable.pop(key).memory_id)
                 result.removed += 1
         for op in ops["update"]:
             rec = mutable.get(str(op.get("id"))) if isinstance(op, dict) else None
@@ -288,7 +301,7 @@ class ProfileExtractor:
             if rec is None or fact is None:
                 result.rejected += 1
                 continue
-            await self.service.delete_memory(rec.memory_id, owner_id=user_id)
+            gone.append(rec.memory_id)
             new.append(self._candidate(user_id, fact, rec.context_type, last))
             result.updated += 1
         for op in ops["add"][:MAX_ADDS_PER_PASS]:
@@ -302,6 +315,8 @@ class ProfileExtractor:
             result.added += 1
         if new:
             await self.service._persist_batch(new)
+        for memory_id in gone:  # only now: a save that fails must not cost the old fact [REH]
+            await self.service.delete_memory(memory_id, owner_id=user_id)
         await self._enforce_cap(user_id)
         return result
 

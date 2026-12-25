@@ -160,8 +160,8 @@ This project supports configurable memory systems to balance context quality, pe
    - `IN_MEMORY_CONTEXT_ONLY` forces context to be maintained only in RAM (no disk persistence of conversation logs).
 
 -  **User Memory (persistent per user):**
-   - `MAX_USER_MEMORY` limits the number of salient “memories” per user (e.g., preferences, recurring details).
-   - Saved periodically per `MEMORY_SAVE_INTERVAL`.
+   - Short facts about each person, in `data/memory.db` (SQLite). Saved at once; `!memory-del` and `!memory-wipe` erase them for good.
+   - `MEMORY_PROFILE_MAX_FACTS` caps how many facts the bot learns by itself about one person.
 
 -  **Server Memory (persistent per guild/server):**
    - `MAX_SERVER_MEMORY` caps the number of global server-level memories.
@@ -176,7 +176,6 @@ Example `.env`:
 # Context & Memory
 MAX_CONTEXT_MESSAGES=30
 IN_MEMORY_CONTEXT_ONLY=false
-MAX_USER_MEMORY=5
 MAX_SERVER_MEMORY=100
 MEMORY_SAVE_INTERVAL=30
 # Optional paths and limits

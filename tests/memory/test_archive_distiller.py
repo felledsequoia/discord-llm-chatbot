@@ -21,33 +21,12 @@ from bot.server_archive.models import (
 from bot.server_archive.service import ServerArchiveService
 
 
-class FakeSemanticStore:
-    async def initialize(self) -> None:
-        return None
-
-    async def upsert(self, memory_id, summary, metadata):
-        return memory_id
-
-    async def query(self, query_text, top_k=3, where=None):
-        return []
-
-    async def search(self, query_text, top_k=3, where=None):
-        return []
-
-    async def delete(self, memory_id) -> None:
-        return None
-
-    async def delete_many(self, ids) -> None:
-        return None
-
-
 @pytest_asyncio.fixture
 async def distiller_env(tmp_path, monkeypatch):
     original_archive_service = archive_service_module._service
     original_memory_service = memory_service_module._memory_service
     archive_db = tmp_path / "archive.db"
     memory_db = tmp_path / "memory.db"
-    chroma_dir = tmp_path / "chroma"
 
     archive_cfg_data = {
         "SERVER_ARCHIVE_ENABLED": True,
@@ -62,8 +41,6 @@ async def distiller_env(tmp_path, monkeypatch):
     memory_cfg_data = {
         "PERSISTENT_MEMORY_ENABLE": True,
         "PERSISTENT_MEMORY_SQLITE_PATH": str(memory_db),
-        "PERSISTENT_MEMORY_CHROMA_PATH": str(chroma_dir),
-        "PERSISTENT_MEMORY_CHROMA_COLLECTION": "curated_memories",
         "PERSISTENT_MEMORY_DEFAULT_TTL_DAYS": 180,
         "PERSISTENT_MEMORY_TEMP_TTL_DAYS": 14,
         "PERSISTENT_MEMORY_MIN_IMPORTANCE": 0.55,
@@ -92,7 +69,6 @@ async def distiller_env(tmp_path, monkeypatch):
 
     archive_service = ServerArchiveService()
     memory_service = CuratedMemoryService()
-    memory_service.semantic_store = FakeSemanticStore()
     archive_service_module._service = archive_service
     memory_service_module._memory_service = memory_service
 

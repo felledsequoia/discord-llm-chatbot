@@ -1,13 +1,10 @@
-"""Soft-delete stored inferred memories that the current curator would reject.
+"""Hide stored inferred memories that the current curator would reject.
 
 Earlier curator rules stored ordinary chat (generic "you always ...", questions,
 text about other members, pasted output) as memories. This re-runs every live
 ``inferred_curated`` row through today's ``curate_inferred_candidate`` and
-soft-deletes the ones it rejects. Explicit memories (``!remember``-style) are never touched.
-
-SQLite only: retrieval reads rows through ``fetch_active_by_ids``, which skips
-soft-deleted rows, so stale Chroma vectors are harmless and the running bot's
-Chroma client is left alone.
+hides the ones it rejects. The rows stay in the file, so a wrong call can be undone by clearing
+``deleted_at``. Explicit memories (``!memory-add``) are never touched.
 
     uv run python utils/purge_rejected_memories.py            # dry run
     uv run python utils/purge_rejected_memories.py --apply
@@ -54,7 +51,7 @@ def rejected_ids(rows: list[tuple[str, str]]) -> list[tuple[str, str]]:
 async def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--db", type=Path, default=DEFAULT_DB)
-    parser.add_argument("--apply", action="store_true", help="soft-delete (default: dry run)")
+    parser.add_argument("--apply", action="store_true", help="hide them (default: dry run)")
     args = parser.parse_args()
     logging.disable(logging.CRITICAL)
 
@@ -64,13 +61,13 @@ async def main() -> int:
         print(f"{memory_id}  {text[:100]!r}")
     print(f"\n{len(doomed)}/{len(rows)} live inferred memories rejected by current rules")
     if not args.apply:
-        print("dry run: pass --apply to soft-delete")
+        print("dry run: pass --apply to hide them")
         return 0
 
     store = PersistentMemoryStore(args.db)
     await store.initialize()
-    deleted = sum([await store.soft_delete_memory(memory_id) for memory_id, _ in doomed])
-    print(f"soft-deleted {deleted}")
+    hidden = sum([await store.quarantine_memory(memory_id) for memory_id, _ in doomed])
+    print(f"hidden: {hidden}")
     return 0
 
 

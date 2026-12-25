@@ -69,7 +69,7 @@ async def get_storage_status(config: dict[str, Any]) -> str:
     places = {
         "memory DB": config.get("PERSISTENT_MEMORY_SQLITE_PATH"),
         "server archive DB": config.get("SERVER_ARCHIVE_DB_PATH"),
-        "ChromaDB": config.get("PERSISTENT_MEMORY_CHROMA_PATH"),
+        "ChromaDB": os.getenv("RAG_DB_PATH", "./chroma_db"),
         "vision data": "vision_data",
         "speech models": os.getenv("STT_CACHE_DIR", "stt/cache"),
         "logs": "logs",

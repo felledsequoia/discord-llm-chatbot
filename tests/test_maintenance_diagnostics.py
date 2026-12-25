@@ -18,10 +18,13 @@ async def test_storage_status_measures_the_configured_places(tmp_path: Path, mon
     """The paths were fixed in the code, and two of them were wrong."""
     monkeypatch.chdir(tmp_path)
     (tmp_path / "elsewhere.db").write_bytes(b"x" * 2048)
+    (tmp_path / "index").mkdir()
+    (tmp_path / "index" / "vectors.bin").write_bytes(b"x" * 1024)
+    monkeypatch.setenv("RAG_DB_PATH", str(tmp_path / "index"))
     disk = SimpleNamespace(total=1000, free=20)
     monkeypatch.setattr("bot.maintenance.diagnostics.shutil.disk_usage", lambda path: disk)
     report = await get_storage_status({"PERSISTENT_MEMORY_SQLITE_PATH": str(tmp_path / "elsewhere.db"), "SERVER_ARCHIVE_DB_PATH": "gone.db"})
-    assert report.splitlines() == ["memory DB: 2.0 KB", "⚠️ disk 98% full, 20 B left"]
+    assert report.splitlines() == ["memory DB: 2.0 KB", "ChromaDB: 1.0 KB", "⚠️ disk 98% full, 20 B left"]
     disk.free = 500
     assert "disk" not in await get_storage_status({})
 

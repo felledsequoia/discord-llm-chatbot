@@ -57,11 +57,9 @@ Fields:
 | MAX_CONVERSATION_LENGTH |  |  | int | '30' |  |
 | MAX_CONVERSATION_LOG_SIZE |  |  | unknown |  |  |
 | MAX_FILE_SIZE |  |  | int | '20' |  |
-| MAX_MEMORIES |  |  | unknown |  |  |
 | MAX_RESPONSE_TOKENS |  | ✔ | unknown |  |  |
 | MAX_SERVER_MEMORY |  |  | int | 100 |  |
 | MAX_TEXT_ATTACHMENT_SIZE |  |  | int | '20000' |  |
-| MAX_USER_MEMORY |  |  | int | '10' |  |
 | MEMORY_SAVE_INTERVAL |  |  | int | '30' |  |
 | MULTIMODAL_PER_ITEM_BUDGET |  |  | float | '30.0' |  |
 | OBS_ENABLE_PROMETHEUS |  |  | unknown | 'false' |  |

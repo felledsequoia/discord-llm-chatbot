@@ -7,8 +7,10 @@ import discord
 import pytest
 
 from bot.commands.memory_cmds import MemoryCommands
-
-# pytestmark = pytest.mark.asyncio
+from bot.memory import profiles
+from bot.memory import service as service_module
+from bot.memory.persistent_store import PersistentMemoryStore
+from bot.memory.service import CuratedMemoryService
 
 
 @pytest.fixture
@@ -44,101 +46,97 @@ def memory_cog(mock_bot):
     return cog
 
 
-@pytest.mark.asyncio
-async def test_add_memory_cmd_success(memory_cog, mock_ctx, monkeypatch) -> None:
-    """Verify that a user can successfully add a memory."""
-    # Mock the memory backend functions
-    mock_get_profile = MagicMock(return_value={"memories": []})
-    mock_save_profile = MagicMock(return_value=True)
-    monkeypatch.setattr("bot.commands.memory_cmds.get_profile", mock_get_profile)
-    monkeypatch.setattr("bot.commands.memory_cmds.save_profile", mock_save_profile)
+@pytest.fixture
+async def saved(tmp_path, monkeypatch):
+    """The real memory service on an empty store; ``saved()`` lists what the user has."""
+    service = CuratedMemoryService()
+    service.enabled = True
+    service.store = PersistentMemoryStore(tmp_path / "memory.db")
+    monkeypatch.setattr(service_module, "_memory_service", service)
+    monkeypatch.setattr("bot.config.load_config", lambda: {"USER_PROFILE_DIR": tmp_path / "profiles"})
+    monkeypatch.setattr(profiles, "user_cache", {})
 
-    content = "This is a new memory."
-    await memory_cog.add_memory_cmd.callback(memory_cog, mock_ctx, content=content)
+    async def _saved(user_id: str = "12345") -> list[str]:
+        return [r.text for r in await service.list_user_memories(user_id)]
 
-    # Verify that the profile was loaded and saved correctly
-    mock_get_profile.assert_called_once_with(str(mock_ctx.author.id), str(mock_ctx.author))
-    mock_save_profile.assert_called_once()
-
-    # Verify the content of the saved profile
-    saved_profile = mock_save_profile.call_args[0][0]
-    assert len(saved_profile["memories"]) == 1
-    assert saved_profile["memories"][0]["content"] == content
-
-    # Verify the confirmation message
-    mock_ctx.send.assert_called_once_with("✅ Memory added! You now have 1 memories.")
+    return _saved
 
 
-@pytest.mark.asyncio
-async def test_add_memory_cmd_save_fails(memory_cog, mock_ctx, monkeypatch) -> None:
-    """Verify error handling when saving a memory fails."""
-    mock_get_profile = MagicMock(return_value={"memories": []})
-    mock_save_profile = MagicMock(return_value=False)
-    monkeypatch.setattr("bot.commands.memory_cmds.get_profile", mock_get_profile)
-    monkeypatch.setattr("bot.commands.memory_cmds.save_profile", mock_save_profile)
-
-    await memory_cog.add_memory_cmd.callback(memory_cog, mock_ctx, content="won't save")
-
-    mock_ctx.send.assert_called_once_with("❌ Failed to save memory. Please try again.")
+def _said(ctx) -> str:
+    return str(ctx.send.await_args.args[0])
 
 
-@pytest.mark.asyncio
-async def test_list_memories_cmd_success(memory_cog, mock_ctx, monkeypatch) -> None:
-    """Verify that a user can successfully list their memories."""
-    memories = [{"content": "memory 1"}, {"content": "memory 2"}]
-    mock_get_profile = MagicMock(return_value={"memories": memories})
-    monkeypatch.setattr("bot.commands.memory_cmds.get_profile", mock_get_profile)
-
-    await memory_cog.list_memories_cmd.callback(memory_cog, mock_ctx, limit=5)
-
-    mock_get_profile.assert_called_once_with(str(mock_ctx.author.id))
-    mock_ctx.send.assert_called_once()
-    # Check that an embed was sent
-    assert isinstance(mock_ctx.send.call_args[1]["embed"], discord.Embed)
+async def _type(cog, ctx, command: str, **kwargs) -> str:
+    """Run a command as the user; returns the bot's last message."""
+    await getattr(cog, command).callback(cog, ctx, **kwargs)
+    return _said(ctx) if ctx.send.await_args.args else ""
 
 
-@pytest.mark.asyncio
-async def test_list_memories_cmd_no_memories(memory_cog, mock_ctx, monkeypatch) -> None:
-    """Verify the response when a user has no memories."""
-    mock_get_profile = MagicMock(return_value={"memories": []})
-    monkeypatch.setattr("bot.commands.memory_cmds.get_profile", mock_get_profile)
-
-    await memory_cog.list_memories_cmd.callback(memory_cog, mock_ctx, limit=5)
-
-    mock_ctx.send.assert_called_once_with("You don't have any memories yet. Use `!memory add <content>` to add one!")
+@pytest.mark.parametrize("add", ["add_memory_cmd", "memory_add_direct"])
+async def test_both_ways_to_add_save_where_the_bot_looks(memory_cog, mock_ctx, saved, add) -> None:
+    """`!memory add` used to write to a list that no reply ever read."""
+    assert "✅ Memory saved. ID: `" in await _type(memory_cog, mock_ctx, add, content="  i play the cello ")
+    assert await saved() == ["i play the cello"]
 
 
-@pytest.mark.asyncio
-async def test_clear_memories_cmd_confirmed(memory_cog, mock_ctx, monkeypatch) -> None:
-    """Verify that memories are cleared after confirmation."""
-    mock_get_profile = MagicMock(return_value={"memories": [{"content": "a memory"}]})
-    mock_save_profile = MagicMock(return_value=True)
-    monkeypatch.setattr("bot.commands.memory_cmds.get_profile", mock_get_profile)
-    monkeypatch.setattr("bot.commands.memory_cmds.save_profile", mock_save_profile)
-
-    # Simulate user confirming by returning a mock message
-    mock_ctx.bot.wait_for.return_value = MagicMock()
-
-    await memory_cog.clear_memories_cmd.callback(memory_cog, mock_ctx)
-
-    # Verify that the profile was saved with an empty memory list
-    saved_profile = mock_save_profile.call_args[0][0]
-    assert saved_profile["memories"] == []
-    mock_ctx.send.assert_called_with("✅ Successfully cleared 1 memories.")
+@pytest.mark.parametrize(
+    ("content", "why"),
+    [
+        ("   ", "cannot be empty"),
+        ("x" * 2001, "too long"),
+        ("my password is hunter2 dont tell", "looks like a secret"),
+        ("I PLAY  the cello", "already have"),
+    ],
+)
+async def test_what_can_not_be_saved_says_why(memory_cog, mock_ctx, saved, content, why) -> None:
+    await _type(memory_cog, mock_ctx, "add_memory_cmd", content="i play the cello")
+    said = await _type(memory_cog, mock_ctx, "add_memory_cmd", content=content)
+    assert said.startswith("❌") and why in said
+    assert await saved() == ["i play the cello"]
 
 
-@pytest.mark.asyncio
-async def test_clear_memories_cmd_timeout(memory_cog, mock_ctx, monkeypatch) -> None:
-    """Verify that clearing is cancelled on timeout."""
-    # Simulate a timeout
+async def test_adding_while_memory_is_off_says_so(memory_cog, mock_ctx, saved, monkeypatch) -> None:
+    monkeypatch.setattr(CuratedMemoryService, "user_allows_memory", staticmethod(lambda user_id: False))
+    assert "`!memory-enable`" in await _type(memory_cog, mock_ctx, "add_memory_cmd", content="i play the cello")
+    assert await saved() == []
+
+
+async def test_a_save_that_fails_says_so(memory_cog, mock_ctx, saved, monkeypatch) -> None:
+    monkeypatch.setattr(service_module._memory_service.store, "upsert_memory", AsyncMock(side_effect=OSError("disk is full")))
+    assert await _type(memory_cog, mock_ctx, "add_memory_cmd", content="won't save") == "❌ Failed to save memory. Please try again."
+
+
+async def test_list_shows_the_newest_memories_with_their_ids(memory_cog, mock_ctx, saved) -> None:
+    assert "don't have any" in await _type(memory_cog, mock_ctx, "list_memories_cmd")
+    for text in ("i play the cello", "i collect stamps", "i restore radios"):
+        await _type(memory_cog, mock_ctx, "add_memory_cmd", content=text)
+    await _type(memory_cog, mock_ctx, "list_memories_cmd", limit=2)
+    fields = mock_ctx.send.await_args.kwargs["embed"].fields
+    assert [f.value for f in fields] == ["They said: i restore radios", "They said: i collect stamps"]
+    newest = (await service_module.list_user_memories("12345"))[0]
+    assert newest.memory_id[:8] in fields[0].name
+
+
+async def test_clear_deletes_everything_after_a_yes(memory_cog, mock_ctx, saved, tmp_path) -> None:
+    old = tmp_path / "profiles" / "12345.json"
+    old.parent.mkdir()
+    profiles.save_profile({**profiles.default_profile("12345"), "memories": ["an old note about Quagmire"]})
+    profiles.save_profile(profiles.get_profile("12345"))  # now the backup copy has the note too
+    assert all("Quagmire" in p.read_text() for p in (old, old.with_name("12345.json.bak")))
+    await _type(memory_cog, mock_ctx, "add_memory_cmd", content="i play the cello")
+
+    assert await _type(memory_cog, mock_ctx, "clear_memories_cmd") == "✅ Wiped 1 durable memories."
+    assert await saved() == []
+    assert not any("Quagmire" in p.read_text() for p in old.parent.iterdir())
+
+
+async def test_clear_without_a_yes_keeps_everything(memory_cog, mock_ctx, saved) -> None:
+    await _type(memory_cog, mock_ctx, "add_memory_cmd", content="i play the cello")
     mock_ctx.bot.wait_for.side_effect = asyncio.TimeoutError
-    confirm_msg = AsyncMock()
-    mock_ctx.send.return_value = confirm_msg
-
-    await memory_cog.clear_memories_cmd.callback(memory_cog, mock_ctx)
-
-    # Verify the confirmation message was edited to show cancellation
+    mock_ctx.send.return_value = confirm_msg = AsyncMock()
+    await _type(memory_cog, mock_ctx, "clear_memories_cmd")
     confirm_msg.edit.assert_called_once_with(content="Memory clear cancelled due to timeout.")
+    assert await saved() == ["i play the cello"]
 
 
 @pytest.mark.asyncio

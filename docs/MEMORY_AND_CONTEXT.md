@@ -34,9 +34,9 @@ This guide explains how the bot manages conversation context (ephemeral), user m
   - Kept by `bot/memory/enhanced_context_manager.py` in `enhanced_context.json`: one encrypted block, its key beside it in `enhanced_context.key`, readable by the owner only. DMs are never written there. With `IN_MEMORY_CONTEXT_ONLY=true` nothing is written.
 
 - **User Memory (Persistent):**
-  - A small set of salient facts about a user (e.g., preferences, roles, recurring requests).
-  - Size limited by `MAX_USER_MEMORY`.
-  - Periodically saved per `MEMORY_SAVE_INTERVAL`.
+  - A small set of salient facts about a user (e.g., preferences, roles, recurring requests): saved with `!memory add`, or learned from what the user writes to the bot.
+  - Kept in one SQLite file, `data/memory.db`, by `bot/memory/persistent_store.py`, and saved at once.
+  - One person has a few dozen short facts, so there is no index: as long as they all fit in the prompt (`PERSISTENT_MEMORY_MAX_PROMPT_CHARS`) they all go in, and nothing is searched. When they don't fit, and for `!memory-search`, each fact is compared with the words by a small local model.
 
 - **Server Memory (Persistent):**
   - Shared knowledge captured at the guild/server level (e.g., channel conventions, team norms).
@@ -56,8 +56,11 @@ This guide explains how the bot manages conversation context (ephemeral), user m
   - If `true`, store conversation context only in memory; no chat file or key is written.
   - Use for higher privacy or ephemeral environments.
 
-- **MAX_USER_MEMORY** (int)
-  - Maximum stored “memories” per user. Default example: `5`.
+- **MEMORY_PROFILE_MAX_FACTS** (int)
+  - How many facts the bot keeps that it learned by itself about one person. Default: `40`. Facts saved with `!memory add` don't count.
+
+- **PERSISTENT_MEMORY_MIN_RELEVANCE** (float)
+  - How close in meaning (0-1) a memory must be to the words searched for. Default: `0.25`. A memory that has the words as typed is always found.
 
 - **MAX_SERVER_MEMORY** (int)
   - Maximum stored server-level memories per guild. Default example: `100`.
@@ -92,12 +95,12 @@ This guide explains how the bot manages conversation context (ephemeral), user m
   - Each message is stored at once in memory, up to `HISTORY_WINDOW` per chat; a background task saves changes to disk every few seconds, and shutdown saves them too.
 
 - **User/Server Memory Updates**
-  - On relevant events (new stable preferences, repeated patterns), update memory stores.
-  - A background or scheduled task flushes changes at `MEMORY_SAVE_INTERVAL`.
+  - After every `MEMORY_PROFILE_EXTRACT_EVERY` messages to the bot, or `MEMORY_PROFILE_IDLE_S` seconds after the last one, new facts are learned from the user's own messages.
+  - Server memories are saved by a background task at `MEMORY_SAVE_INTERVAL`.
 
 - **Privacy Controls**
   - `!context_reset` forgets the chat it is sent in. `!privacy_optout` deletes the sender's messages and the bot's answers to them from every chat, and stores no new ones; `!privacy_optin` undoes it. `!context_stats` shows what is stored. All of them save at once.
-  - They cover the chat history only. Long-term memories have `!memory-disable`; the server archive and the dashboard's copy of DMs belong to the admins.
+  - They cover the chat history only. Long-term memories have commands of their own: `!memory-del <id or words>` erases one and `!memory-wipe` erases all, for good, not just hidden; `!memory-disable` stops their use and saves no new ones. The server archive and the dashboard's copy of DMs belong to the admins.
   - Set `IN_MEMORY_CONTEXT_ONLY=true` to disable writing the chat history to disk.
   - Keep `MAX_*` values conservative to reduce data retention.
 
@@ -110,14 +113,12 @@ This guide explains how the bot manages conversation context (ephemeral), user m
 - Local dev:
   - `MAX_CONTEXT_MESSAGES=30`
   - `IN_MEMORY_CONTEXT_ONLY=true`
-  - `MAX_USER_MEMORY=5`
   - `MAX_SERVER_MEMORY=100`
   - `MEMORY_SAVE_INTERVAL=30`
 
 - Production:
   - `MAX_CONTEXT_MESSAGES=40-60` (task-complexity dependent)
   - `IN_MEMORY_CONTEXT_ONLY=false` (unless strict privacy mandates)
-  - `MAX_USER_MEMORY=5-10`
   - `MAX_SERVER_MEMORY=200-500` (depends on team size)
   - `MEMORY_SAVE_INTERVAL=30-120`
 
@@ -127,7 +128,6 @@ This guide explains how the bot manages conversation context (ephemeral), user m
 # Context & Memory
 MAX_CONTEXT_MESSAGES=30
 IN_MEMORY_CONTEXT_ONLY=false
-MAX_USER_MEMORY=5
 MAX_SERVER_MEMORY=100
 MEMORY_SAVE_INTERVAL=30
 

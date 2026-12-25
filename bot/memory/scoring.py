@@ -1,9 +1,52 @@
-"""Simple scoring helpers for curated long-term memory."""
+"""Scoring for curated long-term memory: closeness in meaning, age, and both combined."""
 
 from __future__ import annotations
 
+import asyncio
+import functools
 import math
+import os
+import re
 from datetime import UTC, datetime
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
+
+    from bot.rag.embedding_interface import EmbeddingInterface
+
+MODEL_READS_CHARS = 2000  # the model stops after 256 tokens; a pasted page would only cost time
+
+
+@functools.lru_cache(maxsize=1)
+def _embedder() -> EmbeddingInterface:
+    """The local word model. Made on first use: hardly any reply needs it, and its library takes half a second to load. [PA]"""
+    from bot.rag.embedding_interface import create_embedding_model
+
+    kind = os.getenv("RAG_EMBEDDING_MODEL_TYPE", "sentence-transformers")
+    model = create_embedding_model(kind, model_name=os.getenv("RAG_EMBEDDING_MODEL_NAME", "sentence-transformers/all-MiniLM-L6-v2"))
+    if model is None:
+        msg = f"No embedding model for RAG_EMBEDDING_MODEL_TYPE={kind}"
+        raise RuntimeError(msg)
+    return model
+
+
+async def closeness(query: str, texts: Sequence[str]) -> list[float]:
+    """How close each text is to the query in meaning, from 0 to 1 (cosine).
+
+    The model keeps the vectors of texts it has read, so a second search only reads the query. [PA]
+    """
+    model = await asyncio.to_thread(_embedder)
+    asked, *known = await asyncio.gather(*(model.encode_single(text[:MODEL_READS_CHARS]) for text in (query, *texts)))
+    return [max(0.0, min(1.0, float(vector @ asked))) for vector in known]
+
+
+def has_words(text: str, words: str) -> bool:
+    """Whether the words stand in the text as typed: "cat" is in "a cat called Biscuit", not in "education"."""
+    words = words.strip()
+    if not words or len(words) > len(text):
+        return False
+    return re.search(rf"(?<!\w){re.escape(words)}(?!\w)", text, re.IGNORECASE) is not None
 
 
 def _parse_dt(value: str | None) -> datetime | None:

@@ -61,13 +61,11 @@
 | `MAX_CONVERSATION_LENGTH` | `50` | Maximum conversation length. |
 | `MAX_CONVERSATION_LOG_SIZE` | `—` | Maximum conversation log size. |
 | `MAX_FILE_SIZE` | `—` | Maximum file size. |
-| `MAX_MEMORIES` | `—` | Maximum memories. |
 | `MAX_RESPONSE_TOKENS` | `—` | Maximum response tokens. |
 | `MAX_SERVER_MEMORY` | `—` | Maximum server memory. |
 | `MAX_TEXT_ATTACHMENT_SIZE` | `—` | Maximum text attachment size. |
-| `MAX_USER_MEMORY` | `1000` | Maximum user memory. |
 | `NIM_THINKING` | `` | NIM-only thinking on/off override (`1`/`0`); wins over `REASONING_EFFORT`. Empty = follow `REASONING_EFFORT`. Legacy alias `NIM_VL_THINKING`. |
-| `PERSISTENT_MEMORY_MIN_RELEVANCE` | `0.25` | Minimum cosine similarity (0-1) between the incoming message and a curated memory before it is injected into the prompt. Unrelated memories score ~0.1-0.22. |
+| `PERSISTENT_MEMORY_MIN_RELEVANCE` | `0.25` | How close in meaning (cosine, 0-1) a saved memory must be to the words searched for. Unrelated ones score ~0.1-0.22. A memory that has the words as typed is always found. |
 | `MEDIA_DOWNLOAD_TIMEOUT` | `60` | Timeout for media download in seconds. |
 | `MEDIA_FALLBACK_MODELS` | `—` | Configuration for media fallback models. |
 | `MEDIA_FALLBACK_TIMEOUTS` | `—` | Configuration for media fallback timeouts. |

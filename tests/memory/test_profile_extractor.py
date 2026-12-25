@@ -15,30 +15,6 @@ from bot.memory.service import INSTRUCTION_HEADER, MEMORY_BLOCK_HEADER, CuratedM
 USER = "111"
 
 
-class FakeSemantic:
-    """Vector store stand-in: stores nothing semantic, never matches a query."""
-
-    def __init__(self) -> None:
-        self.docs: dict[str, str] = {}
-
-    async def initialize(self) -> None:
-        return None
-
-    async def upsert(self, memory_id, document, metadata):
-        self.docs[memory_id] = document
-        return memory_id
-
-    async def delete(self, memory_id):
-        self.docs.pop(memory_id, None)
-
-    async def delete_many(self, ids):
-        for i in ids:
-            self.docs.pop(i, None)
-
-    async def query(self, query, top_k=6, where=None):
-        return []
-
-
 class FakeModel:
     def __init__(self, *replies: dict) -> None:
         self.replies = list(replies)
@@ -55,7 +31,6 @@ async def svc(tmp_path):
     service.enabled = True
     service.store = PersistentMemoryStore(tmp_path / "m.db")
     await service.store.initialize()
-    service.semantic_store = FakeSemantic()
     service.curator = CuratedMemoryCurator()
     service.max_prompt_chars = 1200
     service._started = True
@@ -212,11 +187,11 @@ async def test_block_is_only_ranked_by_search_when_it_does_not_all_fit(svc, monk
     stamps = next(r for r in await svc.store.list_memories(user_id=USER, limit=10) if "stamps" in r.summary)
     searches: list[str] = []
 
-    async def search(query, **kwargs):
+    async def search(user_id, query, **kwargs):
         searches.append(query)
-        return [{"memory_id": stamps.memory_id, "document": stamps.summary, "record": stamps.to_dict()}]
+        return [stamps]
 
-    monkeypatch.setattr(svc, "semantic_search", search)
+    monkeypatch.setattr(svc, "search_user_memories", search)
     ask = {"user_id": USER, "guild_id": "A", "channel_id": "c", "thread_id": None, "query": "any hobbies"}
     block = await svc.build_prompt_block(**ask)
     assert all(word in block for word in ("chess", "stamps", "radios"))

@@ -6,7 +6,7 @@ Covers:
 3.  Sensitive memories withheld in normal guild chat.
 4.  Sensitive memories still visible in !memories-show (owner only).
 5.  Orphan memories (missing user_id) never returned.
-6.  Semantic/vector post-filtering drops foreign-user records.
+6.  Only the owner's records are ever searched.
 7.  Inferred memory blocks sexual/body/drug/medical/identity/slur content.
 8.  Explicit !memory-add still saves for the requesting user.
 9.  Delete requires owner_id for normal user deletions.
@@ -16,7 +16,7 @@ Covers:
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -25,18 +25,8 @@ from bot.memory.curator import (
     is_public_safe,
 )
 from bot.memory.identity import is_self_recall_intent, resolve_memory_subject_user_id
-from bot.memory.persistent_store import MemoryRecord
+from bot.memory.persistent_store import MemoryRecord, PersistentMemoryStore
 from bot.memory.service import CuratedMemoryService
-
-
-def _flat_where(where):
-    """Flatten Chroma's {"$and": [{...}, {...}]} into one equality dict."""
-    if where and "$and" in where:
-        merged = {}
-        for clause in where["$and"]:
-            merged.update(clause)
-        return merged
-    return where or {}
 
 
 # ---- helpers ----------------------------------------------------------------
@@ -79,107 +69,22 @@ def _make_record(
     )
 
 
-def _fake_semantic_store(records: dict | None = None):
-    """In-memory semantic store that respects where-filter."""
-    if records is None:
-        records = {}
-    mock = MagicMock()
-    mock.records = records
-    mock.initialize = AsyncMock()
-    mock.upserts = []
-    mock.delete = AsyncMock()
-    mock.deleted = []
-    mock.delete_many = AsyncMock()
-    mock.deleted_many = []
+@pytest.fixture
+async def service_with(tmp_path):
+    """The real service on a real SQLite file that holds the given records."""
 
-    async def fake_upsert(memory_id: str, document: str, metadata: dict) -> str:
-        mock.upserts.append((memory_id, document, metadata))
-        records[memory_id] = {
-            "memory_id": memory_id,
-            "document": document,
-            "metadata": metadata,
-        }
-        return "chroma-id"
+    async def _service_with(*records: MemoryRecord) -> CuratedMemoryService:
+        svc = CuratedMemoryService(bot=None)
+        svc.enabled = True
+        svc.store = PersistentMemoryStore(tmp_path / "memory.db")
+        svc.curator = CuratedMemoryCurator()
+        svc.max_prompt_chars = 1200
+        svc.top_k = 6
+        for record in records:
+            await svc.store.upsert_memory(record)
+        return svc
 
-    mock.upsert = AsyncMock(side_effect=fake_upsert)
-
-    async def fake_query(query, top_k=6, where=None):
-        results = []
-        for mid, payload in records.items():
-            meta = payload.get("metadata", {})
-            if any(meta.get(k) != v for k, v in _flat_where(where).items()):
-                continue
-            results.append(
-                {
-                    "memory_id": mid,
-                    "document": payload.get("document", ""),
-                    "metadata": meta,
-                    "semantic_score": 0.92,
-                },
-            )
-        return results[:top_k]
-
-    mock.query = AsyncMock(side_effect=fake_query)
-    return mock
-
-
-def _fake_persistent_store():
-    store = MagicMock()
-    store.initialize = AsyncMock()
-    store._records: dict[str, MemoryRecord] = {}
-
-    async def fake_upsert(rec: MemoryRecord) -> None:
-        store._records[rec.memory_id] = rec
-
-    async def fake_get(mid: str):
-        return store._records.get(mid)
-
-    async def fake_list(user_id: str | None = None, limit: int = 20, **kw):
-        recs = list(store._records.values())
-        if user_id is not None:
-            recs = [r for r in recs if str(r.user_id) == str(user_id)]
-        recs = [r for r in recs if r.deleted_at is None]
-        recs.sort(key=lambda r: r.updated_at, reverse=True)
-        return recs[:limit]
-
-    async def fake_fetch(ids: list[str]):
-        return [store._records[i] for i in ids if i in store._records]
-
-    async def fake_soft_delete(mid: str) -> bool:
-        rec = store._records.get(mid)
-        if rec is None:
-            return False
-        rec.deleted_at = _NOW
-        return True
-
-    store.upsert_memory = AsyncMock(side_effect=fake_upsert)
-    store.get_memory = AsyncMock(side_effect=fake_get)
-    store.list_memories = AsyncMock(side_effect=fake_list)
-    store.fetch_active_by_ids = AsyncMock(side_effect=fake_fetch)
-    store.soft_delete_memory = AsyncMock(side_effect=fake_soft_delete)
-    store.find_by_normalized_text = AsyncMock(return_value=None)
-
-    async def fake_wipe(user_id: str):
-        ids = []
-        for mid, rec in list(store._records.items()):
-            if str(rec.user_id) == str(user_id) and rec.deleted_at is None:
-                rec.deleted_at = _NOW
-                ids.append(mid)
-        return ids
-
-    store.wipe_user_memories = AsyncMock(side_effect=fake_wipe)
-    return store
-
-
-def _build_service(store, semantic):
-    svc = CuratedMemoryService(bot=None)
-    svc.enabled = True
-    svc.store = store
-    svc.semantic_store = semantic
-    svc.curator = CuratedMemoryCurator()
-    svc.max_prompt_chars = 1200
-    svc.top_k = 6
-    return svc
+    return _service_with
 
 
 # ---- Part A: resolve_memory_subject_user_id --------------------------------
@@ -218,85 +123,13 @@ class TestOwnerScopeAndSafeDisclosure:
     """Tests that build_prompt_block is strictly owner-scoped with safe disclosure."""
 
     @pytest.fixture
-    def svc(self):
-        # User A has two memories: one safe, one sensitive
-        rec_a1 = _make_record(
-            memory_id="mem-a1",
-            user_id="111",
-            summary="Prefers dark mode UI",
-            text="I prefer dark mode",
+    async def svc(self, service_with):
+        return await service_with(
+            _make_record(memory_id="mem-a1", user_id="111", summary="Prefers dark mode UI", text="I prefer dark mode"),
+            _make_record(memory_id="mem-a2", user_id="111", summary="Prefers heavy music", text="I like metal music"),
+            _make_record(memory_id="mem-b1", user_id="222", summary="Prefers light mode UI", text="I prefer light mode"),
+            _make_record(memory_id="mem-b2", user_id="222", summary="Has a dog named Rex", text="I have a dog named Rex"),
         )
-        rec_a2 = _make_record(
-            memory_id="mem-a2",
-            user_id="111",
-            summary="Prefers heavy music",
-            text="I like metal music",
-        )
-        # User B has two memories in the same guild
-        rec_b1 = _make_record(
-            memory_id="mem-b1",
-            user_id="222",
-            summary="Prefers light mode UI",
-            text="I prefer light mode",
-        )
-        rec_b2 = _make_record(
-            memory_id="mem-b2",
-            user_id="222",
-            summary="Has a dog named Rex",
-            text="I have a dog named Rex",
-        )
-        store = _fake_persistent_store()
-        store._records = {
-            "mem-a1": rec_a1,
-            "mem-a2": rec_a2,
-            "mem-b1": rec_b1,
-            "mem-b2": rec_b2,
-        }
-        semantic = _fake_semantic_store(
-            {
-                "mem-a1": {
-                    "memory_id": "mem-a1",
-                    "document": "Prefers dark mode UI",
-                    "metadata": {
-                        "user_id": "111",
-                        "guild_id": "guild-1",
-                        "context_type": "user_preference",
-                        "importance": 0.9,
-                    },
-                },
-                "mem-a2": {
-                    "memory_id": "mem-a2",
-                    "document": "Prefers heavy music",
-                    "metadata": {
-                        "user_id": "111",
-                        "guild_id": "guild-1",
-                        "context_type": "user_preference",
-                        "importance": 0.9,
-                    },
-                },
-                "mem-b1": {
-                    "memory_id": "mem-b1",
-                    "document": "Prefers light mode UI",
-                    "metadata": {
-                        "user_id": "222",
-                        "guild_id": "guild-1",
-                        "context_type": "user_preference",
-                        "importance": 0.9,
-                    },
-                },
-                "mem-b2": {
-                    "memory_id": "mem-b2",
-                    "document": "Has a dog named Rex",
-                    "metadata": {
-                        "user_id": "222",
-                        "guild_id": "guild-1",
-                        "context_type": "user_preference",
-                        "importance": 0.9,
-                    },
-                },
-            },
-        )
-        return _build_service(store, semantic)
 
     @pytest.mark.asyncio
     async def test_user_a_sees_only_own_memories(self, svc) -> None:
@@ -344,43 +177,11 @@ class TestOwnerScopeAndSafeDisclosure:
 
 class TestSensitiveMemoryDisclosure:
     @pytest.fixture
-    def svc_with_sensitive(self):
-        store = _fake_persistent_store()
-        rec_safe = _make_record(
-            memory_id="mem-safe",
-            user_id="111",
-            summary="Prefers dark mode UI",
+    async def svc_with_sensitive(self, service_with):
+        return await service_with(
+            _make_record(memory_id="mem-safe", user_id="111", summary="Prefers dark mode UI"),
+            _make_record(memory_id="mem-sens", user_id="111", summary="Has been diagnosed with depression", text="I have depression"),
         )
-        rec_sensitive = _make_record(
-            memory_id="mem-sens",
-            user_id="111",
-            summary="Has been diagnosed with depression",
-            text="I have depression",
-        )
-        store._records = {"mem-safe": rec_safe, "mem-sens": rec_sensitive}
-        semantic = _fake_semantic_store(
-            {
-                "mem-safe": {
-                    "memory_id": "mem-safe",
-                    "document": "Prefers dark mode UI",
-                    "metadata": {
-                        "user_id": "111",
-                        "guild_id": "guild-1",
-                        "importance": 0.9,
-                    },
-                },
-                "mem-sens": {
-                    "memory_id": "mem-sens",
-                    "document": "Has been diagnosed with depression",
-                    "metadata": {
-                        "user_id": "111",
-                        "guild_id": "guild-1",
-                        "importance": 0.9,
-                    },
-                },
-            },
-        )
-        return _build_service(store, semantic)
 
     @pytest.mark.asyncio
     async def test_sensitive_memory_withheld_in_normal_chat(self, svc_with_sensitive) -> None:
@@ -412,8 +213,7 @@ class TestSensitiveMemoryDisclosure:
 
     @pytest.mark.asyncio
     async def test_all_sensitive_injects_nothing(self, svc_with_sensitive) -> None:
-        # Remove safe record temporarily
-        del svc_with_sensitive.store._records["mem-safe"]
+        await svc_with_sensitive.store.delete_memory("mem-safe")
         block = await svc_with_sensitive.build_prompt_block(
             user_id="111",
             guild_id="guild-1",
@@ -432,42 +232,11 @@ class TestSensitiveMemoryDisclosure:
 
 class TestOrphanMemories:
     @pytest.fixture
-    def svc_with_orphan(self):
-        store = _fake_persistent_store()
-        rec_orphan = _make_record(
-            memory_id="mem-orphan",
-            user_id="",  # orphaned — no owner
-            summary="Legacy memory from old system",
+    async def svc_with_orphan(self, service_with):
+        return await service_with(
+            _make_record(memory_id="mem-orphan", user_id="", summary="Legacy memory from old system"),  # no owner
+            _make_record(memory_id="mem-owned", user_id="111", summary="Current user preference"),
         )
-        rec_owned = _make_record(
-            memory_id="mem-owned",
-            user_id="111",
-            summary="Current user preference",
-        )
-        store._records = {"mem-orphan": rec_orphan, "mem-owned": rec_owned}
-        semantic = _fake_semantic_store(
-            {
-                "mem-orphan": {
-                    "memory_id": "mem-orphan",
-                    "document": "Legacy memory from old system",
-                    "metadata": {
-                        "user_id": "",
-                        "guild_id": "guild-1",
-                        "importance": 0.9,
-                    },
-                },
-                "mem-owned": {
-                    "memory_id": "mem-owned",
-                    "document": "Current user preference",
-                    "metadata": {
-                        "user_id": "111",
-                        "guild_id": "guild-1",
-                        "importance": 0.9,
-                    },
-                },
-            },
-        )
-        return _build_service(store, semantic)
 
     @pytest.mark.asyncio
     async def test_orphan_not_returned_to_any_user(self, svc_with_orphan) -> None:
@@ -579,10 +348,8 @@ class TestInferredMemorySensitiveBlocking:
 
 class TestExplicitMemoryAddStillWorks:
     @pytest.fixture
-    def svc(self):
-        store = _fake_persistent_store()
-        semantic = _fake_semantic_store()
-        return _build_service(store, semantic)
+    async def svc(self, service_with):
+        return await service_with()
 
     @pytest.mark.asyncio
     async def test_explicit_add_stores_for_owner(self, svc) -> None:
@@ -644,26 +411,20 @@ class TestExplicitMemoryAddStillWorks:
 
 class TestDeleteMemoryOwnership:
     @pytest.fixture
-    def svc(self):
-        store = _fake_persistent_store()
-        rec = _make_record(memory_id="mem-a1", user_id="111")
-        store._records = {"mem-a1": rec}
-        semantic = _fake_semantic_store()
-        return _build_service(store, semantic)
+    async def svc(self, service_with):
+        return await service_with(_make_record(memory_id="mem-a1", user_id="111"))
 
     @pytest.mark.asyncio
     async def test_delete_succeeds_for_owner(self, svc) -> None:
         result = await svc.delete_memory("mem-a1", owner_id="111")
         assert result is True
-        stored = await svc.store.get_memory("mem-a1")
-        assert stored.deleted_at is not None
+        assert await svc.store.get_memory("mem-a1") is None
 
     @pytest.mark.asyncio
     async def test_delete_blocked_for_non_owner(self, svc) -> None:
         result = await svc.delete_memory("mem-a1", owner_id="222")
         assert result is False
-        stored = await svc.store.get_memory("mem-a1")
-        assert stored.deleted_at is None
+        assert await svc.store.get_memory("mem-a1") is not None
 
     @pytest.mark.asyncio
     async def test_delete_without_owner_id_admin_works(self, svc) -> None:

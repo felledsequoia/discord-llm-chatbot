@@ -1,4 +1,4 @@
-"""Async SQLite persistence for curated long-term memory."""
+"""SQLite storage for curated long-term memory: the only place where saved memories live."""
 
 from __future__ import annotations
 
@@ -6,17 +6,20 @@ import asyncio
 import logging
 import sqlite3
 import threading
-from dataclasses import asdict, dataclass
+from contextlib import contextmanager
+from dataclasses import asdict, dataclass, fields
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Iterator
 
 logger = logging.getLogger(__name__)
 
 _SCHEMA_VERSION = 1
+_ACTIVE = "deleted_at IS NULL AND (expires_at IS NULL OR expires_at > ?)"
+_NEWEST_FIRST = "ORDER BY julianday(updated_at) DESC, rowid DESC"  # datetime() would drop the part of a second
 
 
 @dataclass(slots=True)
@@ -38,7 +41,7 @@ class MemoryRecord:
     expires_at: str | None
     source: str
     deleted_at: str | None
-    chroma_id: str | None
+    chroma_id: str | None  # unused since memories left ChromaDB; the column stays so old files open unchanged
     metadata_json: str
 
     @classmethod
@@ -50,8 +53,12 @@ class MemoryRecord:
         return asdict(self)
 
 
+_COLUMNS = [f.name for f in fields(MemoryRecord)]
+_SAVE = f"INSERT OR REPLACE INTO curated_memories ({', '.join(_COLUMNS)}) VALUES ({', '.join(':' + c for c in _COLUMNS)})"  # nosec B608 - fixed column names
+
+
 class PersistentMemoryStore:
-    """SQLite control-plane store for curated memories."""
+    """Curated memories in one SQLite file."""
 
     def __init__(self, sqlite_path: str | Path) -> None:
         self.sqlite_path = Path(sqlite_path)
@@ -69,38 +76,33 @@ class PersistentMemoryStore:
         await asyncio.to_thread(self._bootstrap_sync)
         self._initialized = True
 
-    def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(self.sqlite_path, timeout=30, check_same_thread=False)
-        conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA journal_mode=WAL")
-        conn.execute("PRAGMA foreign_keys=ON")
-        conn.execute("PRAGMA synchronous=NORMAL")
-        return conn
-
-    def _bootstrap_sync(self) -> None:
+    @contextmanager
+    def _open(self) -> Iterator[sqlite3.Connection]:
+        """One connection, used by one thread at a time; changes are kept unless an error comes out of the block."""
         with self._lock:
-            conn = self._connect()
+            conn = sqlite3.connect(self.sqlite_path, timeout=30, check_same_thread=False)
             try:
-                version = int(conn.execute("PRAGMA user_version").fetchone()[0] or 0)
-                if version < 1:
-                    self._create_schema(conn)
-                    conn.execute(f"PRAGMA user_version={_SCHEMA_VERSION}")
-                    conn.commit()
-                    logger.info(
-                        "Initialized curated memory schema",
-                        extra={"subsys": "memory", "event": "memory_schema_bootstrap"},
-                    )
-                elif version > _SCHEMA_VERSION:
-                    logger.warning(
-                        "Curated memory schema is newer than this code understands",
-                        extra={
-                            "subsys": "memory",
-                            "event": "memory_schema_version_ahead",
-                            "detail": {"version": version},
-                        },
-                    )
+                conn.row_factory = sqlite3.Row
+                conn.execute("PRAGMA journal_mode=WAL")
+                conn.execute("PRAGMA synchronous=NORMAL")
+                conn.execute("PRAGMA secure_delete=ON")  # removed text is overwritten, not only unlinked [SFT]
+                with conn:
+                    yield conn
             finally:
                 conn.close()
+
+    def _bootstrap_sync(self) -> None:
+        with self._open() as conn:
+            version = int(conn.execute("PRAGMA user_version").fetchone()[0] or 0)
+            if version < 1:
+                self._create_schema(conn)
+                conn.execute(f"PRAGMA user_version={_SCHEMA_VERSION}")
+                logger.info("Initialized curated memory schema", extra={"subsys": "memory", "event": "memory_schema_bootstrap"})
+            elif version > _SCHEMA_VERSION:
+                logger.warning(
+                    "Curated memory schema is newer than this code understands",
+                    extra={"subsys": "memory", "event": "memory_schema_version_ahead", "detail": {"version": version}},
+                )
 
     def _create_schema(self, conn: sqlite3.Connection) -> None:
         conn.executescript(
@@ -138,455 +140,86 @@ class PersistentMemoryStore:
             """,
         )
 
-    async def upsert_memory(self, record: MemoryRecord) -> MemoryRecord:
+    # --- reading ----------------------------------------------------------------------------------
+
+    async def _read(self, sql: str, params: list[Any]) -> list[MemoryRecord]:
+        def run() -> list[MemoryRecord]:
+            with self._open() as conn:
+                return [MemoryRecord.from_row(row) for row in conn.execute(sql, params)]
+
         await self.initialize()
-        await asyncio.to_thread(self._upsert_sync, record)
-        return record
-
-    def _upsert_sync(self, record: MemoryRecord) -> None:
-        with self._lock:
-            conn = self._connect()
-            try:
-                conn.execute(
-                    """
-                    INSERT INTO curated_memories (
-                        memory_id, user_id, guild_id, channel_id, thread_id,
-                        source_message_id, context_type, text, summary, importance,
-                        confidence, created_at, updated_at, last_accessed_at,
-                        expires_at, source, deleted_at, chroma_id, metadata_json
-                    ) VALUES (
-                        :memory_id, :user_id, :guild_id, :channel_id, :thread_id,
-                        :source_message_id, :context_type, :text, :summary, :importance,
-                        :confidence, :created_at, :updated_at, :last_accessed_at,
-                        :expires_at, :source, :deleted_at, :chroma_id, :metadata_json
-                    )
-                    ON CONFLICT(memory_id) DO UPDATE SET
-                        user_id=excluded.user_id,
-                        guild_id=excluded.guild_id,
-                        channel_id=excluded.channel_id,
-                        thread_id=excluded.thread_id,
-                        source_message_id=excluded.source_message_id,
-                        context_type=excluded.context_type,
-                        text=excluded.text,
-                        summary=excluded.summary,
-                        importance=excluded.importance,
-                        confidence=excluded.confidence,
-                        created_at=excluded.created_at,
-                        updated_at=excluded.updated_at,
-                        last_accessed_at=excluded.last_accessed_at,
-                        expires_at=excluded.expires_at,
-                        source=excluded.source,
-                        deleted_at=excluded.deleted_at,
-                        chroma_id=excluded.chroma_id,
-                        metadata_json=excluded.metadata_json
-                    """,
-                    record.to_dict(),
-                )
-                conn.commit()
-            finally:
-                conn.close()
-
-    async def upsert_many(self, records: Sequence[MemoryRecord]) -> None:
-        if not records:
-            return
-        await self.initialize()
-        await asyncio.to_thread(self._upsert_many_sync, list(records))
-
-    def _upsert_many_sync(self, records: Sequence[MemoryRecord]) -> None:
-        with self._lock:
-            conn = self._connect()
-            try:
-                conn.executemany(
-                    """
-                    INSERT INTO curated_memories (
-                        memory_id, user_id, guild_id, channel_id, thread_id,
-                        source_message_id, context_type, text, summary, importance,
-                        confidence, created_at, updated_at, last_accessed_at,
-                        expires_at, source, deleted_at, chroma_id, metadata_json
-                    ) VALUES (
-                        :memory_id, :user_id, :guild_id, :channel_id, :thread_id,
-                        :source_message_id, :context_type, :text, :summary, :importance,
-                        :confidence, :created_at, :updated_at, :last_accessed_at,
-                        :expires_at, :source, :deleted_at, :chroma_id, :metadata_json
-                    )
-                    ON CONFLICT(memory_id) DO UPDATE SET
-                        user_id=excluded.user_id,
-                        guild_id=excluded.guild_id,
-                        channel_id=excluded.channel_id,
-                        thread_id=excluded.thread_id,
-                        source_message_id=excluded.source_message_id,
-                        context_type=excluded.context_type,
-                        text=excluded.text,
-                        summary=excluded.summary,
-                        importance=excluded.importance,
-                        confidence=excluded.confidence,
-                        created_at=excluded.created_at,
-                        updated_at=excluded.updated_at,
-                        last_accessed_at=excluded.last_accessed_at,
-                        expires_at=excluded.expires_at,
-                        source=excluded.source,
-                        deleted_at=excluded.deleted_at,
-                        chroma_id=excluded.chroma_id,
-                        metadata_json=excluded.metadata_json
-                    """,
-                    [record.to_dict() for record in records],
-                )
-                conn.commit()
-            finally:
-                conn.close()
+        return await asyncio.to_thread(run)
 
     async def get_memory(self, memory_id: str) -> MemoryRecord | None:
-        await self.initialize()
-        return await asyncio.to_thread(self._get_memory_sync, memory_id)
-
-    def _get_memory_sync(self, memory_id: str) -> MemoryRecord | None:
-        with self._lock:
-            conn = self._connect()
-            try:
-                row = conn.execute("SELECT * FROM curated_memories WHERE memory_id = ?", (memory_id,)).fetchone()
-                return MemoryRecord.from_row(row) if row else None
-            finally:
-                conn.close()
+        """One row by its full id, hidden or not."""
+        rows = await self._read("SELECT * FROM curated_memories WHERE memory_id = ?", [memory_id])
+        return rows[0] if rows else None
 
     async def count_active(self) -> int:
         """How many memories are neither deleted nor expired."""
-        return await asyncio.to_thread(self._count_active_sync)
 
-    def _count_active_sync(self) -> int:
-        with self._lock:
-            conn = self._connect()
-            try:
-                row = conn.execute("SELECT count(*) FROM curated_memories WHERE deleted_at IS NULL AND (expires_at IS NULL OR expires_at > ?)", (self._now_iso(),))
-                return int(row.fetchone()[0])
-            finally:
-                conn.close()
+        def run() -> int:
+            with self._open() as conn:
+                return int(conn.execute(f"SELECT count(*) FROM curated_memories WHERE {_ACTIVE}", [_now()]).fetchone()[0])  # nosec B608 - fixed text
 
-    async def list_memories(
-        self,
-        *,
-        user_id: str | None = None,
-        guild_id: str | None = None,
-        channel_id: str | None = None,
-        thread_id: str | None = None,
-        include_deleted: bool = False,
-        limit: int = 20,
-    ) -> list[MemoryRecord]:
         await self.initialize()
-        return await asyncio.to_thread(
-            self._list_memories_sync,
-            user_id,
-            guild_id,
-            channel_id,
-            thread_id,
-            include_deleted,
-            limit,
-        )
+        return await asyncio.to_thread(run)
 
-    def _list_memories_sync(
-        self,
-        user_id: str | None,
-        guild_id: str | None,
-        channel_id: str | None,
-        thread_id: str | None,
-        include_deleted: bool,
-        limit: int,
-    ) -> list[MemoryRecord]:
-        clauses = []
-        params: list[Any] = []
-        if user_id is not None:
-            clauses.append("user_id = ?")
-            params.append(str(user_id))
+    async def list_memories(self, *, user_id: str | None = None, guild_id: str | None = None, limit: int = 20) -> list[MemoryRecord]:
+        """Active memories, newest first."""
+        clauses, params = [_ACTIVE], [_now()]
+        for column, value in (("user_id", user_id), ("guild_id", guild_id)):
+            if value is not None:
+                clauses.append(f"{column} = ?")
+                params.append(str(value))
+        sql = f"SELECT * FROM curated_memories WHERE {' AND '.join(clauses)} {_NEWEST_FIRST} LIMIT ?"  # nosec B608 - fixed text
+        return await self._read(sql, [*params, int(limit)])
+
+    async def find_by_normalized_text(self, *, user_id: str, guild_id: str | None, normalized_text: str) -> MemoryRecord | None:
+        """The newest active memory of this person (in this server, if given) whose summary contains the text."""
+        clauses, params = [_ACTIVE, "user_id = ?", "instr(lower(summary), lower(?)) > 0"], [_now(), str(user_id), normalized_text]
         if guild_id is not None:
             clauses.append("guild_id = ?")
             params.append(str(guild_id))
-        if channel_id is not None:
-            clauses.append("channel_id = ?")
-            params.append(str(channel_id))
-        if thread_id is not None:
-            clauses.append("thread_id = ?")
-            params.append(str(thread_id))
-        if not include_deleted:
-            clauses.append("deleted_at IS NULL")
-            clauses.append("(expires_at IS NULL OR expires_at > ?)")
-            params.append(self._now_iso())
+        rows = await self._read(f"SELECT * FROM curated_memories WHERE {' AND '.join(clauses)} {_NEWEST_FIRST} LIMIT 1", params)  # nosec B608 - fixed text
+        return rows[0] if rows else None
 
-        sql = "SELECT * FROM curated_memories"
-        if clauses:
-            sql += " WHERE " + " AND ".join(clauses)
-        sql += " ORDER BY datetime(updated_at) DESC, datetime(created_at) DESC LIMIT ?"
-        params.append(int(limit))
+    # --- writing ----------------------------------------------------------------------------------
 
-        with self._lock:
-            conn = self._connect()
-            try:
-                rows = conn.execute(sql, params).fetchall()
-                return [MemoryRecord.from_row(row) for row in rows]
-            finally:
-                conn.close()
+    async def _write(self, *statements: tuple[str, Any]) -> int:
+        """Run the statements as one change; returns how many rows the last one touched."""
 
-    async def search_memories(
-        self,
-        query: str,
-        *,
-        user_id: str | None = None,
-        guild_id: str | None = None,
-        channel_id: str | None = None,
-        thread_id: str | None = None,
-        limit: int = 20,
-    ) -> list[MemoryRecord]:
+        def run() -> int:
+            count = 0
+            with self._open() as conn:
+                for sql, params in statements:
+                    count = conn.execute(sql, params).rowcount
+            return count
+
         await self.initialize()
-        return await asyncio.to_thread(
-            self._search_memories_sync,
-            query,
-            user_id,
-            guild_id,
-            channel_id,
-            thread_id,
-            limit,
-        )
+        return await asyncio.to_thread(run)
 
-    def _search_memories_sync(
-        self,
-        query: str,
-        user_id: str | None,
-        guild_id: str | None,
-        channel_id: str | None,
-        thread_id: str | None,
-        limit: int,
-    ) -> list[MemoryRecord]:
-        like = f"%{query.strip()}%"
-        clauses = ["deleted_at IS NULL", "(expires_at IS NULL OR expires_at > ?)"]
-        params: list[Any] = [self._now_iso()]
-        if user_id is not None:
-            clauses.append("user_id = ?")
-            params.append(str(user_id))
-        if guild_id is not None:
-            clauses.append("guild_id = ?")
-            params.append(str(guild_id))
-        if channel_id is not None:
-            clauses.append("channel_id = ?")
-            params.append(str(channel_id))
-        if thread_id is not None:
-            clauses.append("thread_id = ?")
-            params.append(str(thread_id))
-        clauses.append("(summary LIKE ? OR text LIKE ? OR metadata_json LIKE ?)")
-        params.extend([like, like, like])
-        params.append(int(limit))
-
-        sql = "SELECT * FROM curated_memories WHERE " + " AND ".join(clauses) + " ORDER BY datetime(updated_at) DESC, datetime(created_at) DESC LIMIT ?"  # nosec B608
-        with self._lock:
-            conn = self._connect()
-            try:
-                rows = conn.execute(sql, params).fetchall()
-                return [MemoryRecord.from_row(row) for row in rows]
-            finally:
-                conn.close()
-
-    async def mark_accessed(self, memory_id: str) -> None:
-        await self.initialize()
-        await asyncio.to_thread(self._mark_accessed_sync, memory_id)
-
-    def _mark_accessed_sync(self, memory_id: str) -> None:
-        with self._lock:
-            conn = self._connect()
-            try:
-                conn.execute(
-                    """
-                    UPDATE curated_memories
-                    SET last_accessed_at = ?, updated_at = ?
-                    WHERE memory_id = ? AND deleted_at IS NULL
-                    """,
-                    (self._now_iso(), self._now_iso(), memory_id),
-                )
-                conn.commit()
-            finally:
-                conn.close()
+    async def upsert_memory(self, record: MemoryRecord) -> MemoryRecord:
+        await self._write((_SAVE, record.to_dict()))
+        return record
 
     async def quarantine_memory(self, memory_id: str) -> bool:
-        """Quarantine a memory by soft-deleting it.
+        """Hide a memory for an operator to review. The row stays, so clearing ``deleted_at`` brings it back."""
+        now = _now()
+        return await self._write(("UPDATE curated_memories SET deleted_at = ?, updated_at = ? WHERE memory_id = ? AND deleted_at IS NULL", (now, now, memory_id))) > 0
 
-        This is a non-destructive review action: the row remains in SQLite,
-        but the canonical active path will ignore it.
-        """
-        await self.initialize()
-        return await self.soft_delete_memory(memory_id)
+    async def delete_memory(self, memory_id: str) -> bool:
+        """Erase a memory for good: the bot tells people it is deleted. [SFT]"""
+        return await self._write(("DELETE FROM curated_memories WHERE memory_id = ?", (memory_id,))) > 0
 
-    async def soft_delete_memory(self, memory_id: str) -> bool:
-        await self.initialize()
-        return await asyncio.to_thread(self._soft_delete_memory_sync, memory_id)
-
-    def _soft_delete_memory_sync(self, memory_id: str) -> bool:
-        with self._lock:
-            conn = self._connect()
-            try:
-                cur = conn.execute(
-                    """
-                    UPDATE curated_memories
-                    SET deleted_at = ?, updated_at = ?
-                    WHERE memory_id = ? AND deleted_at IS NULL
-                    """,
-                    (self._now_iso(), self._now_iso(), memory_id),
-                )
-                conn.commit()
-                return cur.rowcount > 0
-            finally:
-                conn.close()
-
-    async def wipe_user_memories(self, user_id: str) -> list[str]:
-        await self.initialize()
-        return await asyncio.to_thread(self._wipe_user_memories_sync, str(user_id))
-
-    def _wipe_user_memories_sync(self, user_id: str) -> list[str]:
-        with self._lock:
-            conn = self._connect()
-            try:
-                rows = conn.execute(
-                    "SELECT memory_id FROM curated_memories WHERE user_id = ? AND deleted_at IS NULL",
-                    (str(user_id),),
-                ).fetchall()
-                ids = [str(r[0]) for r in rows]
-                if ids:
-                    placeholders = ",".join(["?"] * len(ids))
-                    conn.execute(
-                        f"""
-                        UPDATE curated_memories
-                        SET deleted_at = ?, updated_at = ?
-                        WHERE memory_id IN ({placeholders})
-                        """,  # nosec B608
-                        [self._now_iso(), self._now_iso(), *ids],
-                    )
-                    conn.commit()
-                return ids
-            finally:
-                conn.close()
-
-    async def delete_by_ids(self, memory_ids: Sequence[str]) -> int:
-        if not memory_ids:
-            return 0
-        await self.initialize()
-        return await asyncio.to_thread(self._delete_by_ids_sync, list(memory_ids))
-
-    def _delete_by_ids_sync(self, memory_ids: Sequence[str]) -> int:
-        with self._lock:
-            conn = self._connect()
-            try:
-                placeholders = ",".join(["?"] * len(memory_ids))
-                cur = conn.execute(
-                    f"""\n                    UPDATE curated_memories\n                    SET deleted_at = ?, updated_at = ?\n                    WHERE memory_id IN ({placeholders}) AND deleted_at IS NULL\n                    """,  # nosec B608
-                    [self._now_iso(), self._now_iso(), *memory_ids],
-                )
-                conn.commit()
-                return cur.rowcount
-            finally:
-                conn.close()
-
-    async def active_ids_for_user(self, user_id: str) -> list[str]:
-        await self.initialize()
-        return await asyncio.to_thread(self._active_ids_for_user_sync, str(user_id))
-
-    def _active_ids_for_user_sync(self, user_id: str) -> list[str]:
-        with self._lock:
-            conn = self._connect()
-            try:
-                rows = conn.execute(
-                    """
-                    SELECT memory_id FROM curated_memories
-                    WHERE user_id = ? AND deleted_at IS NULL
-                      AND (expires_at IS NULL OR expires_at > ?)
-                    ORDER BY datetime(updated_at) DESC
-                    """,
-                    (str(user_id), self._now_iso()),
-                ).fetchall()
-                return [str(row[0]) for row in rows]
-            finally:
-                conn.close()
-
-    async def active_ids_for_scope(
-        self,
-        *,
-        user_id: str | None = None,
-        guild_id: str | None = None,
-        channel_id: str | None = None,
-        thread_id: str | None = None,
-    ) -> list[str]:
-        records = await self.list_memories(
-            user_id=user_id,
-            guild_id=guild_id,
-            channel_id=channel_id,
-            thread_id=thread_id,
-            include_deleted=False,
-            limit=500,
-        )
-        return [record.memory_id for record in records]
-
-    def _now_iso(self) -> str:
-        return datetime.now(UTC).isoformat()
-
-    async def fetch_active_by_ids(self, memory_ids: Sequence[str]) -> list[MemoryRecord]:
-        if not memory_ids:
-            return []
-        await self.initialize()
-        return await asyncio.to_thread(self._fetch_active_by_ids_sync, list(memory_ids))
-
-    def _fetch_active_by_ids_sync(self, memory_ids: Sequence[str]) -> list[MemoryRecord]:
-        placeholders = ",".join(["?"] * len(memory_ids))
-        sql = f"SELECT * FROM curated_memories WHERE memory_id IN ({placeholders}) AND deleted_at IS NULL AND (expires_at IS NULL OR expires_at > ?)"  # nosec B608  # nosec B608
-        params: list[Any] = [*memory_ids, self._now_iso()]
-        with self._lock:
-            conn = self._connect()
-            try:
-                rows = conn.execute(sql, params).fetchall()
-                return [MemoryRecord.from_row(row) for row in rows]
-            finally:
-                conn.close()
-
-    async def find_by_normalized_text(
-        self,
-        *,
-        user_id: str,
-        guild_id: str | None,
-        normalized_text: str,
-    ) -> MemoryRecord | None:
-        """Find an active memory with the same (user+guild) and identical
-        normalized summary text for deduplication.
-        """
-        await self.initialize()
-        return await asyncio.to_thread(
-            self._find_by_normalized_text_sync,
-            str(user_id),
-            str(guild_id) if guild_id is not None else None,
-            normalized_text,
+    async def wipe_user_memories(self, user_id: str) -> int:
+        """Erase everything about a person, hidden and expired rows too. Returns how many they could still see. [SFT]"""
+        who = str(user_id)
+        return await self._write(
+            (f"DELETE FROM curated_memories WHERE user_id = ? AND NOT ({_ACTIVE})", (who, _now())),  # nosec B608 - fixed text
+            ("DELETE FROM curated_memories WHERE user_id = ?", (who,)),
         )
 
-    def _find_by_normalized_text_sync(
-        self,
-        user_id: str,
-        guild_id: str | None,
-        normalized_text: str,
-    ) -> MemoryRecord | None:
-        # Use a LIKE match on summary with normalized input for robustness.
-        like = f"%{normalized_text}%"
-        clauses: list[str] = [
-            "deleted_at IS NULL",
-            "(expires_at IS NULL OR expires_at > ?)",
-            "user_id = ?",
-        ]
-        params: list[Any] = [self._now_iso(), user_id]
 
-        if guild_id is not None:
-            clauses.append("guild_id = ?")
-            params.append(guild_id)
-
-        # Match summary that fully contains the normalized text
-        clauses.append("LOWER(summary) LIKE LOWER(?)")
-        params.append(like)
-
-        sql = "SELECT * FROM curated_memories WHERE " + " AND ".join(clauses) + " ORDER BY datetime(updated_at) DESC LIMIT 1"  # nosec B608
-
-        with self._lock:
-            conn = self._connect()
-            try:
-                row = conn.execute(sql, params).fetchone()
-                return MemoryRecord.from_row(row) if row else None
-            finally:
-                conn.close()
+def _now() -> str:
+    return datetime.now(UTC).isoformat()

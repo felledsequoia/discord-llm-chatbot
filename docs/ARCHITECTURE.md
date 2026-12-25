@@ -144,7 +144,6 @@ Centralized permission checks in `bot/core/permissions.py`:
 | `WEBEX_ENABLE_TIER_B` | Enable web extraction tier B (Playwright) |
 | `KOKORO_FORCE_IPA` | Force IPA phonemes for TTS (`0` or `1`) |
 | `KOKORO_GRAPHEME_FALLBACK` | Allow grapheme fallback for TTS (`0` or `1`) |
-| `MAX_USER_MEMORY` | Max user memory entries |
 | `MAX_SERVER_MEMORY` | Max server memory entries |
 | `TIMEOUT` | Default request timeout |
 | `VL_REQUEST_TIMEOUT` | Vision request timeout |

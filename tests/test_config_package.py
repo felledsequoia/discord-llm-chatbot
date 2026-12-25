@@ -301,7 +301,6 @@ EXPECTED_CONFIG_KEYS = {
     "CHANGE_NICKNAME",
     "MAX_CONVERSATION_LENGTH",
     # Memory
-    "MAX_USER_MEMORY",
     "MAX_SERVER_MEMORY",
     "PERSISTENT_MEMORY_ENABLE",
     # Directories (Path objects)

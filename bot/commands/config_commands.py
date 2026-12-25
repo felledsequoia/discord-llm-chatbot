@@ -76,7 +76,6 @@ class ConfigCommands(commands.Cog):
                 "TTS_BACKEND",
                 "STT_ENGINE",
                 "LOG_LEVEL",
-                "MAX_USER_MEMORY",
                 "MAX_SERVER_MEMORY",
                 "HISTORY_WINDOW",
             ]
@@ -139,7 +138,7 @@ class ConfigCommands(commands.Cog):
             name="📋 Hot-Reload Support",
             value="Most settings take effect immediately (no restart required):\n"
             "• Model settings (TEXT_MODEL, etc.)\n"
-            "• Memory limits (MAX_USER_MEMORY, etc.)\n"
+            "• Memory limits (MAX_SERVER_MEMORY, etc.)\n"
             "• TTS/STT engine settings\n"
             "• Log levels and debug flags\n"
             "• Timeouts: TIMEOUT, VL_REQUEST_TIMEOUT, VL_NOTES_TIMEOUT_S\n"

@@ -1,7 +1,7 @@
 """One user's saved memories never reach another user, and only their owner can remove them. [SFT]
 
-The real service on a real SQLite store. Only the vector index is faked: it ignores the owner
-filter and hands back everyone's memories, so the code around it has to keep them apart.
+The real service on a real SQLite store. Only the word model is faked: it finds everything alike,
+so nothing but the owner check keeps people's memories apart.
 """
 
 from __future__ import annotations
@@ -17,36 +17,18 @@ ALICE, BOB = "111", "222"
 PLACE = {"guild_id": "555", "channel_id": "777", "thread_id": None}
 
 
-class LeakyIndex:
-    def __init__(self) -> None:
-        self.rows: dict[str, tuple[str, dict]] = {}
-
-    async def initialize(self) -> None:
-        return None
-
-    async def upsert(self, memory_id, document, metadata):
-        self.rows[memory_id] = (document, metadata)
-        return memory_id
-
-    async def delete(self, memory_id):
-        self.rows.pop(memory_id, None)
-
-    async def delete_many(self, ids):
-        for memory_id in ids:
-            self.rows.pop(memory_id, None)
-
-    async def query(self, query, top_k=6, where=None):
-        return [{"memory_id": m, "document": doc, "metadata": meta, "semantic_score": 0.9} for m, (doc, meta) in self.rows.items()]
-
-
 @pytest.fixture
 async def svc(tmp_path, monkeypatch):
     service = CuratedMemoryService(bot=None)
     service.enabled = True
     service.store = PersistentMemoryStore(tmp_path / "m.db")
     await service.store.initialize()
-    service.semantic_store = LeakyIndex()
     service.curator = CuratedMemoryCurator()
+
+    async def all_alike(query, texts):
+        return [0.9] * len(texts)
+
+    monkeypatch.setattr(service_module, "closeness", all_alike)
     monkeypatch.setattr(service_module, "_memory_service", service)
     return service
 
@@ -68,10 +50,10 @@ async def test_prompt_never_carries_someone_elses_memory(svc, monkeypatch, room)
     for text in ("i play the drums", "i collect old stamps"):
         await _remember(svc, BOB, text)
 
-    async def search(query, **kwargs):  # even if the search itself were to return it
-        return [{"memory_id": theirs.memory_id, "document": theirs.summary, "record": theirs.to_dict()}]
+    async def search(user_id, query, **kwargs):  # even if the search itself were to return it
+        return [theirs]
 
-    monkeypatch.setattr(svc, "semantic_search", search)
+    monkeypatch.setattr(svc, "search_user_memories", search)
     block = await svc.build_prompt_block(user_id=BOB, query="music", max_chars=room, **PLACE)
     assert MEMORY_BLOCK_HEADER in block
     assert "cello" not in block
@@ -99,4 +81,3 @@ async def test_wiping_leaves_other_people_alone(svc):
     assert await svc.wipe_user_memories(BOB) == 1
     assert await svc.list_user_memories(BOB) == []
     assert len(await svc.list_user_memories(ALICE)) == 1
-    assert len(svc.semantic_store.rows) == 1

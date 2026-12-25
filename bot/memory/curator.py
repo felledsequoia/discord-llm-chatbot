@@ -27,6 +27,27 @@ from .persistent_store import MemoryRecord
 
 logger = logging.getLogger(__name__)
 
+# What a summary starts with, by the kind of memory.
+SUMMARY_LABELS = {
+    "user_preference": "They said:",  # first-person text: "Prefers i have depression" was wrong
+    "project_fact": "Project fact:",
+    "server_fact": "Server fact:",
+    "conversation_decision": "Decision:",
+    "recurring_instruction": "Instruction:",
+    "relationship_note": "Relationship note:",
+    "inside_joke": "Inside joke:",
+    "correction": "Correction:",
+    "temporary_context": "Temporary context:",
+}
+OTHER_LABEL = "Memory:"
+
+
+def without_label(summary: str) -> str:
+    """The memory itself, to compare: an equal label makes "I love tea" and "I hate tea" look the same. [REH]"""
+    label = next((known for known in (*SUMMARY_LABELS.values(), OTHER_LABEL) if summary.startswith(f"{known} ")), "")
+    return summary[len(label) :].lstrip()
+
+
 # A raw Discord user mention (<@123> / <@!123>). Callers strip mentions of the
 # bot itself first (strip_user_mentions), so any mention left names a person.
 MAX_INFERRED_CHARS = 280
@@ -756,18 +777,7 @@ class CuratedMemoryCurator:
     # ---------------- summary & expiration ----------------
 
     def _summarize(self, text: str, context_type: str) -> str:
-        prefix_map = {
-            "user_preference": "They said:",  # first-person text: "Prefers i have depression" was wrong
-            "project_fact": "Project fact:",
-            "server_fact": "Server fact:",
-            "conversation_decision": "Decision:",
-            "recurring_instruction": "Instruction:",
-            "relationship_note": "Relationship note:",
-            "inside_joke": "Inside joke:",
-            "correction": "Correction:",
-            "temporary_context": "Temporary context:",
-        }
-        prefix = prefix_map.get(context_type, "Memory:")
+        prefix = SUMMARY_LABELS.get(context_type, OTHER_LABEL)
         summary = text.strip().rstrip(".")
         if len(summary) > 220:
             summary = summary[:217].rstrip() + "..."

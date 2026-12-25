@@ -11,7 +11,11 @@
 | `!tts <text>` | One-off TTS or toggle (`on`,`off`,`all`) | varies | `!tts hello` | Send Messages | 5s | group command |
 | `!say <text>` | Echo text using TTS | `text` | `!say hi` | Send Messages | 5s | |
 | `!speak [text]` | Next response TTS or speak text | `text` | `!speak hello` | Send Messages | 5s | |
-| `!memory add/list/clear` | Manage personal memories | `content` | `!memory add likes cats` | Send Messages | 3s | |
+| `!memory add/list/clear` | Save something about you, list what is saved, or erase it all | `content` | `!memory add likes cats` | Send Messages | 10s for `add` | `clear` asks you to type `yes` |
+| `!memory-search <query>` | Find your memories by meaning or by words | `query` | `!memory-search pets` | Send Messages | 0 | |
+| `!memory-del <id or words>` | Erase one of your memories for good | the id that `!memory list` shows, or words from it | `!memory-del a1b2c3d4` | Send Messages | 0 | several matches: it lists them and erases none |
+| `!memory-wipe` | Erase all your memories for good, without asking first | – | `!memory-wipe` | Send Messages | 120s | |
+| `!memory-disable` / `!memory-enable` | Stop or restart learning, saving and using memories about you | – | `!memory-disable` | in a server: Admin; in a DM: everyone | 0 | |
 | `!server-memory add/list/clear` | Manage server memories | `content` | `!server-memory list` | Manage Guild | 3s | admin |
 | `!context_reset` | Forget the stored messages of this chat | – | `!context_reset` | Send Messages | 0 | |
 | `!context_stats` | Show what is stored of this chat | – | `!context_stats` | Send Messages | 0 | |

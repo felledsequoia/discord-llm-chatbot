@@ -69,7 +69,7 @@ This document provides step-by-step manual testing procedures to verify both the
 1. Edit the `.env` file to change a non-critical setting:
    ```bash
    # Change this value
-   MAX_USER_MEMORY=25
+   MAX_SERVER_MEMORY=25
    ```
 2. In Discord, run: `!reload-config`
 3. Observe the bot's response
@@ -230,8 +230,8 @@ This document provides step-by-step manual testing procedures to verify both the
 **Steps**:
 1. Make multiple changes to `.env` at once:
    ```bash
-   MAX_USER_MEMORY=100
    MAX_SERVER_MEMORY=500
+   HISTORY_WINDOW=20
    DEBUG=true
    LOG_LEVEL=DEBUG
    TEMPERATURE=0.8

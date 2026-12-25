@@ -17,7 +17,6 @@ from .profiles import (
     server_profiles,
     user_profiles,
 )
-from .retrieval import build_relevant_memory_block, get_relevant_memories
 from .service import (
     add_explicit_memory,
     build_memory_prompt_block,
@@ -25,7 +24,6 @@ from .service import (
     enqueue_inferred_memory,
     get_memory_service,
     list_user_memories,
-    open_memory_search,
     search_user_memories,
     start_memory_service,
     stop_memory_service,
@@ -58,7 +56,6 @@ __all__ = [
     "add_explicit_memory",
     "build_memory_prompt_block",
     "build_note",
-    "build_relevant_memory_block",
     "compact_text",
     "delete_memory",
     "enqueue_inferred_memory",
@@ -66,12 +63,10 @@ __all__ = [
     "get_memory_distiller_status",
     "get_memory_service",
     "get_profile",
-    "get_relevant_memories",
     "get_server_profile",
     "is_self_recall_intent",
     "list_user_memories",
     "load_all_profiles",
-    "open_memory_search",
     "note_from_aggregator_result",
     "note_from_evidence_part",
     "resolve_memory_subject_user_id",

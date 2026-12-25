@@ -73,7 +73,7 @@ rm -rf cache/video_audio/*
 ```
 
 Do NOT delete:
-- `chroma_db/` — contains RAG and memory vector data
+- `chroma_db/` — contains RAG vector data
 - `stt/cache/` — downloaded Whisper models (slow to re-download)
 - `memory.db` — persistent memory store
 - `server_archive.db` — server message archive

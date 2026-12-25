@@ -48,5 +48,5 @@ async def saved_memories(message: discord.Message | None, query: str, cfg: Mappi
             top_k=int(cfg.get("PERSISTENT_MEMORY_TOP_K", 6)),
         )
     except Exception as exc:  # noqa: BLE001 - a reply without memories beats no reply [REH]
-        logger.debug("memory.prompt_block_failed error=%s", exc)
+        logger.warning("memory.prompt_block_failed error=%s", exc, extra={"subsys": "memory", "event": "memory.prompt_block_failed"})
         return ""

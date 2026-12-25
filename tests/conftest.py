@@ -33,7 +33,7 @@ for _setting, _place in {
     "VISION_DISCOVERY_CACHE_PATH": "vision_data/free_vision_models.json",
     "VISION_DISCOVERY_QUARANTINE_PATH": "vision_data/vision_model_quarantine.json",
     "RAG_DB_PATH": "chroma_db",
-    "PERSISTENT_MEMORY_CHROMA_PATH": "chroma_db",
+    "PERSISTENT_MEMORY_SQLITE_PATH": "memory.db",
     "VIDEO_CACHE_DIR": "video_audio",
 }.items():
     os.environ[_setting] = str(Path(_data.name) / _place)
@@ -87,3 +87,13 @@ def _disable_camofox_tier_d(monkeypatch):
     tests/test_camofox_solver.py re-enables it explicitly.
     """
     monkeypatch.setenv("WEBEX_ENABLE_TIER_D", "0")
+
+
+@pytest.fixture(autouse=True)
+def _keep_the_word_model_out(monkeypatch):
+    """Memory search compares meanings with a local model: seconds to load, and a download on a fresh machine."""
+
+    def refuse():
+        raise RuntimeError("no word model in tests")
+
+    monkeypatch.setattr("bot.memory.scoring._embedder", refuse)

@@ -149,7 +149,6 @@ class MemoryArchiveDistiller:
 
             await self.archive_service.store.initialize()
             await self.memory_service.store.initialize()
-            await self.memory_service.semantic_store.initialize()
             self._stop_event.clear()
             self._task = asyncio.create_task(self._loop(), name="memory-distiller-loop")
             self._started = True

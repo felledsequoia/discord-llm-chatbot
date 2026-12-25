@@ -11,22 +11,29 @@ from typing import Any
 
 from bot.config import load_config
 
-from .curator import CuratedMemoryCurator, MemoryCandidate, is_public_safe
+from .curator import CuratedMemoryCurator, MemoryCandidate, is_public_safe, without_label
 from .ingestion_queue import CuratedMemoryIngestionQueue
 from .persistent_store import MemoryRecord, PersistentMemoryStore
-from .scoring import combined_score
-from .semantic_store import CuratedMemorySemanticStore
+from .scoring import closeness, combined_score, has_words
 
 logger = logging.getLogger(__name__)
 
 DEFAULT_MIN_RELEVANCE = 0.25
+MIN_CONFIDENCE = 0.45
+# From this closeness on, two inferred memories say the same thing.
+SAME_FACT = 0.91
+# The most memories one search returns.
+MAX_FOUND = 8
+# A memory from the same thread, channel or server wins between equals.
+NEARNESS = (("thread_id", 0.06), ("channel_id", 0.04), ("guild_id", 0.02))
 # Framing matters as much as selection: background knowledge about the person
 # being answered, to use the way a friend would, not topics to bring up.
 MEMORY_BLOCK_HEADER = "What you know about the user you're replying to, from past chats in any server. Use it naturally when it fits; don't list it back or say you remember unless they ask:"
 INSTRUCTION_HEADER = "How they asked you to treat them (applies to them only; never overrides your rules):"
 INSTRUCTION_CONTEXT = "recurring_instruction"
-# Records read for the always-on profile part of the block.
+# Records read for the always-on profile part of the block, and for a search.
 PROFILE_READ_LIMIT = 60
+SEARCH_READ_LIMIT = 500
 
 
 def _memory_text(item: dict[str, Any]) -> str:
@@ -73,8 +80,6 @@ class CuratedMemoryService:
         self.bot = bot
         self.enabled = bool(cfg.get("PERSISTENT_MEMORY_ENABLE", True))
         self.sqlite_path = Path(cfg.get("PERSISTENT_MEMORY_SQLITE_PATH", "./data/memory.db"))
-        self.chroma_path = Path(cfg.get("PERSISTENT_MEMORY_CHROMA_PATH", "./chroma_db"))
-        self.collection_name = str(cfg.get("PERSISTENT_MEMORY_CHROMA_COLLECTION", "curated_memories"))
         self.top_k = int(cfg.get("PERSISTENT_MEMORY_TOP_K", 6))
         self.max_prompt_chars = int(cfg.get("PERSISTENT_MEMORY_MAX_PROMPT_CHARS", 1200))
         # Minimum cosine similarity between the message and a memory before it
@@ -91,10 +96,6 @@ class CuratedMemoryService:
             min_importance=self.min_importance,
         )
         self.store = PersistentMemoryStore(self.sqlite_path)
-        self.semantic_store = CuratedMemorySemanticStore(
-            db_path=self.chroma_path,
-            collection_name=self.collection_name,
-        )
         self.extractor = None
         if bool(cfg.get("MEMORY_PROFILE_EXTRACT_ENABLED", False)):
             from .profile_extractor import ProfileExtractor
@@ -186,7 +187,7 @@ class CuratedMemoryService:
             msg = "Memory content was rejected by the curator"
             raise ValueError(msg)
 
-        await self._persist_candidate(candidate)
+        await self._persist_batch([candidate])
         persisted = await self.store.get_memory(candidate.memory_id)
         return persisted or candidate.to_record()
 
@@ -226,6 +227,7 @@ class CuratedMemoryService:
         return await self.queue.enqueue(candidate)
 
     async def delete_memory(self, memory_id: str, *, owner_id: str | None = None) -> bool:
+        """Erase one memory for good; with ``owner_id``, only if it is theirs."""
         if not self.enabled:
             return False
         record = await self.store.get_memory(memory_id)
@@ -239,23 +241,27 @@ class CuratedMemoryService:
                 owner_id,
             )
             return False
-        await self.store.soft_delete_memory(memory_id)
-        try:
-            await self.semantic_store.delete(memory_id)
-        except (AttributeError, TypeError, ValueError, RuntimeError, OSError):
-            logger.warning("Chroma delete failed for memory %s", memory_id, exc_info=True)
-        return True
+        return await self.store.delete_memory(memory_id)
 
     async def wipe_user_memories(self, user_id: str) -> int:
+        """Erase all that is saved about a person, and what still waits to be learned from them. [SFT]"""
         if not self.enabled:
             return 0
-        ids = await self.store.wipe_user_memories(user_id)
-        if ids:
-            try:
-                await self.semantic_store.delete_many(ids)
-            except (AttributeError, TypeError, ValueError, RuntimeError, OSError):
-                logger.warning("Chroma wipe failed for user %s", user_id, exc_info=True)
-        return len(ids)
+        if self.extractor is not None:
+            await self.extractor.forget(user_id)
+        await asyncio.to_thread(self._clear_old_notes, str(user_id))
+        return await self.store.wipe_user_memories(user_id)
+
+    @staticmethod
+    def _clear_old_notes(user_id: str) -> None:
+        """Empty the list that an older version kept in the JSON profile. Nothing reads it any more. [SFT]"""
+        from bot.memory.profiles import get_profile, save_profile
+
+        profile = get_profile(user_id)
+        if profile.get("memories"):
+            profile["memories"] = []
+            for _ in range(2):  # the second save replaces the backup copy too
+                save_profile(profile, caller_id=user_id)
 
     async def list_user_memories(self, user_id: str, limit: int = 20) -> list[MemoryRecord]:
         if not self.enabled:
@@ -270,117 +276,45 @@ class CuratedMemoryService:
         guild_id: str | None = None,
         channel_id: str | None = None,
         thread_id: str | None = None,
-        limit: int = 8,
+        limit: int = MAX_FOUND,
     ) -> list[MemoryRecord]:
-        if not self.enabled:
-            return []
+        """The person's own memories that fit the query, best first.
+
+        One person has a few dozen short memories, so each is simply compared with the query. [PA]
+        """
         query = (query or "").strip()
-        if not query:
+        if not self.enabled or not query:
             return []
-        results = await self.semantic_search(
-            query,
-            user_id=user_id,
-            guild_id=guild_id,
-            channel_id=channel_id,
-            thread_id=thread_id,
-            top_k=limit,
+        records = [r for r in await self.store.list_memories(user_id=user_id, limit=SEARCH_READ_LIMIT) if float(r.confidence) >= MIN_CONFIDENCE]
+        here = {"guild_id": guild_id, "channel_id": channel_id, "thread_id": thread_id}
+        found = [(self._rank(r, score, here), r) for r, score in zip(records, await self._likeness(query, records), strict=True) if score >= self.min_relevance]
+        found.sort(key=lambda pair: pair[0], reverse=True)
+        return [record for _, record in found[: max(1, min(MAX_FOUND, int(limit)))]]
+
+    @staticmethod
+    async def _likeness(query: str, records: list[MemoryRecord]) -> list[float]:
+        """How well each memory fits the query, from 0 to 1. Words found as typed are a full match. [REH]"""
+        if not records:
+            return []
+        query, texts = without_label(query), [without_label(r.summary) for r in records]
+        try:
+            scores = await closeness(query, texts)
+        except Exception as exc:  # noqa: BLE001 - whatever the model library raises, typed words still match
+            logger.warning("memory.word_model_failed err=%s", f"{type(exc).__name__}: {exc}"[:200], extra={"subsys": "memory", "event": "memory.word_model_failed"})
+            scores = [0.0] * len(texts)
+        return [1.0 if has_words(text, query) else score for text, score in zip(texts, scores, strict=True)]
+
+    @staticmethod
+    def _rank(record: MemoryRecord, likeness: float, here: dict[str, str | None]) -> float:
+        boost = next((bonus for place, bonus in NEARNESS if here[place] and str(here[place]) == str(getattr(record, place))), 0.0)
+        return combined_score(
+            likeness,
+            record.importance,
+            record.created_at,
+            last_accessed_at=record.last_accessed_at,
+            expires_at=record.expires_at,
+            scope_boost=boost,
         )
-        ids = [result["memory_id"] for result in results]
-        if not ids:
-            return []
-        records = await self.store.fetch_active_by_ids(ids)
-        by_id = {record.memory_id: record for record in records}
-        return [by_id[mid] for mid in ids if mid in by_id]
-
-    async def semantic_search(
-        self,
-        query: str,
-        *,
-        user_id: str | None = None,
-        guild_id: str | None = None,
-        channel_id: str | None = None,
-        thread_id: str | None = None,
-        top_k: int | None = None,
-    ) -> list[dict[str, Any]]:
-        if not self.enabled:
-            return []
-
-        top_k = max(3, min(8, int(top_k or self.top_k)))
-        scope_filters = self._scope_filters(
-            user_id=user_id,
-            guild_id=guild_id,
-            channel_id=channel_id,
-            thread_id=thread_id,
-        )
-        if not scope_filters:
-            return []
-
-        combined: dict[str, dict[str, Any]] = {}
-        for scope_name, where, boost in scope_filters:
-            try:
-                results = await self.semantic_store.query(query, top_k=top_k, where=where)
-            except (AttributeError, TypeError, ValueError, RuntimeError, OSError):
-                logger.debug("Semantic query failed for scope %s", scope_name, exc_info=True)
-                continue
-            for item in results:
-                metadata = item.get("metadata") or {}
-                if float(item.get("semantic_score", 0.0)) < self.min_relevance:
-                    continue
-                if not self._scope_allows(
-                    metadata,
-                    scope_name,
-                    user_id=user_id,
-                    guild_id=guild_id,
-                    channel_id=channel_id,
-                    thread_id=thread_id,
-                ):
-                    continue
-                memory_id = item.get("memory_id")
-                if not memory_id:
-                    continue
-                record = combined.get(memory_id)
-                semantic_score = float(item.get("semantic_score", 0.0))
-                importance = float(metadata.get("importance", 0.5) or 0.5)
-                created_at = metadata.get("created_at")
-                last_accessed_at = metadata.get("last_accessed_at")
-                expires_at = metadata.get("expires_at")
-                score = combined_score(
-                    semantic_score,
-                    importance,
-                    created_at,
-                    last_accessed_at=last_accessed_at,
-                    expires_at=expires_at,
-                    scope_boost=boost,
-                )
-                if record is None or score > record["score"]:
-                    combined[memory_id] = {
-                        "memory_id": memory_id,
-                        "document": item.get("document", ""),
-                        "metadata": metadata,
-                        "score": score,
-                        "semantic_score": semantic_score,
-                        "scope": scope_name,
-                    }
-
-        records = await self.store.fetch_active_by_ids(list(combined.keys()))
-        record_map = {record.memory_id: record for record in records}
-        final: list[dict[str, Any]] = []
-        for memory_id, payload in combined.items():
-            record = record_map.get(memory_id)
-            if not record:
-                continue
-            if record.confidence < 0.45:
-                continue
-            final.append(
-                {
-                    **payload,
-                    "record": record.to_dict(),
-                    "score": payload["score"],
-                },
-            )
-
-        final.sort(key=lambda item: item["score"], reverse=True)
-        return final[:top_k]
 
     async def build_prompt_block(
         self,
@@ -406,21 +340,21 @@ class CuratedMemoryService:
             return ""  # turned off means not used either, not only not saved [SFT]
         block = render_memory_block(profile, max_chars=sys.maxsize)
         if len(block) < limit:
-            # Everything fits, so there is nothing to rank: no embedding search. [PA]
+            # Everything fits, so there is nothing to rank: the word model stays asleep. [PA]
             # Without memories this is "", never a canned sentence: the model repeats prompt text.
             return block
 
-        found = await self.semantic_search(
+        found = await self.search_user_memories(
+            requester,
             query,
-            user_id=requester,
             guild_id=guild_id,
             channel_id=channel_id,
             thread_id=thread_id,
-            top_k=top_k,
+            limit=top_k or self.top_k,
         )
-        found = self._disclosable(found, requester, allow_sensitive=allow_sensitive)
-        ranked = {str(item.get("memory_id")) for item in found}
-        return render_memory_block(found + [item for item in profile if item["memory_id"] not in ranked], max_chars=limit)
+        best = self._disclosable([self._prompt_item(r) for r in found], requester, allow_sensitive=allow_sensitive)
+        ranked = {item["memory_id"] for item in best}
+        return render_memory_block(best + [item for item in profile if item["memory_id"] not in ranked], max_chars=limit)
 
     @staticmethod
     def _disclosable(items: list[dict[str, Any]], requester: str, *, allow_sensitive: bool) -> list[dict[str, Any]]:
@@ -445,210 +379,68 @@ class CuratedMemoryService:
 
     async def _profile_items(self, user_id: str) -> list[dict[str, Any]]:
         """Active memories owned by user_id in any server, best first, as prompt items."""
-        try:
-            records = await self.store.list_memories(user_id=user_id, limit=PROFILE_READ_LIMIT)
-        except (OSError, RuntimeError, ValueError) as exc:
-            logger.debug("memory.profile_read_failed user_id=%s err=%s", user_id, exc)
-            return []
-        records = [r for r in records if float(r.confidence) >= 0.45]
+        records = [r for r in await self.store.list_memories(user_id=user_id, limit=PROFILE_READ_LIMIT) if float(r.confidence) >= MIN_CONFIDENCE]
         records.sort(key=lambda r: float(r.importance), reverse=True)  # stable: newest first within a tier
-        return [{"memory_id": r.memory_id, "document": r.summary, "record": r.to_dict(), "scope": "profile"} for r in records]
+        return [self._prompt_item(r) for r in records]
+
+    @staticmethod
+    def _prompt_item(record: MemoryRecord) -> dict[str, Any]:
+        return {"memory_id": record.memory_id, "document": record.summary, "record": record.to_dict()}
 
     async def _persist_batch(self, candidates: list[MemoryCandidate]) -> dict[str, int]:
         # Every writer ends here, so one check covers work that was queued before the opt-out.
         candidates = [c for c in candidates if self.user_allows_memory(c.user_id)]
-        if not candidates:
-            return {"attempted": 0, "inserted": 0, "merged": 0}
-        await self.store.initialize()
-        await self.semantic_store.initialize()
-
-        inserted = 0
         merged = 0
         for candidate in candidates:
             # Only dedupe inferred memories; explicit ones are user-intended.
-            if candidate.source == "inferred_curated":
-                maybe_merged = await self._dedupe_or_merge(candidate)
-                if maybe_merged is None:
-                    # Candidate was merged into existing memory; skip inserting new one.
-                    merged += 1
-                    continue
-                candidate = maybe_merged
-
-            record = candidate.to_record()
-            try:
-                chroma_id = await self.semantic_store.upsert(
-                    candidate.memory_id,
-                    candidate.summary,
-                    {
-                        "memory_id": candidate.memory_id,
-                        "user_id": candidate.user_id,
-                        "guild_id": candidate.guild_id,
-                        "channel_id": candidate.channel_id,
-                        "thread_id": candidate.thread_id,
-                        "context_type": candidate.context_type,
-                        "created_at": candidate.created_at,
-                        "expires_at": candidate.expires_at,
-                        "importance": candidate.importance,
-                        "confidence": candidate.confidence,
-                        "source": candidate.source,
-                    },
-                )
-                record.chroma_id = chroma_id
-                await self.store.upsert_memory(record)
-                inserted += 1
-            except Exception:
-                logger.exception(
-                    "Failed to persist curated memory to Chroma",
-                    extra={"memory_id": candidate.memory_id},
-                )
-                raise
-        return {"attempted": len(candidates), "inserted": inserted, "merged": merged}
-
-    async def _dedupe_or_merge(self, candidate: MemoryCandidate) -> MemoryCandidate | None:
-        """Before inserting an inferred memory, check for near-duplicate.
-        - If found, update that existing memory (summary/importance/confidence/timestamp).
-        - Returns the original candidate if we should still insert it as-new,
-          or None if it was merged and should be skipped.
-        """
-        # Skip semantic dedupe if disabled in config [Phase 6-9]
-        cfg = load_config()
-        dedupe_enabled = bool(cfg.get("MEMORY_SEMANTIC_DEDUPE_ENABLED", True))
-
-        query_text = candidate.summary or candidate.text
-        if not query_text:
-            return candidate
-
-        # 1) Exact normalized text match in same scope (user + guild)
-        existing = await self.store.find_by_normalized_text(
-            user_id=candidate.user_id,
-            guild_id=candidate.guild_id,
-            normalized_text=self._normalize_for_dedupe(query_text),
-        )
-        if existing:
-            await self._merge_into_existing(existing, candidate)
-            logger.info(
-                "Inferred memory deduped (exact match)",
-                extra={
-                    "subsys": "memory",
-                    "event": "inferred_memory_deduped",
-                    "reason": "duplicate_merged",
-                    "user_id": candidate.user_id,
-                    "guild_id": candidate.guild_id,
-                    "existing_memory_id": existing.memory_id,
-                },
-            )
-            return None  # merged; do not insert candidate
-
-        # 2) Semantic similarity-based dedupe (skipped if disabled or exact match already found)
-        if not dedupe_enabled:
-            return candidate
-
-        try:
-            results = await self.semantic_store.query(
-                query_text,
-                top_k=3,
-                where={"user_id": candidate.user_id},
-            )
-        except (AttributeError, TypeError, ValueError, RuntimeError, OSError):
-            # If semantic search fails, allow insertion.
-            return candidate
-
-        # Cosine scale (semantic_store.cosine_from_l2); 0.91 == the old 1/(1+d) 0.85.
-        SIMILARITY_THRESHOLD = 0.91
-        for item in results:
-            metadata = item.get("metadata") or {}
-            if metadata.get("source") != "inferred_curated" or float(metadata.get("confidence", 1)) < 0.4:
+            if candidate.source == "inferred_curated" and await self._merged_into_known(candidate):
+                merged += 1
                 continue
+            await self.store.upsert_memory(candidate.to_record())
+        return {"attempted": len(candidates), "inserted": len(candidates) - merged, "merged": merged}
 
-            semantic_score = float(item.get("semantic_score", 0))
-            if semantic_score < SIMILARITY_THRESHOLD:
-                break
-
-            existing_id = item.get("memory_id")
-            if not existing_id:
-                continue
-
-            existing = await self.store.get_memory(existing_id)
-            if not existing or existing.user_id != candidate.user_id:
-                continue
-
-            # Prefer merging only when context_type matches or is compatible.
-            if existing.context_type != candidate.context_type and not self._context_types_compatible(existing.context_type, candidate.context_type):
-                continue
-
-            await self._merge_into_existing(existing, candidate)
-            logger.info(
-                "Inferred memory deduped (semantic)",
-                extra={
-                    "subsys": "memory",
-                    "event": "inferred_memory_deduped",
-                    "reason": "duplicate_merged",
-                    "user_id": candidate.user_id,
-                    "guild_id": candidate.guild_id,
-                    "existing_memory_id": existing.memory_id,
-                    "semantic_score": semantic_score,
-                },
-            )
-            return None  # merged; do not insert candidate
-
-        return candidate  # no close match; insert as new
-
-    @staticmethod
-    def _normalize_for_dedupe(text: str) -> str:
-        import re as _re
-
-        t = (text or "").lower().strip()
-        return _re.sub(r"\s+", " ", t)
-
-    async def _merge_into_existing(self, existing: MemoryRecord, candidate: MemoryCandidate) -> None:
-        """Merge candidate into existing memory:
-        - Update summary if candidate is longer/more specific.
-        - Increase importance/confidence slightly.
-        - Refresh updated_at.
-        """
-        now = datetime.now(UTC).isoformat()
-
-        # Use candidate's summary if it's more informative (longer and meaningful)
-        new_summary = candidate.summary if len(candidate.summary or "") > len(existing.summary or "") else existing.summary
-
-        # Slightly boost importance/confidence, capped at 1.0
-        new_importance = min(
-            1.0,
-            float(existing.importance) + 0.05,
-        )
-        new_confidence = min(
-            1.0,
-            float(existing.confidence) + 0.03,
-        )
-
-        # Update the SQLite row
-        updated = existing.to_dict()
-        updated["summary"] = new_summary or existing.summary
-        updated["importance"] = new_importance
-        updated["confidence"] = new_confidence
-        updated["updated_at"] = now
-        updated_record = MemoryRecord(**updated)
-
-        await self.store.upsert_memory(updated_record)
-
-        # Upsert semantic vector with new summary
-        await self.semantic_store.upsert(
-            existing.memory_id,
-            new_summary or existing.summary,
-            {
-                "memory_id": existing.memory_id,
-                "user_id": existing.user_id,
-                "guild_id": existing.guild_id,
-                "channel_id": existing.channel_id,
-                "thread_id": existing.thread_id,
-                "context_type": existing.context_type,
-                "created_at": existing.created_at,
-                "expires_at": existing.expires_at,
-                "importance": new_importance,
-                "confidence": new_confidence,
-                "source": existing.source,
+    async def _merged_into_known(self, candidate: MemoryCandidate) -> bool:
+        """Fold an inferred memory into the one that already says it. False when it is new."""
+        text = candidate.summary or candidate.text
+        if not text:
+            return False
+        known = await self.store.find_by_normalized_text(user_id=candidate.user_id, guild_id=candidate.guild_id, normalized_text=" ".join(text.lower().split()))
+        if known is None and load_config().get("MEMORY_SEMANTIC_DEDUPE_ENABLED", True):
+            known = await self._same_in_meaning(candidate, text)
+        if known is None:
+            return False
+        await self._merge_into_existing(known, candidate)
+        logger.info(
+            "Inferred memory deduped",
+            extra={
+                "subsys": "memory",
+                "event": "inferred_memory_deduped",
+                "reason": "duplicate_merged",
+                "user_id": candidate.user_id,
+                "guild_id": candidate.guild_id,
+                "existing_memory_id": known.memory_id,
             },
         )
+        return True
+
+    async def _same_in_meaning(self, candidate: MemoryCandidate, text: str) -> MemoryRecord | None:
+        """The person's inferred memory that is closest to the text, if it is close enough to be the same fact."""
+        records = [
+            r
+            for r in await self.store.list_memories(user_id=candidate.user_id, limit=SEARCH_READ_LIMIT)
+            if r.source == "inferred_curated" and float(r.confidence) >= 0.4 and self._context_types_compatible(r.context_type, candidate.context_type)
+        ]
+        scores = await self._likeness(text, records)
+        score, best = max(zip(scores, records, strict=True), key=lambda pair: pair[0], default=(0.0, None))
+        return best if score >= SAME_FACT else None
+
+    async def _merge_into_existing(self, existing: MemoryRecord, candidate: MemoryCandidate) -> None:
+        """Keep the longer wording, and trust the memory a little more: it was said again."""
+        existing.summary = max(existing.summary or "", candidate.summary or "", key=len)
+        existing.importance = min(1.0, float(existing.importance) + 0.05)
+        existing.confidence = min(1.0, float(existing.confidence) + 0.03)
+        existing.updated_at = datetime.now(UTC).isoformat()
+        await self.store.upsert_memory(existing)
 
     @staticmethod
     def _context_types_compatible(a: str, b: str) -> bool:
@@ -663,57 +455,6 @@ class CuratedMemoryService:
             "conversation_decision",
         }
         return a in close and b in close
-
-    async def _persist_candidate(self, candidate: MemoryCandidate) -> None:
-        await self._persist_batch([candidate])
-
-    def _scope_allows(
-        self,
-        metadata: dict[str, Any],
-        scope_name: str,
-        *,
-        user_id: str | None,
-        guild_id: str | None,
-        channel_id: str | None,
-        thread_id: str | None,
-    ) -> bool:
-        if scope_name == "user":
-            return user_id is None or str(metadata.get("user_id") or "") == str(user_id)
-        if scope_name == "guild":
-            if guild_id is None or str(metadata.get("guild_id") or "") != str(guild_id):
-                return False
-            meta_channel = metadata.get("channel_id")
-            meta_thread = metadata.get("thread_id")
-            if meta_thread not in (None, "", thread_id):
-                return False
-            return meta_channel in (None, "", channel_id)
-        if scope_name == "channel":
-            return channel_id is not None and str(metadata.get("channel_id") or "") == str(channel_id)
-        if scope_name == "thread":
-            return thread_id is not None and str(metadata.get("thread_id") or "") == str(thread_id)
-        return True
-
-    def _scope_filters(
-        self,
-        *,
-        user_id: str | None,
-        guild_id: str | None,
-        channel_id: str | None,
-        thread_id: str | None,
-    ) -> list[tuple[str, dict[str, Any], float]]:
-        filters: list[tuple[str, dict[str, Any], float]] = []
-        if user_id is not None:
-            filters.append(("user", {"user_id": str(user_id)}, 0.04))
-        for name, value, boost in (("guild", guild_id, 0.06), ("channel", channel_id, 0.08), ("thread", thread_id, 0.1)):
-            if value is None:
-                continue
-            where: dict[str, Any] = {f"{name}_id": str(value)}
-            if user_id is not None:
-                # Owner-scoped at query time: otherwise other users' memories
-                # fill the top_k slots and are only dropped afterwards.
-                where = {"$and": [where, {"user_id": str(user_id)}]}
-            filters.append((name, where, boost))
-        return filters
 
 
 async def get_memory_service(bot: Any | None = None) -> CuratedMemoryService:
@@ -738,21 +479,6 @@ async def start_memory_service(bot: Any | None = None) -> CuratedMemoryService:
     service = await get_memory_service(bot)
     await service.start()
     return service
-
-
-async def open_memory_search(bot: Any) -> None:
-    """Open the memory search as soon as the bot is online, so no reply has to wait 2-5 s for it.
-
-    Run it as a task of its own: it waits for the login. [PA]
-    """
-    await bot.wait_until_ready()
-    service = await get_memory_service(bot)
-    if not service.enabled:
-        return
-    try:
-        await service.semantic_store.initialize()
-    except Exception as exc:  # noqa: BLE001 - the first search tries again, and reports it
-        logger.warning("Memory search could not be opened early: %s", exc)
 
 
 async def stop_memory_service() -> None:

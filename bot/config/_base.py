@@ -324,13 +324,10 @@ def _build_config(env_getter: Callable[[str, str | None], str | None]) -> dict[s
         "WHISPER_API_BASE": env_getter("WHISPER_API_BASE", None),
         "WHISPER_MODEL": env_getter("WHISPER_MODEL", "whisper-1"),
         # MEMORY SETTINGS
-        "MAX_USER_MEMORY": _safe_int(env_getter("MAX_USER_MEMORY", None), "20", "MAX_USER_MEMORY"),
         "MAX_SERVER_MEMORY": _safe_int(env_getter("MAX_SERVER_MEMORY", None), "100", "MAX_SERVER_MEMORY"),
         "MEMORY_SAVE_INTERVAL": _safe_int(env_getter("MEMORY_SAVE_INTERVAL", None), "30", "MEMORY_SAVE_INTERVAL"),
         "PERSISTENT_MEMORY_ENABLE": _parse_bool_str(env_getter("PERSISTENT_MEMORY_ENABLE", None), True),
         "PERSISTENT_MEMORY_SQLITE_PATH": env_getter("PERSISTENT_MEMORY_SQLITE_PATH", "./data/memory.db"),
-        "PERSISTENT_MEMORY_CHROMA_PATH": env_getter("PERSISTENT_MEMORY_CHROMA_PATH", "./chroma_db"),
-        "PERSISTENT_MEMORY_CHROMA_COLLECTION": env_getter("PERSISTENT_MEMORY_CHROMA_COLLECTION", "curated_memories"),
         "PERSISTENT_MEMORY_QUEUE_MAX": _safe_int(
             env_getter("PERSISTENT_MEMORY_QUEUE_MAX", None),
             "256",
@@ -365,11 +362,6 @@ def _build_config(env_getter: Callable[[str, str | None], str | None]) -> dict[s
         # Memory semantic dedupe & resource caps [Phase 6-9]
         "MEMORY_SEMANTIC_DEDUPE_ENABLED": _low_resource_bool("MEMORY_SEMANTIC_DEDUPE_ENABLED", True, True),
         "MEMORY_MAX_TEXT_CHARS": _low_resource_int("MEMORY_MAX_TEXT_CHARS", 500, 300),
-        "MEMORY_SEMANTIC_TOP_K": _low_resource_int("MEMORY_SEMANTIC_TOP_K", 5, 2),
-        "MEMORY_INGEST_WORKERS": _low_resource_int("MEMORY_INGEST_WORKERS", 2, 1),
-        "MEMORY_RECALL_CACHE_TTL_S": _low_resource_int("MEMORY_RECALL_CACHE_TTL_S", 30, 15),
-        "MEMORY_AUTO_CURATION_ENABLED": _low_resource_bool("MEMORY_AUTO_CURATION_ENABLED", True, False),
-        "MEMORY_DISTILL_INTERVAL_S": _low_resource_int("MEMORY_DISTILL_INTERVAL_S", 900, 3600),
         "CHROMADB_MAX_RESULTS": _low_resource_int("CHROMADB_MAX_RESULTS", 5, 3),
         "PERSISTENT_MEMORY_DEFAULT_TTL_DAYS": _safe_int(
             env_getter("PERSISTENT_MEMORY_DEFAULT_TTL_DAYS", None),
@@ -549,11 +541,6 @@ def _build_config(env_getter: Callable[[str, str | None], str | None]) -> dict[s
         "MAX_CONVERSATION_LOG_SIZE": _safe_int(env_getter("MAX_CONVERSATION_LOG_SIZE", None), "1000", "MAX_CONVERSATION_LOG_SIZE"),
         # LEGACY COMPATIBILITY
         "OPENAI_MODEL": env_getter("OPENAI_MODEL", "gpt-4"),
-        "MAX_MEMORIES": _safe_int(
-            env_getter("MAX_MEMORIES", None) or env_getter("MAX_USER_MEMORY", None),
-            "100",
-            "MAX_MEMORIES",
-        ),
         "DEFAULT_TIMEOUT": _safe_int(env_getter("DEFAULT_TIMEOUT", None), "30", "DEFAULT_TIMEOUT"),
         "MAX_CONTEXT_LENGTH": _safe_int(env_getter("MAX_CONTEXT_LENGTH", None), "4000", "MAX_CONTEXT_LENGTH"),
         "MAX_RESPONSE_TOKENS": _safe_int(env_getter("MAX_RESPONSE_TOKENS", None), "1000", "MAX_RESPONSE_TOKENS"),

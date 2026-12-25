@@ -326,8 +326,8 @@ bot/main.py
 │   ├── bot/core/fast_path_router.py
 │   ├── bot/metrics/__init__.py → null_metrics.py, prometheus_metrics.py
 │   ├── bot/memory/__init__.py → service.py, profiles.py, enhanced_context_manager.py,
-│   │   enhanced_context_manager.py, semantic_store.py, persistent_store.py,
-│   │   retrieval.py, scoring.py, curator.py, ingestion_queue.py, mention_context.py
+│   │   enhanced_context_manager.py, persistent_store.py, scoring.py, curator.py,
+│   │   ingestion_queue.py, mention_context.py
 │   ├── bot/server_archive/__init__.py → service.py, store.py, models.py, sync.py
 │   ├── bot/tts/interface.py
 │   ├── bot/vision/gateway.py, budget_manager.py, artifact_cache.py
