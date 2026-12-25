@@ -7,12 +7,14 @@ extraction is unavailable -- there is no local-browser fallback.
 
 from __future__ import annotations
 
-import asyncio
+import contextlib
 import os
 import time
 
-from playwright.async_api import Browser, BrowserType
+from playwright.async_api import Browser, BrowserType, Page, Route
 from playwright.async_api import Error as PlaywrightError
+
+from bot.url_safety import UrlSafetyError, validate_url_with_dns
 
 from .logging import get_logger
 
@@ -33,76 +35,29 @@ def _rate_limit_warn(msg: str, *args) -> None:
     logger.warning(msg, *args)
 
 
-# ---- Cached health state --------------------------------------------------
+# ---- Health, as seen by the last real connection ---------------------------
 
-# Health-probe result cache; updated by check_playwright_health().
 _pw_health_available: bool | None = None
-_pw_health_last_check: float = 0.0
-_PW_HEALTH_TTL: float = 30.0  # seconds
 _pw_consecutive_failures: int = 0
+
+
+def _record_health(available: bool) -> None:
+    global _pw_health_available, _pw_consecutive_failures
+    _pw_health_available = available
+    _pw_consecutive_failures = 0 if available else _pw_consecutive_failures + 1
 
 
 def get_playwright_health() -> dict:
     """Return the current Playwright health snapshot (non-blocking).
 
-    Returns a dict with keys: available (bool|None), last_check (float),
+    Returns a dict with keys: available (bool, or None before the first connection),
     consecutive_failures (int), degraded (bool).
     """
     return {
         "available": _pw_health_available,
-        "last_check": _pw_health_last_check,
         "consecutive_failures": _pw_consecutive_failures,
         "degraded": _pw_consecutive_failures >= 2,
     }
-
-
-async def check_playwright_health() -> bool:
-    """Cheap health probe: try to connect to remote Playwright with a 2s timeout.
-
-    Results are cached for ~30 seconds to avoid spamming the server.
-    Returns True if Playwright appears available, False otherwise.
-    """
-    global _pw_health_available, _pw_health_last_check, _pw_consecutive_failures
-
-    now = time.monotonic()
-    elapsed = now - _pw_health_last_check
-    if elapsed < _PW_HEALTH_TTL and _pw_health_available is not None:
-        return _pw_health_available
-
-    ws_url = _pw_server_url()
-    if ws_url is None:
-        _pw_health_available = False
-        _pw_health_last_check = now
-        return False
-
-    try:
-        from playwright.async_api import async_playwright
-
-        async with async_playwright() as pw:
-            # Use fast connect attempt; 2s timeout is enough to detect dead server
-            browser = await asyncio.wait_for(
-                pw.chromium.connect_over_cdp(ws_url),
-                timeout=2.0,
-            )
-            try:
-                ctx = await browser.new_context()
-                await ctx.close()
-            finally:
-                await browser.close()
-        _pw_health_available = True
-        _pw_consecutive_failures = 0
-        _pw_health_last_check = now
-        return True
-    except (TimeoutError, PlaywrightError) as exc:
-        _pw_consecutive_failures += 1
-        _pw_health_available = False
-        _pw_health_last_check = now
-        _rate_limit_warn(
-            "playwright:health_check consecutive_failures=%d error=%s",
-            _pw_consecutive_failures,
-            type(exc).__name__,
-        )
-        return False
 
 
 def _pw_server_url() -> str | None:
@@ -138,12 +93,32 @@ async def connect_browser(browser_type: BrowserType) -> Browser | None:
     logger.info(f"Connecting to remote Playwright server at {ws_url}")
     try:
         browser = await browser_type.connect(ws_url, timeout=30_000)
+        _record_health(True)
         logger.info("Connected to remote Playwright server")
         return browser
     except PlaywrightError as exc:
+        _record_health(False)
         # Rate-limit repeated Playwright connection warnings [Phase 18]
         _rate_limit_warn("Playwright remote server unreachable at %s: %s", ws_url, exc)
         return None
+
+
+async def block_internal_requests(page: Page) -> None:
+    """Abort whatever *page* asks of an internal address, such as an iframe of our router. [SFT]
+
+    Playwright shows no redirect hops here, so check ``page.url`` too after a navigation.
+    """
+
+    async def check(route: Route) -> None:
+        with contextlib.suppress(PlaywrightError):  # the page closed meanwhile
+            try:
+                await validate_url_with_dns(route.request.url)
+            except UrlSafetyError:
+                await route.abort()
+            else:
+                await route.continue_()
+
+    await page.route("**/*", check)
 
 
 # Phase 16: Resource blocking patterns for text-only extraction.

@@ -1,5 +1,4 @@
 import contextlib
-import ipaddress
 import logging
 import os
 import re
@@ -9,13 +8,15 @@ from urllib.parse import quote, urlparse, urlunparse
 
 import httpx
 
+from bot.url_safety import is_forbidden_ip, port_of, validate_url_with_dns
+
 logger = logging.getLogger(__name__)
 
 SCREENSHOT_CACHE_DIR = Path("cache/screenshots")
 SCREENSHOT_CACHE_DIR.mkdir(parents=True, exist_ok=True)
 
 
-def _is_private_hostname(hostname: str) -> bool:
+def _is_private_hostname(hostname: str, port: int | None = None) -> bool:
     """Check if a hostname resolves to a private/internal IP address. [SFT].
 
     Prevents SSRF attacks by blocking requests to internal network
@@ -29,11 +30,8 @@ def _is_private_hostname(hostname: str) -> bool:
     try:
         # Resolve hostname to IP and check if it's private
         addr_infos = socket.getaddrinfo(hostname, None, socket.AF_UNSPEC, socket.SOCK_STREAM)
-        for _family, _type, _proto, _canonname, sockaddr in addr_infos:
-            ip_str = sockaddr[0]
-            ip = ipaddress.ip_address(ip_str)
-            if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved:
-                return True
+        if any(is_forbidden_ip(sockaddr[0], port) for *_, sockaddr in addr_infos):
+            return True
     except socket.gaierror:
         pass  # Unresolvable hostname — let the API deal with it
     except Exception:  # noqa: BLE001
@@ -94,7 +92,7 @@ async def external_screenshot(url: str) -> str | None:
     try:
         parsed_for_ssrf = urlparse(url)
         ssrf_hostname = parsed_for_ssrf.hostname or ""
-        if _is_private_hostname(ssrf_hostname):
+        if _is_private_hostname(ssrf_hostname, port_of(url)):
             logger.warning(f"⚠️ Skipping screenshot: private/internal IP target: {ssrf_hostname}")
             return None
     except Exception:  # noqa: BLE001
@@ -224,6 +222,7 @@ async def _playwright_screenshot(url: str) -> str | None:
         logger.exception(f"Playwright not available for fallback: {e}")
         return None
 
+    from .playwright_helpers import block_internal_requests
     from .playwright_helpers import connect_browser as _pw_connect_browser
 
     vp = os.getenv("SCREENSHOT_PW_VIEWPORT", "")
@@ -247,7 +246,7 @@ async def _playwright_screenshot(url: str) -> str | None:
     logger.info(f"Playwright screenshot starting for {url} [{width}x{height}]")
     try:
         async with async_playwright() as p:
-            browser = await _pw_connect_browser(p)
+            browser = await _pw_connect_browser(p.chromium)
             if browser is None:
                 logger.error("No browser available for screenshot (remote and local both failed)")
                 return None
@@ -257,7 +256,9 @@ async def _playwright_screenshot(url: str) -> str | None:
                     user_agent=ua or None,
                 )
                 page = await context.new_page()
+                await block_internal_requests(page)
                 await page.goto(url, wait_until="networkidle", timeout=timeout_ms)
+                await validate_url_with_dns(page.url)
 
                 # Produce filename similar to API path building
                 parsed = urlparse(url)
@@ -266,7 +267,8 @@ async def _playwright_screenshot(url: str) -> str | None:
                 filename = f"{domain}_{path}.png"
                 filepath = SCREENSHOT_CACHE_DIR / filename
 
-                await page.screenshot(path=str(filepath), full_page=True)
+                # The first screen, as from the API: a long article in full takes minutes and then fails. [PA]
+                await page.screenshot(path=str(filepath))
 
                 logger.info(f"Playwright screenshot saved to {filepath}")
                 return str(filepath)

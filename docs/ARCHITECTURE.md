@@ -87,8 +87,8 @@ Centralized permission checks in `bot/core/permissions.py`:
 ### SSRF Protection (`bot/url_safety.py`)
 - **Pre-fetch**: `validate_url()` checks scheme (http/https), hostname, raw IP against forbidden ranges
 - **DNS resolution**: `validate_url_with_dns()` resolves hostname off event loop, checks all IPs
-- **Post-redirect**: `validate_redirect_response()` validates final URL after httpx redirects
-- **Blocked ranges**: RFC1918 private, loopback (127.0.0.0/8, ::1), link-local (169.254.0.0/16), reserved, cloud metadata (169.254.169.254, 169.254.170.2), IPv6 loopback/link-local
+- **Redirects**: `guard_request` (httpx request hook) checks every hop before it is contacted; `public_connector()` (aiohttp) opens no socket to an internal address; `block_internal_requests()` guards a Playwright page. Use one of them for any new fetcher that takes a link from chat or from a page
+- **Blocked addresses**: everything that is not public (private, loopback, link-local, cloud metadata, carrier-grade NAT, multicast, IPv6 ULA, also when written as mapped, NAT64 or 6to4 IPv6), and this host's own network: its public IPv6 addresses reach admin pages from inside. Only ports 80 and 443 there are allowed, for our public sites
 
 ### Prompt Injection Wrapping
 - `wrap_untrusted_content()` wraps all externally fetched content as untrusted
