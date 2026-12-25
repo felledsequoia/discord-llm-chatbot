@@ -4,10 +4,12 @@ import logging
 import logging.handlers
 import os
 import queue
+import re
 import sys
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, NoReturn
+from urllib.parse import quote
 
 from rich.logging import RichHandler
 
@@ -263,123 +265,59 @@ def cleanup_rich_handlers() -> None:
         logging.getLogger(__name__).debug(f"RichHandler cleanup outer failed: {exc}")
 
 
-class SensitiveDataFilter(logging.Filter):
-    """Filter that scrubs sensitive values in structured extras before emission. [SFT]."""
+# A setting holds a secret when its name ends like this, so a new provider needs no entry here. [SFT]
+_SECRET_NAME_RE = re.compile(r"(?:^|_)(?:KEY|TOKEN|SECRET|PASSWORD|COOKIES|AUTHORIZATION)$")
+_SECRET_FIELDS = frozenset({"api_key", "authorization", "bearer", "password", "secret", "token"})
 
-    SECRET_KEYS = {
-        "OPENAI_API_KEY",
-        "X_API_BEARER_TOKEN",
-        "DISCORD_TOKEN",
-        "VISION_API_KEY",
-        "SCREENSHOT_API_KEY",
-        "SEARCH_API_KEY",
-        "YOUTUBE_API_KEY",
-        "WHISPER_API_KEY",
-        "DDG_API_KEY",
-        "CUSTOM_SEARCH_API_KEY",
-        "AUTHORIZATION",
-        "authorization",
-        "api_key",
-        "token",
-        "bearer",
-        "secret",
-        "password",
-    }
+# Shorter values ("none", "false") would blank out ordinary words. [CMV]
+_MIN_SECRET_LENGTH = 6
 
-    def filter(self, record: logging.LogRecord) -> bool:
-        try:
-            # Snapshot secret values once per record (cached, no per-record
-            # getenv loop). Key-based redaction below runs regardless. [PA]
-            secret_values = _get_secret_values()
-            for _key, value in list(record.__dict__.items()):
-                if isinstance(value, dict):
-                    self._scrub_dict_inplace(value, secret_values)
-                # Also scrub 'detail' if it's a dict-like stored as attribute
-                if hasattr(record, "detail") and isinstance(record.detail, dict):
-                    self._scrub_dict_inplace(record.detail, secret_values)
-        except Exception:  # noqa: BLE001
-            # Never block logging on scrubber errors
-            return True
-        return True
+_REDACTED = "[REDACTED]"
 
-    def _scrub_dict_inplace(self, obj: dict[str, Any], secret_values: list[str]) -> None:
-        for k in list(obj.keys()):
-            v = obj[k]
-            if isinstance(v, dict):
-                self._scrub_dict_inplace(v, secret_values)
-            elif isinstance(v, str):
-                if k in self.SECRET_KEYS:
-                    obj[k] = "[REDACTED]"
-                elif secret_values:
-                    # Redact configured secret values embedded in any string
-                    # field. Short-circuited when none configured. [S7][SFT]
-                    obj[k] = _redact_values_in_text(v, secret_values)
+# Taken from the environment once: scanning it for every log line would be slow. [PA]
+_secret_values: list[str] | None = None
 
 
-# Env-var names whose non-empty values must be scrubbed from log/text output.
-SECRET_ENV_KEYS = (
-    "OPENAI_API_KEY",
-    "DISCORD_TOKEN",
-    "X_API_BEARER_TOKEN",
-    "VISION_API_KEY",
-    "SCREENSHOT_API_KEY",
-    "SEARCH_API_KEY",
-    "YOUTUBE_API_KEY",
-    "WHISPER_API_KEY",
-    "DDG_API_KEY",
-    "CUSTOM_SEARCH_API_KEY",
-)
-
-# Ignore trivially short values to avoid over-redacting common substrings.
-_MIN_SECRET_VALUE_LEN = 4
-
-# Cached snapshot of currently-configured secret values. Built lazily on first
-# use and reused across log records so the hot path avoids an os.getenv loop
-# per record. Refresh via refresh_secret_cache() when secrets change. [PA]
-_secret_values_cache: list[str] | None = None
-
-
-def _load_secret_values() -> list[str]:
-    """Read current non-empty secret env values (length >= min). [SFT]."""
-    values = []
-    for env_key in SECRET_ENV_KEYS:
-        val = os.getenv(env_key, "")
-        if val and len(val) >= _MIN_SECRET_VALUE_LEN:
-            values.append(val)
-    return values
+def is_secret_name(name: str) -> bool:
+    """Does a setting or log field with this name hold a secret?"""
+    return name in _SECRET_FIELDS or _SECRET_NAME_RE.search(name) is not None
 
 
 def refresh_secret_cache() -> None:
-    """Rebuild the cached secret-value snapshot from the environment.
-
-    Expose for config-reload to call after secrets change at runtime so the
-    logging hot path scrubs newly configured secrets. Not wired into
-    bot/config_reload.py here (separate module) — only exposed. [SFT]
-    """
-    global _secret_values_cache
-    _secret_values_cache = _load_secret_values()
-
-
-def _get_secret_values() -> list[str]:
-    """Return cached secret values, building the snapshot lazily once. [PA]."""
-    global _secret_values_cache
-    if _secret_values_cache is None:
-        _secret_values_cache = _load_secret_values()
-    return _secret_values_cache
-
-
-def _redact_values_in_text(text: str, secret_values: list[str]) -> str:
-    """Replace each secret value occurrence in text with '[REDACTED]'. [SFT]."""
-    for val in secret_values:
-        text = text.replace(val, "[REDACTED]")
-    return text
+    """Take the secrets from the environment again. Call it whenever .env was applied. [SFT]"""
+    global _secret_values
+    values = {value for name, value in os.environ.items() if _SECRET_NAME_RE.search(name) and len(value) >= _MIN_SECRET_LENGTH}
+    values |= {quote(value, safe="") for value in values}  # as they look inside a web address
+    _secret_values = sorted(values, key=len, reverse=True)  # longest first, so no tail stays behind
 
 
 def redact_sensitive_values(text: str) -> str:
-    """Redact known sensitive env-var values from arbitrary text.
+    """The text with every secret from the environment replaced by '[REDACTED]'. [SFT]"""
+    if _secret_values is None:
+        refresh_secret_cache()
+    for value in _secret_values or ():
+        text = text.replace(value, _REDACTED)
+    return text
 
-    Reads the environment dynamically (public API used off the per-record
-    logging hot path, e.g. dashboard stores). Replaces secret values with
-    '[REDACTED]' so output never leaks credentials. [SFT]
-    """
-    return _redact_values_in_text(text, _load_secret_values())
+
+def _without_secrets(value: Any) -> Any:
+    """A clean copy. The original stays as it is: the caller may still be using it."""
+    if isinstance(value, str):
+        return redact_sensitive_values(value)
+    if isinstance(value, dict):
+        return {k: _REDACTED if v and isinstance(v, str) and is_secret_name(str(k)) else _without_secrets(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_without_secrets(v) for v in value]
+    return value
+
+
+class SensitiveDataFilter(logging.Filter):
+    """Takes secrets out of all that a sink writes: the text with its traceback, the event and the detail. [SFT]"""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        with contextlib.suppress(Exception):  # a broken record must not stop logging [REH]
+            record.msg, record.args = redact_sensitive_values(record.getMessage()), None
+            for field in ("event", "detail"):
+                if hasattr(record, field):
+                    setattr(record, field, _without_secrets(getattr(record, field)))
+        return True

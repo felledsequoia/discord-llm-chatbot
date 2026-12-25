@@ -4,7 +4,7 @@ import argparse
 import sys
 
 from bot.config import ConfigurationError, load_config, validate_required_env
-from bot.utils.logging import get_logger
+from bot.utils.logging import get_logger, is_secret_name
 
 
 def parse_arguments():
@@ -39,7 +39,7 @@ def validate_configuration_only() -> None:
         # Print a summary of the loaded configuration
         for key, value in config.items():
             # Hide sensitive values like tokens
-            if "TOKEN" in key or "SECRET" in key:
+            if is_secret_name(key):
                 value = "********"
             logger.info(f"  • {key}: {value}", extra={"subsys": "core", "event": "config_valid"})
 

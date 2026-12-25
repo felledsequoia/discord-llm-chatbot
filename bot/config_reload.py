@@ -23,7 +23,7 @@ from .config import (
     load_config_candidate,
     validate_config_candidate,
 )
-from .utils.logging import get_logger
+from .utils.logging import get_logger, is_secret_name, refresh_secret_cache
 
 logger = get_logger(__name__)
 
@@ -144,6 +144,7 @@ def _sync_dotenv_file(path: Path) -> None:
 
     if resolved.exists():
         load_dotenv(dotenv_path=resolved, override=True)
+    refresh_secret_cache()
 
     _env_loaded_values_by_path[resolved] = new_values
 
@@ -189,25 +190,12 @@ async def _stat_mtimes_async(paths: tuple[Path, ...]) -> dict[Path, float]:
         return dict.fromkeys(paths, 0.0)
 
 
-# Sensitive keys that should be redacted in logs
-SENSITIVE_KEYS = {
-    "DISCORD_TOKEN",
-    "OPENAI_API_KEY",
-    "WHISPER_API_KEY",
-    "API_KEY",
-    "TOKEN",
-    "SECRET",
-    "PASSWORD",
-    "PASS",
-}
-
-
 def _generate_config_version(config: dict[str, Any]) -> str:
     """Generate a hash-based version identifier for the configuration."""
     # Create a deterministic string representation of non-sensitive config
     config_str = ""
     for key in sorted(config.keys()):
-        if key not in SENSITIVE_KEYS:
+        if not is_secret_name(key):
             config_str += f"{key}={config[key]}\n"
 
     return hashlib.sha256(config_str.encode()).hexdigest()[:12]
@@ -215,16 +203,7 @@ def _generate_config_version(config: dict[str, Any]) -> str:
 
 def _redact_sensitive_values(config: dict[str, Any]) -> dict[str, Any]:
     """Create a copy of config with sensitive values redacted for logging."""
-    redacted = {}
-    for key, value in config.items():
-        if any(sensitive in key.upper() for sensitive in SENSITIVE_KEYS):
-            if value:
-                redacted[key] = "[REDACTED]"
-            else:
-                redacted[key] = value
-        else:
-            redacted[key] = value
-    return redacted
+    return {key: "[REDACTED]" if value and is_secret_name(key) else value for key, value in config.items()}
 
 
 def _compare_configs(old_config: dict[str, Any], new_config: dict[str, Any]) -> dict[str, Any]:
@@ -423,7 +402,7 @@ def reload_env(env_path: Path | None = None) -> dict[str, Any]:
             try:
                 redacted_added = _redact_sensitive_values(changes.get("added", {}))
                 redacted_removed = _redact_sensitive_values(changes.get("removed", {}))
-                redacted_modified = {k: ("[REDACTED]" if any(s in k.upper() for s in SENSITIVE_KEYS) else v) for k, v in changes.get("modified", {}).items()}
+                redacted_modified = _redact_sensitive_values(changes.get("modified", {}))
                 logger.info(
                     "config.reload.diff",
                     extra={
@@ -452,7 +431,7 @@ def reload_env(env_path: Path | None = None) -> dict[str, Any]:
 
                 if changes["modified"]:
                     for key, change in changes["modified"].items():
-                        if any(sensitive in key.upper() for sensitive in SENSITIVE_KEYS):
+                        if is_secret_name(key):
                             logger.info(f"  🔄 Modified: {key} = [REDACTED]")
                         else:
                             logger.info(f"  🔄 Modified: {key} = {change['old']} → {change['new']}")
