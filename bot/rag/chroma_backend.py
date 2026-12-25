@@ -3,6 +3,7 @@
 import asyncio
 import contextlib
 import os
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -52,6 +53,7 @@ class ChromaRAGBackend:
         self.client = None
         self.collection = None
         self._initialized = False
+        self._open_lock = threading.Lock()  # held by the thread that opens, which nothing can cancel
 
         # Resolve the low-resource result cap once, not per query [PA]. load_config
         # is itself TTL-cached, but this still avoids the per-query import + dict work.
@@ -72,10 +74,17 @@ class ChromaRAGBackend:
             return DEFAULT_CHROMADB_MAX_RESULTS
 
     async def initialize(self) -> None:
-        """Initialize ChromaDB client and collection."""
-        if self._initialized:
-            return
+        """Open the store, once. That takes seconds, so not on the event loop. [PA]"""
+        if not self._initialized:
+            await asyncio.to_thread(self.open)
 
+    def open(self) -> None:
+        """Import ChromaDB, then open the client and the collection."""
+        with self._open_lock:
+            if not self._initialized:
+                self._open()
+
+    def _open(self) -> None:
         try:
             import chromadb
             from chromadb.config import Settings

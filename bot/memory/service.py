@@ -740,6 +740,21 @@ async def start_memory_service(bot: Any | None = None) -> CuratedMemoryService:
     return service
 
 
+async def open_memory_search(bot: Any) -> None:
+    """Open the memory search as soon as the bot is online, so no reply has to wait 2-5 s for it.
+
+    Run it as a task of its own: it waits for the login. [PA]
+    """
+    await bot.wait_until_ready()
+    service = await get_memory_service(bot)
+    if not service.enabled:
+        return
+    try:
+        await service.semantic_store.initialize()
+    except Exception as exc:  # noqa: BLE001 - the first search tries again, and reports it
+        logger.warning("Memory search could not be opened early: %s", exc)
+
+
 async def stop_memory_service() -> None:
     global _memory_service
     if _memory_service is None:

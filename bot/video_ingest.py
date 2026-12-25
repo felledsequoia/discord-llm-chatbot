@@ -19,6 +19,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from urllib.parse import ParseResult, urlparse, urlunparse
+from uuid import uuid4
 
 from . import ytdlp_probe_cache
 from .config import load_config
@@ -396,6 +397,21 @@ class ProcessedAudio:
     @property
     def raw_path(self) -> Path:
         return self.audio_path
+
+
+def _put_in_cache(download: Path, target: Path) -> None:
+    """Move a finished download into the cache, where it appears whole or not at all.
+
+    /tmp is another disk, so this copies the file: slow for a big one, and a restart can cut it short. [PA][REH]
+    """
+    target.parent.mkdir(parents=True, exist_ok=True)
+    part = target.with_name(f"{target.name}.{uuid4().hex}.part")
+    try:
+        shutil.copyfile(download, part)
+        part.replace(target)
+    finally:
+        part.unlink(missing_ok=True)
+    download.unlink(missing_ok=True)
 
 
 class VideoIngestError(InferenceError):
@@ -1351,21 +1367,11 @@ class VideoIngestionManager:
                     raise VideoIngestError(msg)
 
                 raw_cache_path = self.cache_dir / f"{download_key}.{ext}"
-                raw_cache_path.parent.mkdir(parents=True, exist_ok=True)
                 try:
-                    shutil.move(str(raw_download), raw_cache_path)
-                except Exception as exc:  # noqa: BLE001
-                    logger.warning(
-                        "⚠️ Failed to move download into cache (%s → %s): %s",
-                        raw_download,
-                        raw_cache_path,
-                        exc,
-                    )
-                    try:
-                        shutil.copy2(str(raw_download), raw_cache_path)
-                    except Exception as copy_exc:
-                        msg = f"Failed to persist downloaded audio: {copy_exc}"
-                        raise VideoIngestError(msg) from copy_exc
+                    await asyncio.to_thread(_put_in_cache, Path(raw_download), raw_cache_path)
+                except OSError as exc:
+                    msg = f"Failed to persist downloaded audio: {exc}"
+                    raise VideoIngestError(msg) from exc
 
             stat_size = raw_cache_path.stat().st_size if raw_cache_path.exists() else 0
             self._index[download_key] = {
@@ -1460,12 +1466,7 @@ class VideoIngestionManager:
         temp_path, content_length = await self._download_direct_media(media_url, ext, timeout_s)
 
         raw_cache_path = self.cache_dir / f"{download_key}.{ext}"
-        raw_cache_path.parent.mkdir(parents=True, exist_ok=True)
-        try:
-            shutil.move(str(temp_path), raw_cache_path)
-        except Exception:  # noqa: BLE001
-            shutil.copy2(str(temp_path), raw_cache_path)
-            Path(temp_path).unlink(missing_ok=True)
+        await asyncio.to_thread(_put_in_cache, Path(temp_path), raw_cache_path)
 
         stat_size = raw_cache_path.stat().st_size if raw_cache_path.exists() else 0
         metadata_obj = VideoMetadata(

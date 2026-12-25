@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import threading
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -44,18 +45,23 @@ class CuratedMemorySemanticStore:
         self.collection_name = collection_name
         self.embedding_model = embedding_model
         self._backend: ChromaRAGBackend | None = None
-        self._initialized = False
+        self._open_lock = threading.Lock()  # held by the thread that opens, which nothing can cancel
 
     async def initialize(self) -> None:
-        if self._initialized:
-            return
-        self._backend = ChromaRAGBackend(
-            db_path=str(self.db_path),
-            collection_name=self.collection_name,
-            embedding_model=self.embedding_model,
-        )
-        await self._backend.initialize()
-        self._initialized = True
+        """Open the store, once. That takes seconds, so not on the event loop. [PA]"""
+        if self._backend is None:
+            await asyncio.to_thread(self._open)
+
+    def _open(self) -> None:
+        with self._open_lock:
+            if self._backend is None:
+                backend = ChromaRAGBackend(
+                    db_path=str(self.db_path),
+                    collection_name=self.collection_name,
+                    embedding_model=self.embedding_model,
+                )
+                backend.open()
+                self._backend = backend
 
     @property
     def collection(self):

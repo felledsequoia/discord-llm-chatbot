@@ -716,3 +716,28 @@ def test_direct_media_files_on_any_host_are_supported(manager: VideoIngestionMan
 )
 def test_non_media_urls_stay_unsupported(manager: VideoIngestionManager, url: str) -> None:
     assert not manager._is_supported_url(url)
+
+
+def test_a_download_moves_into_the_cache(tmp_path: Path) -> None:
+    download, target = tmp_path / "download.mp4", tmp_path / "cache" / "key.mp4"
+    download.write_bytes(b"video")
+    video_ingest._put_in_cache(download, target)
+    assert target.read_bytes() == b"video"
+    assert not download.exists()
+    assert list(target.parent.iterdir()) == [target]
+
+
+def test_a_move_that_is_cut_short_leaves_no_half_file(tmp_path: Path, monkeypatch) -> None:
+    """The cache would hand out the half file as the whole video from then on."""
+
+    def _disk_full(_source, part) -> Never:
+        Path(part).write_bytes(b"vi")
+        raise OSError("No space left on device")
+
+    monkeypatch.setattr(video_ingest.shutil, "copyfile", _disk_full)
+    download, target = tmp_path / "download.mp4", tmp_path / "cache" / "key.mp4"
+    download.write_bytes(b"video")
+    with pytest.raises(OSError, match="No space left"):
+        video_ingest._put_in_cache(download, target)
+    assert list(target.parent.iterdir()) == []
+    assert download.exists()

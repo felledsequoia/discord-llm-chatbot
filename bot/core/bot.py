@@ -25,6 +25,7 @@ from bot.http_client import cleanup_http_client
 from bot.memory import (
     enqueue_inferred_memory,
     load_all_profiles,
+    open_memory_search,
     start_memory_distiller,
     start_memory_service,
     stop_memory_distiller,
@@ -2537,6 +2538,7 @@ class LLMBot(commands.Bot):
                 memory_task = asyncio.create_task(start_memory_service(self), name="memory_service")
                 registry.register(memory_task, name="memory_service", feature="memory")
                 self._track_background_task(memory_task)
+                self._track_background_task(asyncio.create_task(open_memory_search(self), name="memory_search_open"))
                 self.logger.info("Curated memory service background worker started")
             else:
                 self.logger.info("Curated memory service disabled — skipping background worker")
