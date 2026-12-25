@@ -41,7 +41,7 @@ MAX_TOKENS = 200
 
 DIRECTIVE = """You check whether a chat message needs one of your tools before the bot answers it. Today is {today}.
 Call the one tool that fits when:
-- the answer depends on something that changes, or that may have changed since your training: prices, scores, schedules, opening hours, news, weather, what is out or new, who holds a job or title, what a person or company did. Weather and opening hours: web_search.
+- the answer depends on something that changes, or that may have changed since your training: prices, scores, schedules, opening hours, news, weather, what is out or new, who holds a job or title, what a person or company did. Results, scores, weather and opening hours: web_search.
 - there is a link to read, or the message asks what was said, posted or missed in this server.
 - the user tells the bot to look something up.
 Search with the message's own words, plus the year {year} when it asks for the last, latest, new or current one. Never add a name, title or number that neither the message nor the conversation has: the newest one you remember is out of date.
