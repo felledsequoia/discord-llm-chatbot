@@ -9,6 +9,7 @@ call itself as text. Formats seen live::
     <invoke name="web_search"><parameter name="query">q</parameter></invoke>
     <tool_call>{"name": "web_search", "arguments": {"query": "q"}}</tool_call>
     {"tool": "search", "query": "uk bmi stats"}
+    <|tool_call>call:functions.get_price<|tool_call_separator|>{"symbol": "TSLA"}<|tool_call_separator|>
 
 Sent as-is, that markup lands in Discord. This module finds those calls so the
 caller can run them, and strips the markup from anything shown to users.
@@ -22,6 +23,7 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass, field
+from functools import lru_cache
 from typing import Any
 
 MAX_TEXTUAL_CALLS = 3
@@ -49,6 +51,8 @@ _NAMED_PARAM_RE = re.compile(r"<parameter\s+name=[\"']([A-Za-z_]\w{0,63})[\"']\s
 _TOOL_CALL_JSON_RE = re.compile(r"<tool_call>\s*(\{.*?\})\s*(?:</tool_call>|$)", re.DOTALL)
 # A whole line that is a JSON object naming a tool: {"tool": "search", ...}
 _JSON_LINE_RE = re.compile(r"^[ \t]*(\{[^\n]*\"(?:tool|name|function)\"\s*:[^\n]*\})[ \t]*$", re.MULTILINE)
+# <|tool_call>call:functions.name<|tool_call_separator|>{...}<|..., often with an invented result after it.
+_TOKEN_CALL_RE = re.compile(r"<\|tool_call\W+(?:call:)?(?:functions\.)?([A-Za-z_]\w{0,63})[^{]{0,40}(\{.*?\})\s*(?=<\||$)", re.DOTALL)
 # Wrapper/stray tags that come with any style.
 _STRAY_TAG_RE = re.compile(
     r"</?(?:invoke|functions|function_calls|tool_call|tool_calls)\b[^>]*>|</?parameter[^>]*>|</function>",
@@ -127,6 +131,7 @@ def find_textual_calls(content: str | None, allowed: set[str] | frozenset[str]) 
     if not content or ("<" not in content and "{" not in content):
         return []
     calls = _from_function_tags(content) + _from_invoke_tags(content) + _from_json(_TOOL_CALL_JSON_RE, content) + _from_json(_JSON_LINE_RE, content)
+    calls += [TextualCall(name, args) for name, raw in _TOKEN_CALL_RE.findall(content) if isinstance(args := _coerce(raw), dict)]
     for call in calls:
         call.name = _ALIASES.get(call.name, call.name)
     return [c for c in calls if c.name in allowed][:MAX_TEXTUAL_CALLS]
@@ -149,8 +154,21 @@ def _is_json_tool_line(match: re.Match[str]) -> str:
     return match.group(0)
 
 
+@lru_cache(maxsize=1)
+def _botched_call_re() -> re.Pattern[str]:
+    """Markup only a botched call has: ``<|tool...``, or a tag named after a tool or parameter of ours.
+
+    Only names with "_" count: an answer about HTML or XML may well hold <url> or <query>. [IV]
+    """
+    from .registry import get_registry
+
+    functions = [schema["function"] for schema in get_registry().schemas()]
+    names = {name for f in functions for name in (f["name"], *f["parameters"].get("properties", {})) if "_" in name}
+    return re.compile(rf"<\|tool|</?(?:{'|'.join(sorted(names))})\b[^>]*>")
+
+
 def strip_textual_calls(content: str | None) -> str:
-    """``content`` with any written-out tool-call markup removed."""
+    """``content`` with any written-out tool-call markup removed; "" when some of it cannot be read."""
     if not content:
         return ""
     text = _FUNCTION_RE.sub("", content)
@@ -158,6 +176,8 @@ def strip_textual_calls(content: str | None) -> str:
     text = _TOOL_CALL_JSON_RE.sub("", text)
     text = _JSON_LINE_RE.sub(_is_json_tool_line, text)
     text = _STRAY_TAG_RE.sub("", text)
+    if _botched_call_re().search(text):
+        return ""  # "let me check <get_price> BTC": a promise nobody keeps is no answer
     text = re.sub(r"\n{3,}", "\n\n", text)
     return re.sub(r"[ \t]{2,}", " ", text).strip()
 
@@ -165,6 +185,6 @@ def strip_textual_calls(content: str | None) -> str:
 def has_textual_call_markup(content: str | None) -> bool:
     if not content:
         return False
-    if _FUNCTION_RE.search(content) or _INVOKE_RE.search(content) or _TOOL_CALL_JSON_RE.search(content):
+    if any(pattern.search(content) for pattern in (_FUNCTION_RE, _INVOKE_RE, _TOOL_CALL_JSON_RE, _botched_call_re())):
         return True
     return any(_is_json_tool_line(m) == "" for m in _JSON_LINE_RE.finditer(content))

@@ -5,6 +5,8 @@ from __future__ import annotations
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
+import pytest
+
 from bot.action import BotAction
 from bot.tools import ToolContext, inference
 from bot.tools.textual_calls import find_textual_calls, has_textual_call_markup, strip_textual_calls
@@ -74,6 +76,35 @@ def test_json_answer_not_naming_a_tool_is_kept():
     assert strip_textual_calls(answer) == answer
 
 
+# Captured from the live models on 2026-12-25. The price is the model's invention.
+LIVE_TOKENS = (
+    'let me check\n\n<|tool_call>call:functions.get_price<|tool_call_separator|>{"symbol": "TSLA", "asset_type": "stock"}<|tool_call_separator|>\n\n<|tool_call_result>\n{\n "symbol": "TSLA",\n "price": 239.12\n}'
+)
+UNREADABLE = [
+    "let me get that price\n\n<get_price>\n\nBTC\n\ncrypto",
+    "i'll check the rate <amount>50</amount><from_currency>USD</from_currency><to_currency>EUR</to_currency>",
+]
+
+
+def test_call_in_template_tokens_is_found_and_its_invented_result_dropped():
+    assert [(c.name, c.arguments) for c in find_textual_calls(LIVE_TOKENS, ALLOWED)] == [("get_price", {"symbol": "TSLA", "asset_type": "stock"})]
+    assert has_textual_call_markup(LIVE_TOKENS)
+    assert strip_textual_calls(LIVE_TOKENS) == ""
+
+
+@pytest.mark.parametrize("text", UNREADABLE)
+def test_unreadable_call_is_no_answer(text):
+    assert has_textual_call_markup(text)
+    assert find_textual_calls(text, ALLOWED) == []
+    assert strip_textual_calls(text) == ""
+
+
+def test_answer_about_xml_is_kept():
+    answer = "<url><loc>https://example.com</loc></url>\n<query>select 1</query> a <| b"
+    assert not has_textual_call_markup(answer)
+    assert strip_textual_calls(answer) == answer
+
+
 # -- tool loop -------------------------------------------------------------
 
 
@@ -108,6 +139,7 @@ CFG = {
     "TOOLS_TIMEOUT_S": 30.0,
     "OPENAI_API_BASE": "https://openrouter.ai/api/v1",
     "TEXT_FALLBACK_MODELS": "openrouter|backup-a,nvidia|other-provider,openrouter|primary,openrouter|backup-b",
+    "TOOLS_SCOUT_TIMEOUT_S": "0",  # tested in test_tools_scout.py
 }
 
 
@@ -137,6 +169,12 @@ async def test_textual_call_in_loop_is_executed(monkeypatch):
     assert run.await_args.args[:2] == ("web_search", {"query": "poland vs england crime rate statistics 2024 2025 comparison"})
     tool_turn = completions.calls[1]["messages"][-1]
     assert tool_turn["role"] == "tool" and tool_turn["content"] == "stats..."
+
+
+async def test_unreadable_call_goes_to_the_next_model(monkeypatch):
+    completions = _install(monkeypatch, [_response(UNREADABLE[0]), _response("87k")])
+    assert await inference.run_tool_conversation(prompt="q", ctx=ToolContext(), cfg=CFG) == "87k"
+    assert [c["model"] for c in completions.calls] == ["primary", "backup-a"]
 
 
 async def test_force_answer_runs_a_call_written_after_max_iterations(monkeypatch):
