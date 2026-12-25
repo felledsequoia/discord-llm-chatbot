@@ -180,6 +180,7 @@ from .types import Command, ParsedCommand
 from .utils.attachment_text import read_attachment_text
 from .utils.file_utils import download_file
 from .utils.logging import get_logger
+from .utils.process import run_program
 from .vision.types import FREE_PROVIDERS, VisionError, VisionErrorType
 from .core.output import safe_edit, safe_reply, safe_send
 from .vl.postprocess import sanitize_model_output, sanitize_vl_reply_text
@@ -1945,14 +1946,8 @@ class Router:
             return None
         cmd = ["yt-dlp", "--dump-json", "--no-playlist", "--quiet", "--", url]
         try:
-            proc = await asyncio.create_subprocess_exec(*cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
-            try:
-                stdout, _stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout_s)
-            except TimeoutError:
-                with suppress(Exception):
-                    proc.kill()
-                return None
-            if proc.returncode != 0:
+            code, stdout, _stderr = await run_program(*cmd, timeout_s=timeout_s)
+            if code != 0:
                 return None
             data = json.loads(stdout.decode(errors="ignore") or "{}")
             return data if isinstance(data, dict) else None

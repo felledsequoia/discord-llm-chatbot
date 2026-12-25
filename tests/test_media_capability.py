@@ -1,10 +1,10 @@
 """Tests for media capability detection system."""
 
-import asyncio
+import os
 import tempfile
 import time
 from pathlib import Path
-from unittest.mock import AsyncMock, patch
+from unittest.mock import patch
 
 import pytest
 
@@ -14,6 +14,7 @@ from bot.media_capability import (
     is_media_capable_url,
     is_twitter_video_url,
 )
+from bot.utils.process import Finished
 
 
 class TestMediaCapabilityDetector:
@@ -95,12 +96,7 @@ class TestMediaCapabilityDetector:
         """Test successful URL probing."""
         url = "https://youtube.com/watch?v=test123"
 
-        # Mock successful yt-dlp response
-        mock_proc = AsyncMock()
-        mock_proc.returncode = 0
-        mock_proc.communicate.return_value = (b"Test Video Title\n120.5\n", b"")
-
-        with patch("asyncio.create_subprocess_exec", return_value=mock_proc), patch("asyncio.wait_for", return_value=mock_proc):
+        with patch("bot.media_capability.run_program", return_value=Finished(0, b"Test Video Title\n120.5\n", b"")):
             is_capable, reason = await detector._probe_url_lightweight(url)
 
         assert is_capable is True
@@ -111,27 +107,26 @@ class TestMediaCapabilityDetector:
         """Test failed URL probing."""
         url = "https://example.com/not-a-video"
 
-        # Mock failed yt-dlp response
-        mock_proc = AsyncMock()
-        mock_proc.returncode = 1
-        mock_proc.communicate.return_value = (b"", b"ERROR: Unsupported URL")
-
-        with patch("asyncio.create_subprocess_exec", return_value=mock_proc), patch("asyncio.wait_for", return_value=mock_proc):
+        with patch("bot.media_capability.run_program", return_value=Finished(1, b"", b"ERROR: Unsupported URL")):
             is_capable, reason = await detector._probe_url_lightweight(url)
 
         assert is_capable is False
         assert "unsupported url format" in reason
 
     @pytest.mark.asyncio
-    async def test_probe_url_lightweight_timeout(self, detector) -> None:
-        """Test URL probing timeout."""
-        url = "https://youtube.com/watch?v=test123"
+    async def test_probe_url_lightweight_timeout(self, detector, tmp_path, monkeypatch) -> None:
+        """The limit is for the whole probe; it used to end once yt-dlp had started."""
+        (tmp_path / "yt-dlp").write_text("#!/bin/sh\nsleep 30\n")
+        (tmp_path / "yt-dlp").chmod(0o755)
+        monkeypatch.setenv("PATH", f"{tmp_path}:{os.environ['PATH']}")
+        monkeypatch.setattr("bot.media_capability.PROBE_TIMEOUT_SECONDS", 0.3)
 
-        with patch("asyncio.wait_for", side_effect=asyncio.TimeoutError):
-            is_capable, reason = await detector._probe_url_lightweight(url)
+        started = time.monotonic()
+        is_capable, reason = await detector._probe_url_lightweight("https://youtube.com/watch?v=test123")
 
         assert is_capable is False
         assert reason == "probe timeout"
+        assert time.monotonic() - started < 10
 
     @pytest.mark.asyncio
     async def test_probe_url_lightweight_ytdlp_not_found(self, detector) -> None:

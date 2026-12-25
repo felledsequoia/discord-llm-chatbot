@@ -39,6 +39,7 @@ from .config import load_config
 from .exceptions import InferenceError, NoAudioStreamError
 from .stt_module.multimodal_fallback import multimodal_fallback_provider
 from .utils.logging import get_logger
+from .utils.process import Finished, run_program
 from .video_ingest import (
     DownloadedAudio,
     VideoIngestError,
@@ -1116,14 +1117,10 @@ class ProbeTimeoutError(InferenceError):
     """ffprobe (or the ffmpeg header probe) did not finish inside FFPROBE_TIMEOUT_S."""
 
 
-async def _bounded_communicate(proc: asyncio.subprocess.Process, label: str) -> tuple[bytes, bytes]:
+async def _run_probe(cmd: list[str], label: str) -> Finished:
     try:
-        return await asyncio.wait_for(proc.communicate(), timeout=FFPROBE_TIMEOUT_S)
+        return await run_program(*cmd, timeout_s=FFPROBE_TIMEOUT_S)
     except TimeoutError as exc:
-        with contextlib.suppress(ProcessLookupError, OSError):
-            proc.kill()
-        with contextlib.suppress(Exception):
-            await asyncio.wait_for(proc.wait(), timeout=FFMPEG_ABORT_REAP_S)
         msg = f"{label} timed out after {FFPROBE_TIMEOUT_S:.0f}s"
         raise ProbeTimeoutError(msg) from exc
 
@@ -1160,10 +1157,9 @@ async def _ffprobe(path: Path) -> tuple[float, int, int]:
             "format=duration",
             str(path),
         ]
-        proc = await asyncio.create_subprocess_exec(*cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
-        stdout, stderr = await _bounded_communicate(proc, "ffprobe")
-        if proc.returncode != 0:
-            msg = f"ffprobe failed ({proc.returncode}): {stderr.decode(errors='ignore')}"
+        code, stdout, stderr = await _run_probe(cmd, "ffprobe")
+        if code != 0:
+            msg = f"ffprobe failed ({code}): {stderr.decode(errors='ignore')}"
             raise InferenceError(msg)
 
         try:
@@ -1193,8 +1189,7 @@ async def _ffprobe(path: Path) -> tuple[float, int, int]:
     ffmpeg_bin = await asyncio.to_thread(_resolve_ffmpeg_bin)
 
     cmd = [ffmpeg_bin, "-hide_banner", "-nostdin", "-i", str(path)]
-    proc = await asyncio.create_subprocess_exec(*cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
-    _, stderr = await _bounded_communicate(proc, "ffmpeg header probe")
+    _, _, stderr = await _run_probe(cmd, "ffmpeg header probe")
     stderr_text = stderr.decode(errors="ignore")
 
     # No "Audio:" stream line in the probe output → silent media. [IV][REH]
@@ -1308,14 +1303,9 @@ async def _extract_audio_to_wav_forced(
     ]
 
     try:
-        proc = await asyncio.create_subprocess_exec(
-            *cmd,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
-        _stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+        code, _stdout, stderr = await run_program(*cmd, timeout_s=timeout)
 
-        if proc.returncode == 0 and target_path.exists() and target_path.stat().st_size > 0:
+        if code == 0 and target_path.exists() and target_path.stat().st_size > 0:
             logger.info(
                 "pre.extract_forced_success src=%s wav=%s bytes=%d",
                 source_path.name,
@@ -1326,17 +1316,15 @@ async def _extract_audio_to_wav_forced(
 
         error_msg = stderr.decode(errors="ignore") if stderr else "unknown"
         logger.warning(
-            "pre.extract_forced_failed src=%s returncode=%d error=%s",
+            "pre.extract_forced_failed src=%s returncode=%s error=%s",
             source_path.name,
-            proc.returncode,
+            code,
             error_msg[:200],
         )
         return False
 
     except TimeoutError:
         logger.warning("pre.extract_forced_timeout src=%s", source_path.name)
-        with contextlib.suppress(Exception):
-            proc.kill()
         return False
     except (OSError, RuntimeError, ValueError, asyncio.TimeoutError) as exc:
         logger.warning(
@@ -2419,31 +2407,20 @@ async def _resolve_via_summarize(url: str) -> dict[str, Any] | None:
     logger.info("stt.summarize.start url=%s", url[:120])
 
     try:
-        proc = await asyncio.create_subprocess_exec(
-            *cmd,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
+        code, stdout_bytes, stderr_bytes = await run_program(*cmd, timeout_s=45.0)
+    except TimeoutError:
+        logger.info("stt.summarize.timeout url=%s", url[:120])
+        return None
     except (OSError, ValueError, RuntimeError) as exc:
         logger.debug("stt.summarize.spawn_failed err=%s", exc)
         return None
 
-    try:
-        stdout_bytes, stderr_bytes = await asyncio.wait_for(proc.communicate(), timeout=45.0)
-    except TimeoutError:
-        with contextlib.suppress(Exception):
-            proc.kill()
-        with contextlib.suppress(Exception):
-            await proc.communicate()
-        logger.info("stt.summarize.timeout url=%s", url[:120])
-        return None
-
-    stderr_text = (stderr_bytes or b"").decode("utf-8", errors="ignore").strip()
-    if proc.returncode != 0:
+    stderr_text = stderr_bytes.decode("utf-8", errors="ignore").strip()
+    if code != 0:
         logger.info(
             "stt.summarize.failed url=%s code=%s stderr=%s",
             url[:120],
-            proc.returncode,
+            code,
             stderr_text[:200],
         )
         return None

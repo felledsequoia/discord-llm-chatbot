@@ -8,17 +8,15 @@ import logging
 import os
 import re
 import resource
-import signal
 import sys
-from asyncio.subprocess import DEVNULL, PIPE
 from collections.abc import Callable, Iterator
-from contextlib import suppress
 from itertools import groupby
 from pathlib import Path
 from typing import Any
 
 from bot.time_budget import remaining_seconds, set_deadline
 from bot.utils.attachment_text import decode_text
+from bot.utils.process import run_program
 
 logger = logging.getLogger(__name__)
 
@@ -159,21 +157,11 @@ async def read_apart(file_path: Path, extension: str, seconds: float | None = No
 
 async def _run_reader(limit: float, *arguments: str) -> tuple[int | None, bytes, bytes]:
     """Exit code, answer and complaints of _main, run in a new process for at most *limit* seconds."""
-    process = await asyncio.create_subprocess_exec(
-        sys.executable, "-m", "bot.rag.document_parsers", *arguments,
-        stdin=DEVNULL, stdout=PIPE, stderr=PIPE, cwd=_PROJECT, start_new_session=True,
-        env={name: os.environ[name] for name in _ENV_PASSED_ON if name in os.environ},
-    )  # fmt: skip
+    env = {name: os.environ[name] for name in _ENV_PASSED_ON if name in os.environ}
     try:
-        answer, complaints = await asyncio.wait_for(process.communicate(), limit)
+        return await run_program(sys.executable, "-m", "bot.rag.document_parsers", *arguments, timeout_s=limit, cwd=_PROJECT, env=env)
     except TimeoutError:
         raise ValueError("Reading this file takes too long") from None
-    finally:
-        if process.returncode is None:
-            with suppress(ProcessLookupError):
-                os.killpg(process.pid, signal.SIGKILL)  # Tesseract too
-            await process.wait()
-    return process.returncode, answer, complaints
 
 
 def _main() -> None:

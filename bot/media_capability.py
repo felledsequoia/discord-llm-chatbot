@@ -2,7 +2,6 @@
 Determines whether URLs contain downloadable media that yt-dlp can handle.
 """
 
-import asyncio
 import hashlib
 import inspect
 import json
@@ -13,6 +12,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 from .utils.logging import get_logger
+from .utils.process import run_program
 
 logger = get_logger(__name__)
 
@@ -152,14 +152,9 @@ class MediaCapabilityDetector:
                 probe_url,
             ]
 
-            proc = await asyncio.wait_for(
-                asyncio.create_subprocess_exec(*cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE),
-                timeout=PROBE_TIMEOUT_SECONDS,
-            )
+            code, stdout, stderr = await run_program(*cmd, timeout_s=PROBE_TIMEOUT_SECONDS)
 
-            stdout, stderr = await proc.communicate()
-
-            if proc.returncode == 0:
+            if code == 0:
                 # yt-dlp successfully extracted metadata - check if it's actually video content
                 output_lines = stdout.decode().strip().split("\n")
                 if len(output_lines) >= 2 and output_lines[0] and output_lines[1]:

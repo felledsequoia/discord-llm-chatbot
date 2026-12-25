@@ -404,6 +404,21 @@ async def test_youtube_duration_cap_disabled_via_env(
     assert downloaded.get("url") == "https://www.youtube.com/watch?v=yt0"
 
 
+async def test_a_live_stream_is_refused_before_the_download(manager: VideoIngestionManager, monkeypatch) -> None:
+    """Its download never ends; it used to run into the time limit twice."""
+
+    async def probe(url: str, timeout_s: float) -> dict:
+        return {**await _yt_probe_coro(0, url), "is_live": True}
+
+    async def download(*_args, **_kwargs) -> Never:
+        raise AssertionError("must not download a live stream")
+
+    monkeypatch.setattr(manager, "_probe_metadata", probe)
+    monkeypatch.setattr(manager, "_download_audio", download)
+    with pytest.raises(VideoIngestError, match="live stream"):
+        await manager.fetch_and_prepare_url_audio("https://www.youtube.com/watch?v=yt0", force_refresh=True)
+
+
 def _yt_probe_coro(duration: float, url_arg: str):
     async def _probe():
         return {

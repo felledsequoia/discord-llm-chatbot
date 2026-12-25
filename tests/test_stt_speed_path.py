@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import sys
+import time
 from pathlib import Path
 from types import SimpleNamespace
 from urllib.parse import urlparse
@@ -21,35 +22,16 @@ from bot.stt_pipeline.spec_select import predict_model_spec
 # ---------------------------------------------------------------- probe (1)
 
 
-class _HangingProc:
-    def __init__(self) -> None:
-        self.killed = False
-        self.returncode = None
-
-    async def communicate(self) -> tuple[bytes, bytes]:
-        await asyncio.sleep(3600)
-        return b"", b""
-
-    def kill(self) -> None:
-        self.killed = True
-        self.returncode = -9
-
-    async def wait(self) -> int:
-        return -9
-
-
-async def test_ffprobe_hang_is_bounded_and_killed(monkeypatch, tmp_path: Path) -> None:
-    proc = _HangingProc()
-
-    async def fake_exec(*_a, **_k):
-        return proc
-
-    monkeypatch.setattr(hear, "FFPROBE_TIMEOUT_S", 0.05)
-    monkeypatch.setattr(hear, "_resolve_ffprobe_bin", lambda: "/usr/bin/ffprobe7")
-    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
+async def test_ffprobe_hang_is_bounded(monkeypatch, tmp_path: Path) -> None:
+    ffprobe = tmp_path / "ffprobe7"
+    ffprobe.write_text("#!/bin/sh\nsleep 30\n")
+    ffprobe.chmod(0o755)
+    monkeypatch.setattr(hear, "FFPROBE_TIMEOUT_S", 0.3)
+    monkeypatch.setattr(hear, "_resolve_ffprobe_bin", lambda: str(ffprobe))
+    started = time.monotonic()
     with pytest.raises(ProbeTimeoutError):
         await hear._ffprobe(tmp_path / "x.mp4")
-    assert proc.killed
+    assert time.monotonic() - started < 10
 
 
 async def test_probe_timeout_falls_back_to_download_duration(monkeypatch, tmp_path: Path) -> None:

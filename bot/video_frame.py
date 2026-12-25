@@ -15,6 +15,7 @@ import tempfile
 from pathlib import Path
 
 from bot.utils.logging import get_logger
+from bot.utils.process import run_program
 
 logger = get_logger(__name__)
 
@@ -77,16 +78,13 @@ async def _run_extract(video_path: VideoSource, seek_s: float, out_path: Path) -
         "-y",
         str(out_path),
     ]
-    proc = await asyncio.create_subprocess_exec(*cmd, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE)
     try:
-        _, stderr = await asyncio.wait_for(proc.communicate(), timeout=STILL_EXTRACT_TIMEOUT_S)
+        code, _, stderr = await run_program(*cmd, timeout_s=STILL_EXTRACT_TIMEOUT_S)
     except TimeoutError:
-        with contextlib.suppress(ProcessLookupError, OSError):
-            proc.kill()
         logger.warning("video.still.extract_timeout | path=%s", _label(video_path))
         return False
-    if proc.returncode != 0 or not out_path.exists() or out_path.stat().st_size == 0:
-        logger.debug("video.still.extract_fail rc=%s err=%s", proc.returncode, (stderr or b"").decode(errors="ignore")[:200])
+    if code != 0 or not out_path.exists() or out_path.stat().st_size == 0:
+        logger.debug("video.still.extract_fail rc=%s err=%s", code, stderr.decode(errors="ignore")[:200])
         return False
     return True
 

@@ -28,6 +28,7 @@ from .stt_pipeline.direct_demux import DemuxError, MediaTooLongError, NoAudioTra
 from .time_budget import remaining_seconds
 from .utils.external_api import _is_private_hostname
 from .utils.logging import get_logger
+from .utils.process import run_program
 
 logger = get_logger(__name__)
 
@@ -911,16 +912,9 @@ class VideoIngestionManager:
         return cmd
 
     async def _run_subprocess(self, cmd: list, timeout_s: float, label: str) -> tuple[bytes, bytes]:
-        proc = await asyncio.create_subprocess_exec(
-            *cmd,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
         try:
-            stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout_s)
+            code, stdout, stderr = await run_program(*cmd, timeout_s=timeout_s)
         except TimeoutError as e:
-            with contextlib.suppress(Exception):
-                proc.kill()
             # Per-attempt subprocess timeout: WARNING without a traceback and WITHOUT the
             # pipeline-level stt.fail marker. This generic helper can't know whether the
             # caller recovers -- the metadata probe falls back to direct media, and the
@@ -929,7 +923,7 @@ class VideoIngestionManager:
             logger.warning("⚠️ subprocess timeout stage=%s after=%.0fs", label, timeout_s)
             msg = f"{label} timed out after {timeout_s:.0f}s"
             raise VideoIngestError(msg) from e
-        if proc.returncode != 0:
+        if code != 0:
             err = stderr.decode(errors="replace").strip()
             msg = f"{label} failed: {err or 'unknown error'}"
             raise VideoIngestError(msg)
@@ -1170,6 +1164,10 @@ class VideoIngestionManager:
                         timeout_s=download_timeout,
                     )
                 raise
+            if metadata.get("is_live"):
+                # Its download never ends: two full time limits, then nothing to show for it. [PA][REH]
+                msg = "This is a live stream. It can be transcribed once it has ended"
+                raise VideoIngestError(msg)
 
             # Validate yt-dlp metadata matches expected provider for known domains [REH][IV]
             expected_extractor = self._get_expected_extractor(url_no_fragment)

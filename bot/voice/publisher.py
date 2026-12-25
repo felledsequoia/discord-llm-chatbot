@@ -14,6 +14,7 @@ import aiohttp
 
 from bot.config import load_config
 from bot.retry_utils import API_RETRY_CONFIG, retry_async
+from bot.utils.process import run_program
 from utils.opus import transcode_to_ogg_opus
 from utils.waveform import compute_waveform_b64
 
@@ -433,23 +434,9 @@ class VoiceMessagePublisher:
             ffprobe = resolve_ffprobe_bin()
             if not ffprobe:
                 return None
-            proc = await asyncio.create_subprocess_exec(
-                ffprobe,
-                "-v",
-                "error",
-                "-hide_banner",
-                "-select_streams",
-                "a:0",
-                "-show_entries",
-                "format=duration",
-                "-of",
-                "json",
-                str(path),
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-            )
-            stdout, _ = await proc.communicate()
-            if proc.returncode != 0:
+            cmd = [ffprobe, "-v", "error", "-hide_banner", "-select_streams", "a:0", "-show_entries", "format=duration", "-of", "json", str(path)]
+            code, stdout, _ = await run_program(*cmd, timeout_s=10.0)
+            if code != 0:
                 return None
             data = json.loads(stdout.decode("utf-8", errors="ignore"))
             dur = float(data.get("format", {}).get("duration", 0.0))

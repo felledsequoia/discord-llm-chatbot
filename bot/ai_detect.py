@@ -29,6 +29,7 @@ from typing import Any
 import aiohttp
 
 from bot.utils.logging import get_logger
+from bot.utils.process import run_program
 
 logger = get_logger(__name__)
 
@@ -127,14 +128,10 @@ async def _video_frame(data: bytes) -> bytes | None:
         src, dst = Path(tmp) / "in.mp4", Path(tmp) / "frame.jpg"
         await asyncio.to_thread(src.write_bytes, data)
         # Fixed argv, no shell; input is a temp file we wrote.
-        proc = await asyncio.create_subprocess_exec(
-            ffmpeg, "-y", "-loglevel", "error", "-ss", "1", "-i", str(src), "-frames:v", "1", "-q:v", "2", str(dst),
-            stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
-        )  # fmt: skip
+        cmd = [ffmpeg, "-y", "-loglevel", "error", "-ss", "1", "-i", str(src), "-frames:v", "1", "-q:v", "2", str(dst)]
         try:
-            await asyncio.wait_for(proc.wait(), timeout=FRAME_TIMEOUT_S)
+            await run_program(*cmd, timeout_s=FRAME_TIMEOUT_S)
         except TimeoutError:
-            proc.kill()
             return None
         return dst.read_bytes() if dst.exists() and dst.stat().st_size else None
 
