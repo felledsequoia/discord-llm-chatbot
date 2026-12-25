@@ -17,14 +17,14 @@ logger = get_logger(__name__)
 
 # URL validation patterns
 YOUTUBE_PATTERNS = [
-    r"https?://(?:www\.)?youtube\.com/watch\?v=[\w-]+",
+    r"https?://(?:www\.|m\.)?youtube\.com/(?:watch\?v=|shorts/|live/)[\w-]+",
     r"https?://youtu\.be/[\w-]+",
 ]
 
 TIKTOK_PATTERNS = [
     r"https?://(?:www\.)?tiktok\.com/@[\w.-]+/video/\d+",
     r"https?://(?:www\.)?tiktok\.com/t/[\w-]+",
-    r"https?://(?:m|vm)\.tiktok\.com/[\w-]+",
+    r"https?://(?:m|vm|vt)\.tiktok\.com/[\w-]+",
 ]
 
 ALL_PATTERNS = YOUTUBE_PATTERNS + TIKTOK_PATTERNS
@@ -59,9 +59,9 @@ class VideoCommands(commands.Cog):
         """Transcribe audio from YouTube or TikTok video.
 
         Usage:
-            !watch <url> [--speed 1.5] [--force]
+            !watch <url> [--force]
             !transcribe https://youtu.be/example
-            !listen https://tiktok.com/@user/video/123 --speed 2.0
+            !listen https://tiktok.com/@user/video/123 --force
         """
         try:
             # Extract URL from command or message content
@@ -71,34 +71,16 @@ class VideoCommands(commands.Cog):
                     await ctx.reply("❌ Please provide a YouTube or TikTok URL.\n**Usage:** `!watch <url>` or `!transcribe <url>`\n**Example:** `!watch https://youtu.be/dQw4w9WgXcQ`")
                     return
 
-            # Parse options
-            speedup = 1.5  # default
-            force_refresh = False
-
-            if "--speed" in options:
-                try:
-                    speed_match = re.search(r"--speed\s+([\d.]+)", options)
-                    if speed_match:
-                        speedup = float(speed_match.group(1))
-                        if speedup < 0.5 or speedup > 3.0:
-                            await ctx.reply("❌ Speed must be between 0.5x and 3.0x")
-                            return
-                except ValueError:
-                    await ctx.reply("❌ Invalid speed value. Use format: `--speed 1.5`")
-                    return
-
-            if "--force" in options:
-                force_refresh = True
-
+            force_refresh = "--force" in options
             url_type = self._get_url_type(url)
 
             # Send initial processing message
-            processing_msg = await ctx.reply(f"🎥 Processing {url_type} video...\n📊 Speed: {speedup}x | Cache: {'Refresh' if force_refresh else 'Enabled'}\n⏳ This may take a moment...")
+            processing_msg = await ctx.reply(f"🎥 Processing {url_type} video...\n📊 Cache: {'Refresh' if force_refresh else 'Enabled'}\n⏳ This may take a moment...")
 
             # Show typing indicator
             async with ctx.typing():
                 # Process the video URL
-                result = await hear_infer_from_url(url, speedup, force_refresh)
+                result = await hear_infer_from_url(url, force_refresh=force_refresh)
 
                 transcription = result["transcription"]
                 metadata = result["metadata"]
@@ -199,7 +181,7 @@ class VideoCommands(commands.Cog):
 
         embed.add_field(
             name="⚙️ Options",
-            value="`--speed <number>` - Set playback speed (0.5x to 3.0x)\n`--force` - Force re-download (ignore cache)",
+            value="`--force` - Force re-download (ignore cache)",
             inline=False,
         )
 
@@ -211,7 +193,7 @@ class VideoCommands(commands.Cog):
 
         embed.add_field(
             name="📝 Examples",
-            value="`!watch https://youtu.be/dQw4w9WgXcQ`\n`!transcribe https://tiktok.com/@user/video/123 --speed 2.0`\n`!listen https://youtu.be/example --force`",
+            value="`!watch https://youtu.be/dQw4w9WgXcQ`\n`!transcribe https://tiktok.com/@user/video/123`\n`!listen https://youtu.be/example --force`",
             inline=False,
         )
 

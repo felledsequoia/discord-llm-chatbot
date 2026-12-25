@@ -5,8 +5,8 @@ This document describes the video URL ingestion feature that allows the Discord 
 ## 🌟 Features
 
 ### **Supported Platforms**
-- **YouTube**: `youtube.com`, `youtu.be` URLs
-- **TikTok**: `tiktok.com`, `vm.tiktok.com` URLs
+- **YouTube**: `youtube.com`, `m.youtube.com`, `youtu.be` video URLs. Channel, playlist and post links are read as pages, not transcribed
+- **TikTok**: `tiktok.com`, `vm.tiktok.com`, `vt.tiktok.com` URLs, and common mirrors (`kktiktok.com`, `tiktokfix.com`, `tnktok.com`, ...)
 
 ### **Core Capabilities**
 - **Automatic URL Detection**: Bot automatically detects and processes video URLs in messages
@@ -25,7 +25,7 @@ Simply paste a YouTube or TikTok URL in any channel where the bot is active:
 ```
 User: Check out this video: https://youtu.be/dQw4w9WgXcQ
 Bot: 🎥 Processing YouTube video...
-     📊 Speed: 1.5x | Cache: Enabled
+     📊 Cache: Enabled
      ⏳ This may take a moment...
      
      [Rich embed with transcription and metadata]
@@ -42,9 +42,7 @@ Bot: 🎥 Processing YouTube video...
 
 #### Advanced Options
 ```bash
-!watch <url> --speed 2.0        # Custom speed (0.5x to 3.0x)
 !watch <url> --force            # Force re-download (ignore cache)
-!transcribe <url> --speed 1.2 --force  # Combined options
 ```
 
 #### Help and Information
@@ -60,7 +58,7 @@ Bot: 🎥 Processing YouTube video...
 !watch https://youtu.be/dQw4w9WgXcQ
 
 # Fast processing
-!transcribe https://tiktok.com/@user/video/123 --speed 2.5
+!transcribe https://tiktok.com/@user/video/123
 
 # Force refresh cached content
 !listen https://youtu.be/example --force
@@ -321,24 +319,23 @@ pytest tests/test_video_ingest.py::TestVideoIngestionIntegration -v
 
 ### **Core Functions**
 
-#### `fetch_and_prepare_url_audio(url, speedup=1.5, force_refresh=False)`
+#### `fetch_and_prepare_url_audio(url, force_refresh=False)`
 Downloads and processes video URL audio for STT pipeline.
 
 **Parameters:**
 - `url` (str): YouTube or TikTok URL
-- `speedup` (float): Audio speedup factor (0.5-3.0)
 - `force_refresh` (bool): Force re-download even if cached
 
 **Returns:**
 - `ProcessedAudio`: Object with audio path, metadata, and processing info
 
-#### `hear_infer_from_url(url, speedup=1.5, force_refresh=False)`
+#### `hear_infer_from_url(url, force_refresh=False, language=None)`
 Transcribes audio from video URL with metadata preservation.
 
 **Parameters:**
 - `url` (str): YouTube or TikTok URL
-- `speedup` (float): Audio speedup factor
 - `force_refresh` (bool): Force re-download
+- `language` (str): Language hint, e.g. `en`; detected when omitted
 
 **Returns:**
 - `Dict[str, Any]`: Transcription and rich metadata
