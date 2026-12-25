@@ -8,9 +8,11 @@ slow and exactly what these tests must avoid touching.
 
 from __future__ import annotations
 
+import sys
 import threading
 import time
 from collections import OrderedDict
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import bot.stt as stt_module
@@ -194,12 +196,25 @@ class TestEvictIfIdle:
         assert manager.evict_if_idle(idle_seconds=900) == 0
 
 
+def test_every_load_asks_for_its_threads(monkeypatch) -> None:
+    """Whisper took OMP_NUM_THREADS (1 here) instead, and a third longer per clip. [PA]"""
+    asked = []
+
+    def _whisper(_size, **options):
+        asked.append(options.get("cpu_threads"))
+        if len(asked) == 1:
+            raise RuntimeError("the first try fails, so the second one is seen too")
+        return MagicMock()
+
+    monkeypatch.setitem(sys.modules, "faster_whisper", SimpleNamespace(WhisperModel=_whisper))
+    _bare_manager(ModelSpec("base", "int8"))._load_model(ModelSpec("tiny", "int8"))
+    assert asked == [stt_module._CPU_THREADS] * 2
+
+
 class TestLazyInit:
     """Default init must NOT load whisper at boot (STT_WARM_LOAD off). [PA]"""
 
     def test_init_is_lazy_and_ready_without_model(self, monkeypatch) -> None:
-        import sys
-
         monkeypatch.delenv("STT_WARM_LOAD", raising=False)
         monkeypatch.setattr(stt_module, "_WARM_LOAD", False)
         sys.modules.pop("faster_whisper", None)

@@ -28,7 +28,10 @@ if TYPE_CHECKING:
 logger = get_logger(__name__)
 
 # ---------------------------------------------------------------------------
-# Environment controls — keep numeric libraries single-threaded on CPU
+# Environment controls — keep numeric libraries single-threaded on CPU.
+# Whisper gets _CPU_THREADS when it loads: it would take OMP_NUM_THREADS otherwise, which
+# is 1 here. On the NAS 80 s of sound takes 13.2 s with 2 threads, 17.9 s with 1, and more
+# than 2 gain nothing. [PA]
 # ---------------------------------------------------------------------------
 
 _THREAD_LOCK = threading.Lock()
@@ -44,8 +47,6 @@ with _THREAD_LOCK:
     for _env in _THREAD_ENVS:
         if not os.getenv(_env):
             os.environ[_env] = "1"
-    if not os.getenv("CT_NUM_THREADS"):
-        os.environ["CT_NUM_THREADS"] = str(_CPU_THREADS)
     # Defer torch.set_num_threads to when torch is actually loaded (during STT).
     # Setting it here via module-level import torch loads ~600 modules even when
     # STT is disabled. Applied lazily in _preload_cpu_threads().
@@ -304,6 +305,7 @@ class STTManager:
                     spec.size,
                     device=device,
                     compute_type=spec.compute_type,
+                    cpu_threads=_CPU_THREADS,
                     download_root=_CACHE_DIR,
                     local_files_only=_LOCAL_ONLY,
                 )
@@ -319,6 +321,7 @@ class STTManager:
                     spec.size,
                     device=device,
                     compute_type=spec.compute_type,
+                    cpu_threads=_CPU_THREADS,
                 )
             logger.info(
                 "stt.model_load.done size=%s compute=%s device=%s duration_s=%.1f",
