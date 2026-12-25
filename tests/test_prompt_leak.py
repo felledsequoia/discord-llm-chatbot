@@ -4,10 +4,16 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from bot.core import prompt_leak
 from bot.core.prompt_leak import REFUSAL, guard_prompt_leak, is_prompt_leak
 
-PROMPT = Path("prompts/prompt-pry-super-chill-v38.txt").read_text()
+PROMPT_FILE = Path("prompts/prompt-pry-super-chill-v38.txt")
+if not PROMPT_FILE.exists():
+    # Without this, collection fails and stops every repo-wide run on a fresh clone. [REH]
+    pytest.skip("the persona prompts are not in git", allow_module_level=True)
+PROMPT = PROMPT_FILE.read_text()
 
 
 def test_full_dump_is_blocked():
